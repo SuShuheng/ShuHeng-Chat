@@ -1,0 +1,45 @@
+plugins { id 'com.android.application' version '8.9.2' }
+
+def abi = providers.gradleProperty('apkAbi').getOrElse('arm64-v8a')
+if (!(abi in ['arm64-v8a','x86_64'])) throw new GradleException('Expected arm64-v8a or x86_64')
+def staging = providers.gradleProperty('apkStaging').getOrElse('staging')
+layout.buildDirectory.set(file(providers.gradleProperty('apkBuildDir').getOrElse('build/gradle')) )
+android {
+    namespace 'top.sushuheng.seekdeck'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        def manifest = new XmlSlurper(false, false).parse(file(providers.gradleProperty('apkStaging').isPresent() ? "${staging}/AndroidManifest.xml" : 'AndroidManifest.xml'))
+        versionCode manifest.@'android:versionCode'.text().toInteger()
+        versionName manifest.@'android:versionName'.text()
+        applicationId 'top.sushuheng.seekdeck'
+        minSdk 26
+        targetSdk 35
+        ndk { abiFilters abi }
+    }
+    sourceSets {
+        main {
+            manifest.srcFile "${staging}/AndroidManifest.xml"
+            java.srcDirs = ['src']
+            res.srcDirs = ["${staging}/res"]
+            assets.srcDirs = ["${staging}/assets"]
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    packaging { jniLibs { useLegacyPackaging = false } }
+    buildTypes {
+        release {
+            minifyEnabled false
+            debuggable providers.gradleProperty('apkDebug').getOrElse('false').toBoolean()
+        }
+    }
+}
+dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'androidx.webkit:webkit:1.12.1'
+    // Bundled Chinese + Latin recognition. Intentionally not play-services-mlkit-text-recognition-chinese.
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+}

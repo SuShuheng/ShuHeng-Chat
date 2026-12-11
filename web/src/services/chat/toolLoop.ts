@@ -1,0 +1,36 @@
+import {create} from 'zustand'
+import type {ClientFunctionTool} from '../api/types.js'
+export const toolLimits = [1,2,3,4,5,6,7,8] as const
+const key='chat-demo:tool-limit'
+const defaultLimit=4
+const load=()=>{
+  try {const n=Number(localStorage.getItem(key)); if(toolLimits.some(v=>v===n))return n} catch { /* storage unavailable */ }
+  return defaultLimit
+}
+export const useToolLimit=create<{limit:number}>(()=>({limit:load()}))
+export const setToolLimit=(limit:number)=>{
+  if(!toolLimits.some(n=>n===limit))return
+  useToolLimit.setState({limit})
+  try{localStorage.setItem(key,String(limit))}catch { /* persists in memory */ }
+}
+export const SEARCH_TOOL_NAME='shuheng_web_search'
+export const SEARCH_TOOL:ClientFunctionTool={
+  name:SEARCH_TOOL_NAME,description:'Search the public web using the web search provider configured in this app. Call only when needed. Compose a short public query, not a copy of the user message. Omit private details and secrets. You may refine your next query based on returned sources.',
+  input_schema:{type:'object',additionalProperties:false,required:['query'],properties:{query:{type:'string',minLength:1,maxLength:5000}}},
+}
+export const createToolBudget=(limit:number)=>{
+  let count=0
+  const keys=new Set<string>()
+  return {
+    remaining:()=>Math.max(0,limit-count),
+    claim:(fingerprint?:string)=>{
+      if(count>=limit)return false
+      // Every proposed invocation, including malformed or duplicate ones, is bounded.
+      count++
+      if(!fingerprint)return true
+      if(keys.has(fingerprint))return false
+      keys.add(fingerprint)
+      return true
+    },
+  }
+}

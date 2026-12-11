@@ -1,0 +1,100 @@
+const {chromium}=require('playwright-core')
+const assert=require('node:assert/strict')
+const fs=require('node:fs')
+const http=require('node:http')
+const path=require('node:path')
+const [root,executablePath,out]=process.argv.slice(2)
+const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.woff2':'font/woff2'}
+const server=http.createServer((req,res)=>{
+  try {
+    const u=new URL(req.url,'http://localhost')
+    const p=path.resolve(root,'.'+(u.pathname==='/'?'/index.html':decodeURIComponent(u.pathname)))
+    if(!p.startsWith(path.resolve(root)+path.sep)||!fs.statSync(p).isFile())return res.writeHead(404).end()
+    res.writeHead(200,{'Content-Type':mime[path.extname(p)]||'application/octet-stream'})
+    fs.createReadStream(p).pipe(res)
+  }catch{res.writeHead(404).end()}
+})
+;(async()=>{
+  await new Promise(r=>server.listen(0,'127.0.0.1',r))
+  const origin='http://127.0.0.1:'+server.address().port
+  let browser
+  try{
+    browser=await chromium.launch({executablePath,headless:true,args:['--disable-background-networking']})
+    fs.mkdirSync(out,{recursive:true})
+    for(const f of [
+      {name:'android-phone',width:393,height:851,device:393,compact:true,android:true},
+      {name:'android-landscape',width:851,height:393,device:393,compact:true,android:true},
+      {name:'android-tablet',width:1130,height:800,device:800,compact:false,android:true,dark:true},
+      {name:'iphone',width:390,height:844,compact:true},
+      {name:'ipad',width:1024,height:768,compact:false},
+    ]){
+      const {width,height,android}=f
+      const userAgent=android?'Mozilla/5.0 (Linux; Android 13; WebView test) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36':
+        ('Mozilla/5.0 ('+(f.compact?'iPhone':'iPad')+') AppleWebKit/605.1.15 Mobile/15E148')
+      const page=await browser.newPage({viewport:{width,height},hasTouch:true,userAgent,locale:'zh-CN',colorScheme:f.dark?'dark':'light'})
+      const errors=[];page.on('pageerror',e=>errors.push(String(e)))
+      await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
+      await page.addInitScript(({android,device})=>{
+        const connections=[
+          {id:'deepseek',kind:'official',label:'DeepSeek',base:'https://api.deepseek.com',format:'messages',hasKey:true},
+          {id:'magpie',kind:'magpie',label:'Magpie',base:'https://example.invalid/v1',format:'completions',hasKey:true},
+        ]
+        localStorage.setItem('chat-demo:locale','zh-CN')
+        const b={connectionId:'magpie',modelId:'example-a',label:'示例模型 A'}, c={connectionId:'magpie',modelId:'example-b',label:'示例模型 B'}
+        localStorage.setItem('chat-demo:model-catalog-v1',JSON.stringify({directory:{},manual:{magpie:[{id:'example-a',label:'示例模型 A'},{id:'example-b',label:'示例模型 B'}]},known:{},favorites:[b,c],defaultRef:b,efforts:{},overrides:{}}))
+        if(android){window.seekDeckAndroid=true;window.seekDeckAndroidSmallestWidth=device}
+        window.webkit={messageHandlers:{seekDeck:{postMessage:async m=>{
+          if(m.op==='status') return {ready:true,registry:true,officialKeyReady:true,epoch:'qa',mode:'official',format:'messages',model:'deepseek-flash'}
+          if(m.op==='modelConnections')return {connections,legacy:{connectionId:'deepseek',modelId:'deepseek-flash'}}
+          if(m.op==='location')return {status:'denied'}
+          return null
+        }}}}
+      },f)
+      await page.goto(origin)
+      if(f.compact) await page.getByRole('button',{name:'打开边栏'}).click()
+      await page.getByRole('button',{name:'设置',exact:true}).click()
+      const dlg=page.getByRole('dialog')
+      await dlg.waitFor()
+      assert.equal(await dlg.getByRole('navigation').count(),f.compact?1:0,f.name)
+      assert.equal(await dlg.getByRole('tabpanel').count(),f.compact?0:1,f.name)
+      if(f.name==='android-phone')await page.screenshot({path:path.join(out,'Android-phone-categories.png')})
+      await dlg.locator('[data-section="conversation"]').click()
+      if(f.compact){
+        assert.equal(await dlg.locator('[data-section]').count(),0)
+        assert.equal(await dlg.locator('[data-settings-category-back]').count(),1)
+      }
+      const trigger=dlg.getByLabel('默认对话模型',{exact:true})
+      assert.equal(await trigger.evaluate(n=>n.tagName),android?'BUTTON':'SELECT')
+      if(android){
+        await trigger.click()
+        const popup=page.locator('[data-settings-picker]')
+        await popup.waitFor()
+        assert.equal(await popup.getByText('Magpie',{exact:true}).count(),1)
+        assert.equal(await popup.getByRole('option',{name:'选择常用模型'}).getAttribute('aria-disabled'),'true')
+        assert.equal(await popup.getByRole('option',{name:'示例模型 A'}).getAttribute('aria-selected'),'true')
+        if(f.name==='android-phone'||f.name==='android-tablet')await page.screenshot({path:path.join(out,f.name+'-model-picker.png')})
+        await page.keyboard.press('ArrowDown')
+        await page.keyboard.press('Enter')
+        assert.match(await trigger.innerText(),/示例模型 B/)
+        assert.equal(await popup.count(),0)
+        await trigger.click()
+        assert.equal(await page.evaluate(()=>document.dispatchEvent(new Event('seekdeck:android-back',{cancelable:true}))),false)
+        assert.equal(await popup.count(),0)
+        assert.equal(await dlg.count(),1)
+        // Check every Android category for native select leaks.
+        for(const category of ['general','data','provider','search','documents','image','about','developer']){
+          if(f.compact)await dlg.locator('[data-settings-category-back]').click()
+          await dlg.locator('[data-section="'+category+'"]').click()
+          assert.equal(await dlg.locator('select').count(),0,category)
+        }
+      }
+      if(f.compact){
+        await dlg.locator('[data-settings-category-back]').click()
+        assert.equal(await dlg.locator('[data-section]').count(),9)
+      }
+      assert.deepEqual(errors,[],f.name)
+      console.log('PASS',f.name)
+      await page.close()
+    }
+  }finally{if(browser)await browser.close();server.close()}
+})().catch(e=>{console.error(e);process.exitCode=1})

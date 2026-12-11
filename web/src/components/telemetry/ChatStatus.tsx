@@ -1,0 +1,167 @@
+import { useEffect, useMemo, useState } from 'react'
+import type { Session } from '../../services/chat/types.js'
+import { getVisibleMessages } from '../../services/chat/branches.js'
+import { tokensForBilling } from '../../services/chat/billing.js'
+import { averageReplyPerformance } from '../../services/chat/performance.js'
+import { getCatalogModel, useModelCatalog } from '../../services/models/catalog.js'
+import { useNativeProvider } from '../../services/api/nativeBridge.js'
+import { getProviderBudget, type ProviderBudget } from '../../services/models/providerBudget.js'
+import { useSettings } from '../../services/settings.js'
+import { Modal } from '../base/Modal.js'
+import { Button } from '../base/Button.js'
+import { SpeedGlyph, WalletGlyph } from './glyphs.js'
+import { contextLabel, currencyLabel, speedLabel, telemetryText, type Locale } from './text.js'
+import styles from './Telemetry.module.css'
+
+type Detail = 'context' | 'speed' | 'budget'
+const refreshMs = 60_000
+const cache = new Map<string, { started: number, response: Promise<ProviderBudget> }>()
+const quotaName = {
+  'en-US': { '5h': '5h', '7d': '7d', month: 'Monthly', period: 'Period', account: 'Account', lifetime: 'Lifetime' },
+  'zh-CN': { '5h': '5 小时', '7d': '7 天', month: '月度', period: '周期', account: '账号', lifetime: '累计' },
+  'zh-TW': { '5h': '5 小時', '7d': '7 天', month: '每月', period: '週期', account: '帳號', lifetime: '累計' },
+} as const
+const shortQuota = (locale: Locale, code: keyof typeof quotaName['en-US']) => code === '5h' || code === '7d' ? code : quotaName[locale][code]
+const ContextRing = ({ ratio }: { ratio?: number }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" aria-hidden="true">
+    <circle className={styles.ringTrack} cx="12" cy="12" r="8.2" />
+    {ratio !== undefined && ratio > 0 && <circle className={styles.ringFill} cx="12" cy="12" r="8.2"
+      pathLength="100" strokeDasharray={`${Math.min(100, ratio * 100)} 100`} transform="rotate(-90 12 12)" strokeLinecap="round" />}
+  </svg>
+)
+const dateLabel = (locale: Locale, n?: number) => typeof n === 'number' && Number.isFinite(n) && n > 0 && n < 8.64e15
+  ? new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(n) : undefined
+
+const useBudget = (connectionId: string | undefined, modelId: string | undefined, identity: string, enabled: boolean) => {
+  const [budgetState, setBudgetState] = useState<{ identity: string, data?: ProviderBudget, checking: boolean }>()
+  const [refresh, setRefresh] = useState(0)
+  useEffect(() => {
+    if (!enabled || !connectionId) return
+    let active = true
+    let latest = 0
+    const run = (force: boolean) => {
+      if (document.visibilityState === 'hidden') return
+      const now = Date.now()
+      let item = cache.get(identity)
+      if (!item || force || now - item.started >= refreshMs) {
+        const response = getProviderBudget(connectionId, modelId).catch(() => undefined)
+        item = { started: now, response: response.then(value => value ?? { kind: connectionId === 'deepseek' ? 'deepseek' : 'magpie', status: 'unavailable' }) }
+        cache.delete(identity)
+        cache.set(identity, item)
+        if (cache.size > 16) cache.delete(cache.keys().next().value!)
+      }
+      const sequence = ++latest
+      setBudgetState(old => ({ identity, data: old?.identity === identity ? old.data : undefined, checking: true }))
+      void item.response.then(data => {
+        if (active && sequence === latest) setBudgetState({ identity, data, checking: false })
+      })
+    }
+    run(refresh > 0)
+    const tick = window.setInterval(() => run(false), refreshMs)
+    const onVisible = () => run(false)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { active = false; window.clearInterval(tick); document.removeEventListener('visibilitychange', onVisible) }
+  }, [connectionId, modelId, identity, enabled, refresh])
+  return {
+    data: enabled && budgetState?.identity === identity ? budgetState.data : undefined,
+    checking: enabled && (budgetState?.identity !== identity || budgetState.checking),
+    requestRefresh: () => setRefresh(v => v + 1),
+  }
+}
+
+export const ChatStatus = ({ session }: { session?: Session }) => {
+  const locale = useSettings(s => s.locale)
+  const t = telemetryText[locale]
+  const [detail, setDetail] = useState<Detail>()
+  const catalog = useModelCatalog()
+  const epoch = useNativeProvider(s => s.status?.epoch)
+  const binding = session?.modelBinding ?? catalog.defaultRef ?? catalog.legacy
+  const connection = catalog.connections.find(c => c.id === binding?.connectionId)
+  const contextLimit = binding && (getCatalogModel(catalog, binding)?.contextLimit ?? binding.contextLimit)
+  const messages = useMemo(() => session ? getVisibleMessages(session) : [], [session])
+  const contextTokens = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!
+      if (m.role !== 'assistant') continue
+      for (const call of [...(m.billing ?? [])].reverse()) {
+        if (call.purpose === 'search') continue
+        const count = tokensForBilling(call.usage)
+        if (count) return count.total
+      }
+    }
+    return undefined
+  }, [messages])
+  const average = useMemo(() => averageReplyPerformance(messages), [messages]).decodeTokensPerSecond
+  const ratio = contextLimit && contextTokens !== undefined ? contextTokens / contextLimit : undefined
+  const contextValue = contextLabel(locale, ratio)
+  const rateValue = speedLabel(locale, average)
+  const budgetSupported = connection?.kind === 'official' || connection?.kind === 'magpie'
+  const identity = JSON.stringify([connection?.id, binding?.modelId, connection?.base, epoch])
+  const budget = useBudget(connection?.id, binding?.modelId, identity, !!(budgetSupported && connection?.hasKey))
+  const isMagpie = connection?.kind === 'magpie'
+  const balances = budget.data?.balances ?? []
+  const quotas = budget.data?.quotas ?? []
+  const budgetTitle = quotas.length && balances.length ? t.budget : balances.length || connection?.kind === 'official'
+    ? t.balance : isMagpie ? t.quota : t.budget
+  const quotaValue = (row: typeof quotas[number]) => row.usedPercent !== undefined
+    ? contextLabel(locale, Math.min(1, Math.max(0, 1 - row.usedPercent / 100)))
+    : row.remaining !== undefined
+      ? row.unit === 'USD' ? currencyLabel(locale, 'USD', row.remaining) : `${new Intl.NumberFormat(locale, { maximumFractionDigits: 4 }).format(row.remaining)} ${t.tokens}`
+      : '—'
+  const budgetValue = balances.length ? balances.map(row => currencyLabel(locale, row.currency, row.total)).slice(0, 2).join(' · ')
+    : quotas.length ? quotas.slice(0,2).map(row => `${shortQuota(locale, row.label)} ${quotaValue(row)}`).join(' · ') : '—'
+  const checked = dateLabel(locale, budget.data?.stale ? budget.data.reportedAt ?? budget.data.checkedAt : budget.data?.checkedAt)
+  const providerLabel = connection?.label ?? binding?.providerLabel
+  const close = () => setDetail(undefined)
+  return <>
+    <div className={styles.bar} aria-label={t.bar} role="group" data-chat-status>
+      <button type="button" className={`${styles.metric} ${ratio !== undefined && ratio >= 0.85 ? styles.nearLimit : ''}`}
+        aria-label={`${t.context}: ${contextValue}`} aria-haspopup="dialog" onClick={() => setDetail('context')}>
+        <ContextRing ratio={ratio} /><span>{contextValue}</span>
+      </button>
+      <button type="button" className={styles.metric} aria-label={`${t.average}: ${rateValue}`}
+        aria-haspopup="dialog" onClick={() => setDetail('speed')}><SpeedGlyph /><span>{rateValue}</span></button>
+      <button type="button" className={styles.metric} aria-label={`${budgetTitle}: ${budgetValue}`}
+        aria-haspopup="dialog" onClick={() => setDetail('budget')}><WalletGlyph /><span>{budgetValue}</span></button>
+    </div>
+    {detail === 'context' && <Modal title={t.context} className={styles.panel} closable onClose={close}>
+      <dl><div className={styles.line}><dt>{t.context}</dt><dd className={styles.value}>{contextValue}</dd></div>
+        {contextLimit !== undefined && contextTokens !== undefined && <div className={styles.line}><dt>{t.tokens}</dt>
+          <dd>{new Intl.NumberFormat(locale).format(contextTokens)} / {new Intl.NumberFormat(locale).format(contextLimit)}</dd></div>}
+      </dl>
+      <p className={styles.caption}>{t.contextHelp}</p>
+      {ratio === undefined && <p className={styles.caption}>{t.noData}</p>}
+    </Modal>}
+    {detail === 'speed' && <Modal title={t.average} className={styles.panel} closable onClose={close}>
+      <dl><div className={styles.line}><dt>{t.average}</dt><dd className={styles.value}>{rateValue}</dd></div></dl>
+      <p className={styles.caption}>{t.averageHelp}</p>
+      {average === undefined && <p className={styles.caption}>{t.noData}</p>}
+    </Modal>}
+    {detail === 'budget' && <Modal title={providerLabel ? `${providerLabel} · ${budgetTitle}` : budgetTitle} className={styles.panel} closable onClose={close}>
+      {balances.length > 0 && <dl>{balances.map(row => <div className={styles.line} key={row.currency}>
+        <dt>{row.currency}</dt><dd><strong className={styles.value}>{currencyLabel(locale, row.currency, row.total)}</strong>
+          {row.granted !== undefined && <div>{t.granted}: {currencyLabel(locale, row.currency, row.granted)}</div>}
+          {row.toppedUp !== undefined && <div>{t.toppedUp}: {currencyLabel(locale, row.currency, row.toppedUp)}</div>}
+        </dd></div>)}</dl>}
+      {quotas.length > 0 && <dl>{quotas.map((row, i) => <div className={styles.line} key={row.label + i}>
+        <dt>{quotaName[locale][row.label]}</dt><dd><strong className={styles.value}>{t.remaining} {quotaValue(row)}</strong>
+          {dateLabel(locale, row.resetAt) && <div>{t.reset} {dateLabel(locale, row.resetAt)}</div>}</dd>
+      </div>)}</dl>}
+      {!balances.length && !quotas.length && <p className={styles.caption}>{
+        !budgetSupported || budget.data?.status === 'unsupported' ? t.unsupported :
+          !connection?.hasKey || budget.data?.reason === 'no-key' ? t.noKey :
+            budget.checking ? t.loading : t.unavailable
+      }</p>}
+      {checked && <p className={styles.caption}>{t.checked}: {checked}{budget.data?.stale && (
+        locale === 'en-US' ? ' · cached by the provider' : locale === 'zh-TW' ? ' · 服務商快取' : ' · 服务商缓存'
+      )}</p>}
+      {budget.data?.scope === 'gateway-key' && <p className={styles.caption}>{
+        locale === 'en-US' ? 'Gateway key limit, not an upstream plan.' : locale === 'zh-TW'
+          ? '這是閘道金鑰的額度，不是上游方案。' : '这是网关密钥的额度，不是上游套餐。'
+      }</p>}
+      {budgetSupported && connection?.hasKey && <Button variant="outlined" size="s" className={styles.refresh}
+        disabled={budget.checking} onClick={budget.requestRefresh}>{t.refresh}</Button>}
+    </Modal>}
+  </>
+}
+

@@ -1,0 +1,162 @@
+.panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: var(--desktop-details-width, clamp(325px, 34vw, 440px));
+  height: 100%;
+  padding: var(--app-safe-top) var(--app-safe-right) var(--app-safe-bottom) 0;
+  border-left: 1px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  outline: none;
+  --graph-ink: #283449;
+  --graph-round: #f7f8fc;
+  --graph-session: #e7efff;
+  --graph-current: #d9e6ff;
+  --graph-stroke: #b8c3d7;
+  --graph-accent: #496eaf;
+  --graph-edge: #8296b7;
+  --graph-dot: rgb(95 119 158 / 19%);
+  --graph-menu-fill: #fff;
+  --graph-menu-shadow: 0 11px 34px rgb(32 54 90 / 16%);
+}
+:global([data-ds-dark-theme]) .panel {
+  --graph-ink: #e8efff;
+  --graph-round: #252e40;
+  --graph-session: #283956;
+  --graph-current: #364c72;
+  --graph-stroke: #71829f;
+  --graph-accent: #a6beff;
+  --graph-edge: #92a8cf;
+  --graph-dot: rgb(150 171 206 / 26%);
+  --graph-menu-fill: #273147;
+  --graph-menu-shadow: 0 11px 34px rgb(0 0 0 / 39%);
+}
+.viewport {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  background-color: var(--dsw-alias-bg-base);
+  background-image: radial-gradient(var(--graph-dot) 0.65px, transparent 0.65px);
+  background-size: 19px 19px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: grab;
+}
+.viewport:active { cursor: grabbing; }
+.layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; width: max-content; }
+.layer svg { max-width: none !important; display: block; overflow: visible; }
+.layer [data-branch-node] { cursor: context-menu; outline: none; }
+.layer [data-branch-node] :is(rect, path) {
+  fill: var(--graph-round) !important;
+  stroke: var(--graph-stroke) !important;
+  stroke-width: 1.2px !important;
+}
+.layer [data-branch-node][data-node-kind='session'] :is(rect, path) {
+  fill: var(--graph-session) !important;
+}
+.layer [data-branch-node][data-node-current='true'] :is(rect, path) {
+  fill: var(--graph-current) !important;
+  stroke: var(--graph-accent) !important;
+}
+.layer [data-branch-node][aria-expanded='true'] :is(rect, path),
+.layer [data-branch-node]:focus-visible :is(rect, path) {
+  stroke: var(--graph-accent) !important;
+  stroke-width: 2.3px !important;
+}
+.layer :global(.flowchart-link) { stroke: var(--graph-edge) !important; stroke-width: 1.35px !important; }
+.layer svg marker path { fill: var(--graph-edge) !important; stroke: var(--graph-edge) !important; }
+.layer [data-branch-title] {
+  fill: var(--graph-ink) !important;
+  stroke: none !important;
+  font-family: var(--dsw-font-family);
+  font-size: 0.9375rem;
+  font-weight: 620;
+  pointer-events: none;
+}
+.context {
+  position: absolute;
+  z-index: 2;
+  min-width: 148px;
+  max-width: calc(100% - 16px);
+  border-radius: 14px;
+  background: var(--graph-menu-fill);
+  border: 1px solid var(--graph-stroke);
+  box-shadow: var(--graph-menu-shadow);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  color: var(--graph-ink);
+  cursor: default;
+}
+.context > button {
+  border: none; border-radius: 9px; background: transparent; color: inherit;
+  font: inherit; font-size: 0.875rem; text-align: start; padding: 8px 10px;
+  min-height: 42px; cursor: pointer;
+}
+.context > button:hover, .context > button:focus-visible {
+  background: var(--graph-session);
+  outline: none;
+}
+.status {
+  position: absolute; z-index: 2; inset-inline: 10px; bottom: 8px;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px;
+  background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
+  margin: 0; padding: 8px 10px; font-size: 0.8125rem;
+}
+.fullscreen {
+  width: 100%;
+  border-left: none;
+  transform: translateX(var(--details-slide-x, 0px));
+  transition: transform 185ms ease-out;
+}
+.fullscreen[data-details-dragging='true'] { transition: none; }
+@media (prefers-reduced-motion: reduce) { .fullscreen { transition: none; } }
+.fullscreen .context > button { min-height: 44px; }
+.tabsHeader {
+  flex: 0 0 60px; display: flex; align-items: center; gap: 3px; padding: 12px 8px 0;
+  box-sizing: border-box; border-bottom: 1px solid var(--dsw-alias-border-l2); min-width: 0;
+}
+:global([data-compact-layout]) .tabsHeader { padding-bottom: 4px; }
+.tabs { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.tabs button, .closeTab, .closePane {
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 10px; background: transparent; color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 0.8125rem; font-weight: 620; min-height: 36px; padding: 4px 8px; cursor: pointer;
+}
+.tabs button { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; }
+.tabs button[aria-selected='true'] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.tabs button:hover, .closeTab:hover, .closePane:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.tabs button:focus-visible, .closeTab:focus-visible, .closePane:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px;
+}
+.closeTab, .closePane { flex: 0 0 auto; width: 36px; }
+.closePane { width: 44px; min-height: 44px; margin-left: auto; }
+.tabContent { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; position: relative; overflow: hidden; }
+.tabContent[hidden] { display: none; }
+.grip {
+  position: absolute; z-index: 3; left: var(--app-safe-left); width: 20px;
+  top: 50%; transform: translateY(-50%); height: 92px;
+  border-radius: 0 13px 13px 0; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 69%, transparent);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  box-shadow: 1px 0 10px rgba(34, 50, 75, .12);
+  touch-action: none; cursor: ew-resize;
+}
+.grip span {
+  width: 6px; height: 6px; margin-left: -2px; transform: rotate(45deg);
+  border: solid var(--dsw-alias-label-secondary); border-width: 1.5px 1.5px 0 0;
+}
+
+/* Keep a horizontal drag in a scrolled source/preview from chaining to
+   the browser's history swipe while the application owns the full screen. */
+:global(html:has([data-fullscreen-details='true'][aria-modal='true'])),
+:global(body:has([data-fullscreen-details='true'][aria-modal='true'])) { overscroll-behavior-x: none; }
+.fullscreen .tabContent, .fullscreen .tabContent :global(pre) { overscroll-behavior-x: contain; }

@@ -1,0 +1,115 @@
+.frame {
+  --app-mobile-drawer-strip: max(48px, calc(max(var(--app-safe-left), var(--app-safe-right)) + 24px));
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: hidden;
+  background-color: var(--dsw-alias-bg-base);
+}
+
+.main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  /* Own the bottom device inset here once, across phone, tablet and compact layouts. */
+  padding: var(--app-safe-top) var(--app-safe-right) var(--app-safe-bottom) var(--app-safe-left);
+}
+
+.content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.saveError {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  color: var(--dsw-alias-label-primary);
+  background-color: var(--dsw-alias-bg-base);
+  font-size: 0.875rem;
+}
+
+.loadingView {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.loadingState {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+.leftPane, .rightPane {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 0;
+  height: 100%;
+}
+.leftPane {
+  width: 22.5%;
+  --desktop-sider-width: 100%;
+}
+.rightPane {
+  width: 24.5%;
+  --desktop-details-width: 100%;
+}
+.main { box-sizing: border-box; min-width: 50%; }
+.divider {
+  position: absolute;
+  top: var(--app-safe-top);
+  bottom: var(--app-safe-bottom);
+  width: 12px;
+  z-index: 30;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: col-resize;
+  outline: none;
+}
+.leftDivider { right: -6px; }
+.rightDivider { left: -6px; }
+.divider::after {
+  content: '';
+  display: block;
+  width: 3px;
+  height: 100%;
+  margin: 0 auto;
+  border-radius: 3px;
+  background: var(--dsw-alias-brand-primary);
+  opacity: 0;
+}
+.divider:hover::after, .divider:focus-visible::after, .divider:active::after { opacity: 0.65; }
+
+.mobileFrame {
+  position: fixed;
+  top: var(--app-viewport-top, 0px);
+  bottom: auto;
+  height: var(--app-viewport-height, 100dvh);
+}
+@supports not (height: 100dvh) {
+  .mobileFrame { --app-viewport-height: 100vh; }
+}
+
+.fullscreenRight {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  --desktop-details-width: 100%;
+}
+.fullscreenRight[hidden], .rightPane[hidden] { display: none; }

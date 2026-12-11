@@ -1,0 +1,195 @@
+.item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 40px;
+  padding: 9px 6px 9px calc(10px + var(--branch-indent, 0px));
+  border-radius: 12px;
+  font-size: 0.875rem;
+  line-height: 1.375rem;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+
+  &.active {
+    background-color: var(--dsw-specific-sidebar-nav-item-active-accent);
+    color: var(--dsw-alias-brand-primary-invert);
+  }
+
+  @media (hover: hover) {
+    &:not(.active):hover {
+      background-color: var(--dsw-specific-sidebar-nav-item-hover);
+    }
+
+    &:hover,
+    &.active {
+      .action {
+        display: flex;
+      }
+    }
+  }
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.125rem;
+}
+
+.action {
+  display: none;
+  flex-shrink: 0;
+  margin-left: 4px;
+}
+
+.renameInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-brand-primary);
+  background-color: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 0.875rem;
+  outline: none;
+}
+
+@media (hover: none) {
+  .action {
+    display: flex;
+  }
+}
+
+@media not all and (min-width: 768px) {
+  .item {
+    height: 44px;
+    padding: 11px 6px 11px calc(12px + var(--branch-indent, 0px));
+    border-radius: 16px;
+    font-size: 1rem;
+  }
+
+  .title {
+    line-height: 1.375rem;
+  }
+
+  .renameInput {
+    height: 44px;
+    padding: 0 12px;
+    border-radius: 16px;
+    font-size: 1rem;
+  }
+}
+
+.choice {
+  gap: 10px;
+  user-select: none;
+}
+
+.choice input {
+  appearance: none;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--dsw-alias-label-tertiary);
+  border-radius: 50%;
+}
+
+.choice input:checked {
+  background-color: var(--dsw-alias-brand-primary);
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.choice input:checked::after {
+  content: "";
+  width: 5px;
+  height: 9px;
+  border: solid white;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.item input[hidden], .action[hidden], .disclosure[hidden] {
+  display: none;
+}
+
+.editorInset {
+  margin-inline-start: var(--branch-indent, 0px);
+}
+.nested::before {
+  content: '';
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: calc(var(--branch-indent, 0px) + 2px);
+  width: 1px;
+  background: var(--dsw-alias-border-l1);
+  pointer-events: none;
+}
+.disclosure, .branchMark {
+  display: inline-flex;
+  flex: 0 0 22px;
+  justify-content: center;
+  align-items: center;
+  width: 22px;
+  margin-inline-end: 2px;
+  color: inherit;
+}
+.disclosure {
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.disclosure:hover {
+  background: var(--dsw-specific-sidebar-nav-item-hover);
+}
+.branchMark, .pinMark {
+  opacity: 0.72;
+}
+.pinMark {
+  display: inline-flex;
+  margin-inline: 4px;
+}
+.titleButton {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.375rem;
+  text-align: start;
+  font: inherit;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.titleButton:focus-visible, .disclosure:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 0;
+}
+.item:focus-within .action:not([hidden]) {
+  display: flex;
+}
+@media (hover: hover) {
+  .item .action:not([hidden]) { display: flex; opacity: 0; pointer-events: none; }
+  .item:hover .action:not([hidden]), .item.active .action:not([hidden]), .item:focus-within .action:not([hidden]) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media not all and (min-width: 768px) {
+  .disclosure { flex-basis: 30px; width: 30px; min-height: 42px; }
+  .branchMark { flex-basis: 24px; width: 24px; }
+}

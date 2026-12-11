@@ -1,0 +1,525 @@
+package top.sushuheng.seekdeck;
+import android.Manifest;
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.location.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.view.*;
+import android.webkit.*;
+import android.widget.*;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import androidx.webkit.JavaScriptReplyProxy;
+import org.json.*;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+public final class MainActivity extends Activity {
+    static final String HOST="appassets.androidplatform.net", ORIGIN="https://"+HOST, PAGE=ORIGIN+"/index.html";
+    FrameLayout root;
+    WebView web,preview;
+    LaunchOverlay launch;
+    boolean webPainted, pageCommitted, pageFailed, returning, needsResumeProbe;
+    long paintTicket;
+    static final String UI_READY="window.seekDeckAndroidChatReady === true";
+    JavaScriptReplyProxy port;
+    Vault vault;
+    ChatDav chatDav;
+    DiagnosticLog diagnostics;
+    final Documents documents=new Documents();
+    boolean resumed,downloadBusy;
+    ValueCallback<Uri[]> files;
+    PermissionRequest mic;
+    String previewId;
+    int cornerLocation;
+    final Handler handler=new Handler(Looper.getMainLooper());
+    static JSONObject o(Object... args){return Transport.obj(args);}
+    static final Object NIL=JSONObject.NULL;
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        vault=new Vault(this);
+        chatDav=new ChatDav(vault);
+        diagnostics=new DiagnosticLog(this,vault.preferences.getBoolean("diagnostics",false));
+        WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0);
+        Transport.prune(this);
+        root=new FrameLayout(this);
+        root.setBackgroundColor(Color.WHITE);
+        launch=new LaunchOverlay(this,this::reloadPage);
+        root.addView(launch,new FrameLayout.LayoutParams(-1,-1));
+        setContentView(root);
+        launch.language(vault.preferences.getString("displayLocale","auto"));
+        launch.show(false);
+        if(Build.VERSION.SDK_INT>=30){
+            getWindow().setDecorFitsSystemWindows(false);
+            getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(Color.TRANSPARENT);
+            root.setOnApplyWindowInsetsListener((v,insets)->{
+                android.graphics.Insets a=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                android.graphics.Insets k=insets.getInsets(WindowInsets.Type.ime());
+                root.setPadding(a.left,a.top,a.right,Math.max(a.bottom,k.bottom));return insets;
+            });
+        }
+        appearance(vault.preferences.getString("appearance","system"));
+        makeWeb();
+    }
+    private void settings(WebView view){
+        WebSettings x=view.getSettings();
+        x.setJavaScriptEnabled(true);x.setAllowFileAccess(false);x.setAllowContentAccess(false);
+        x.setAllowFileAccessFromFileURLs(false);x.setAllowUniversalAccessFromFileURLs(false);
+        x.setJavaScriptCanOpenWindowsAutomatically(false);x.setSupportMultipleWindows(false);
+        x.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+    }
+    private void makeWeb(){
+        webPainted=false;pageCommitted=false;pageFailed=false;
+        web=new WebView(this);settings(web);
+        web.setBackgroundColor(backgroundColor(vault.preferences.getString("appearance","system")));
+        if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
+            WebViewCompat.addWebMessageListener(web,"AndroidSeekDeck",Collections.singleton(ORIGIN),(view,message,origin,main,reply)->{
+                if(view!=web||!main||!ORIGIN.equals(origin.toString().replaceFirst("/$","")))return;
+                String data=message.getData();if(data==null||data.length()>38_000_000)return;
+                port=reply;
+                try{
+                    JSONObject packet=new JSONObject(data);
+                    dispatch(packet.getLong("id"),packet.getJSONObject("value"),reply);
+                }catch(Exception ignored){}
+            });
+        }else Toast.makeText(this,"请更新 Android System WebView 后重试。",Toast.LENGTH_LONG).show();
+        web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        web.setWebViewClient(new WebViewClient(){
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
+                Uri u=r.getUrl();
+                if(!"https".equals(u.getScheme())||!HOST.equals(u.getHost())||u.getPort()!=-1||u.getUserInfo()!=null||!"GET".equals(r.getMethod()))return denied();
+                String path=u.getPath();
+                if(path==null||!path.matches("/[a-zA-Z0-9_./~-]{1,300}")||path.contains("..")||path.contains("//"))return denied();
+                try{
+                    String ext=path.substring(path.lastIndexOf('.')+1);
+                    String mime;
+                    switch(ext){case "html":mime="text/html";break;case "js":mime="application/javascript";break;case "css":mime="text/css";break;
+                    case "svg":mime="image/svg+xml";break;case "woff2":mime="font/woff2";break;
+                    default:mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);}
+                    InputStream asset=getAssets().open(path.substring(1));
+                    if(path.equals("/android-bridge.js")){
+                        int width=getResources().getConfiguration().smallestScreenWidthDp;
+                        byte[] prefix=("window.seekDeckAndroidSmallestWidth="+width+";\n").getBytes(StandardCharsets.UTF_8);
+                        asset=new SequenceInputStream(new ByteArrayInputStream(prefix),asset);
+                    }
+                    return new WebResourceResponse(mime==null?"application/octet-stream":mime,mime!=null&&(mime.startsWith("text/")||ext.equals("js"))?"UTF-8":null,asset);
+                }catch(Exception e){return denied();}
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
+                if(!r.isForMainFrame())return true;
+                Uri u=r.getUrl();
+                if(PAGE.equals(u.toString()))return false;
+                if(r.hasGesture()&&"https".equals(u.getScheme())&&!HOST.equals(u.getHost()))open(u);
+                return true;
+            }
+            @Override public void onPageCommitVisible(WebView v,String url){pageCommitted(v,url);}
+            @Override public void onPageFinished(WebView v,String url){pageCommitted(v,url);}
+            private void pageCommitted(WebView v,String url){
+                if(v==web&&PAGE.equals(url)&&!pageFailed)pageCommitted=true;
+            }
+            @Override public void onReceivedError(WebView v,WebResourceRequest request,WebResourceError error){
+                if(v==web&&request.isForMainFrame())paintFailure();
+            }
+            @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail){
+                if(v!=web)return false;
+                diagnostics.add("web","processTerminated","");
+                removePreview();port=null;
+                ++paintTicket;
+                root.removeView(v);v.destroy();returning=true;launch.show(true);
+                makeWeb();if(resumed)awaitPaint(false);
+                return true;
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient(){
+            @Override public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> cb,FileChooserParams p){
+                if(files!=null)files.onReceiveValue(null);
+                files=cb;
+                Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,p.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE);
+                ArrayList<String> accept=new ArrayList<>();
+                for(String row:p.getAcceptTypes())for(String type:row.split(",")){
+                    String x=type.trim();
+                    if(x.startsWith("."))x=MimeTypeMap.getSingleton().getMimeTypeFromExtension(x.substring(1).toLowerCase(Locale.ROOT));
+                    if(x!=null&&x.contains("/")&&!x.equals("*/*"))accept.add(x);
+                }
+                if(!accept.isEmpty())i.putExtra(Intent.EXTRA_MIME_TYPES,accept.toArray(new String[0]));
+                try{startActivityForResult(i,12);return true;}catch(Exception e){files=null;return false;}
+            }
+            @Override public void onPermissionRequest(PermissionRequest req){
+                runOnUiThread(()->{
+                    if(!ORIGIN.equals(req.getOrigin().toString().replaceFirst("/$",""))||
+                        !Arrays.equals(req.getResources(),new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE})||!resumed){req.deny();return;}
+                    if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)req.grant(req.getResources());
+                    else{if(mic!=null)mic.deny();mic=req;requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},14);}
+                });
+            }
+            @Override public void onPermissionRequestCanceled(PermissionRequest req){runOnUiThread(()->{if(mic==req)mic=null;});}
+        });
+        root.addView(web,0,new FrameLayout.LayoutParams(-1,-1));
+        web.loadUrl(PAGE);
+    }
+    private static WebResourceResponse denied(){return new WebResourceResponse("text/plain","UTF-8",403,"Forbidden",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));}
+    @Override protected void onResume(){
+        super.onResume();resumed=true;diagnostics.add("app","completed","appForeground");
+        if(!pageFailed&&(needsResumeProbe||!webPainted))awaitPaint(needsResumeProbe&&webPainted);
+        needsResumeProbe=false;
+    }
+    @Override protected void onStop(){
+        needsResumeProbe=true;returning=true;++paintTicket;
+        super.onStop();
+    }
+    private void reloadPage(){
+        if(isFinishing()||isDestroyed()||web==null)return;
+        ++paintTicket;webPainted=false;pageCommitted=false;pageFailed=false;port=null;removePreview();
+        launch.show(returning);
+        web.reload();
+        // onPageFinished is not a paint signal; the probe below also covers a stalled load.
+        if(resumed)awaitPaint(false);
+    }
+    private void awaitPaint(boolean deferOverlay){
+        final WebView view=web;
+        final long ticket=++paintTicket;
+        final long deadline=SystemClock.uptimeMillis()+LaunchSequence.FAILURE_MS;
+        if(deferOverlay)handler.postDelayed(()->{
+            if(paintCurrent(view,ticket)&&launch.getVisibility()!=View.VISIBLE){launch.show(true);}
+        },LaunchSequence.RETURN_GRACE_MS);
+        handler.postAtTime(()->{
+            if(!paintCurrent(view,ticket))return;
+            paintFailure();
+        },deadline);
+        probePaint(view,ticket);
+    }
+    private void paintFailure(){
+        ++paintTicket;webPainted=false;pageFailed=true;
+        diagnostics.add("web","failed","");
+        launch.failure();
+    }
+    private boolean paintCurrent(WebView view,long ticket){
+        return view==web&&ticket==paintTicket&&!isFinishing()&&!isDestroyed();
+    }
+    private void probePaint(WebView view,long ticket){
+        if(!paintCurrent(view,ticket))return;
+        if(!pageCommitted){handler.postDelayed(()->probePaint(view,ticket),60);return;}
+        view.evaluateJavascript(UI_READY,ready->{
+            if(!paintCurrent(view,ticket))return;
+            if(!"true".equals(ready)){
+                handler.postDelayed(()->probePaint(view,ticket),60);
+                return;
+            }
+            view.postVisualStateCallback(ticket,new WebView.VisualStateCallback(){
+                @Override public void onComplete(long id){
+                    if(!paintCurrent(view,id))return;
+                    ++paintTicket;webPainted=true;
+                    launch.dismiss();
+                    view.invalidate();
+                }
+            });
+        });
+    }
+    @Override protected void onPause(){resumed=false;diagnostics.add("app","completed","appBackground");super.onPause();}
+    @Override protected void onDestroy(){++paintTicket;launch.dismiss();if(isFinishing()){Transport.turns.clear();Transport.stopWhenIdle(this);}port=null;removePreview();if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
+    @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);appearance(vault.preferences.getString("appearance","system"));launch.language(vault.preferences.getString("displayLocale","auto"));}
+    @Override public void onBackPressed(){
+        if(launch.getVisibility()==View.VISIBLE){
+            if(Transport.wholeTurn()||!Transport.active.isEmpty())moveTaskToBack(true);
+            else super.onBackPressed();
+            return;
+        }
+        if(preview!=null){removePreview();return;}
+        web.evaluateJavascript("window.seekDeckAndroidBack?.() === true",handled->{
+            if("true".equals(handled)||isFinishing()||isDestroyed())return;
+            if(Transport.wholeTurn()||!Transport.active.isEmpty())moveTaskToBack(true);
+            else super.onBackPressed();
+        });
+    }
+    @Override protected void onActivityResult(int req,int result,Intent i){
+        super.onActivityResult(req,result,i);
+        if(req==12&&files!=null){ValueCallback<Uri[]> f=files;files=null;
+            if(result!=RESULT_OK||i==null){f.onReceiveValue(null);return;}
+            ArrayList<Uri> out=new ArrayList<>();ClipData clip=i.getClipData();
+            if(clip!=null)for(int k=0;k<clip.getItemCount();k++){Uri u=clip.getItemAt(k).getUri();if(u!=null&&"content".equals(u.getScheme()))out.add(u);}
+            else if(i.getData()!=null&&"content".equals(i.getData().getScheme()))out.add(i.getData());
+            f.onReceiveValue(out.toArray(new Uri[0]));
+        }
+        if(req==16&&pendingInstall!=null&&getPackageManager().canRequestPackageInstalls()){
+            File f=pendingInstall;pendingInstall=null;install(f);
+        }
+    }
+    @Override public void onRequestPermissionsResult(int req,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(req,permissions,results);
+        if(req==14&&mic!=null){PermissionRequest p=mic;mic=null;
+            if(results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)p.grant(p.getResources());else p.deny();}
+        if(req==15&&locationReply!=null){Reply r=locationReply;locationReply=null;location(r);}
+    }
+    void startGeneration(){
+        if(resumed)startForegroundService(new Intent(this,GenerationService.class));
+    }
+    void notifyPermission(){
+        if(resumed&&Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&
+           !vault.preferences.getBoolean("notified",false)){
+            vault.preferences.edit().putBoolean("notified",true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},13);
+        }
+    }
+    void event(JSONObject e){handler.post(()->{if(port!=null)send(port,o("event",e));});}
+    void send(JavaScriptReplyProxy target,JSONObject packet){if(port!=null)try{target.postMessage(packet.toString());}catch(Exception ignored){}}
+    final class Reply {
+        final long id, started=SystemClock.elapsedRealtime();
+        final JavaScriptReplyProxy target;
+        final String operation;
+        final int trace=diagnostics.ticket();
+        Reply(long i,JavaScriptReplyProxy t,String op){id=i;target=t;operation=DiagnosticLog.BRIDGE_OPS.contains(op)?op:"";}
+        void log(String phase){
+            if(!operation.isEmpty())diagnostics.addIfCurrent(trace,"feature",phase,operation,"",0,SystemClock.elapsedRealtime()-started);
+        }
+        void ok(Object value){
+            log(Boolean.FALSE.equals(value)||(value instanceof JSONObject&&(((JSONObject)value).has("error")||"error".equals(((JSONObject)value).optString("state"))))?"failed":"completed");
+            handler.post(()->send(target,o("id",id,"value",value==null?NIL:value)));
+        }
+        void fail(String error){log("failed");handler.post(()->send(target,o("id",id,"error",error)));}
+    }
+    interface Operation {Object run()throws Exception;}
+    void execute(Reply r,Operation action,String fallback){
+        Transport.pool.execute(()->{try{r.ok(action.run());}catch(Exception e){
+            String m=e.getMessage();r.fail(m!=null&&m.matches("(update|connection|image|magpie|mineru|vision|http|model)-[a-z0-9-]{1,64}")?m:fallback);
+        }});
+    }
+    private void dispatch(long id,JSONObject q,JavaScriptReplyProxy target){
+        String op=q.optString("op");
+        Reply r=new Reply(id,target,op);
+        try{
+            switch(op){
+                case "status":r.ok(vault.status());break;
+                case "keyDeviceLabel":r.ok(Build.MODEL);break;
+                case "displayLocale":
+                    String locale=q.optString("preference");
+                    if(locale.matches("auto|zh-CN|zh-TW|en-US")){
+                        if(!locale.equals(vault.preferences.getString("displayLocale","auto")))
+                            vault.preferences.edit().putString("displayLocale",locale).apply();
+                        launch.language(locale);
+                    }
+                    r.ok(true);break;
+                case "appearance":appearance(q.optString("preference"));r.ok(true);break;
+                case "modelConnections":r.ok(o("connections",vault.connections(),"legacy",o("connectionId","deepseek","modelId","deepseek-flash")));break;
+                case "chatSyncConfig":case "chatSyncConnect":case "chatSyncGet":case "chatSyncPut":
+                case "chatSyncJournalList":case "chatSyncJournalTag":case "chatSyncObjectName":case "chatSyncReveal":
+                    if(op.equals("chatSyncReveal")&&!resumed){r.fail("secret-unavailable");break;}
+                    Transport.pool.execute(()->{try{r.ok(chatDav.run(op,q));}catch(Exception e){
+                        if((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0){
+                            StringBuilder details=new StringBuilder(e.getClass().getSimpleName());
+                            for(StackTraceElement point:e.getStackTrace()){
+                                if(point.getClassName().startsWith("top.sushuheng.seekdeck."))details.append(' ').append(point.getMethodName()).append(':').append(point.getLineNumber());
+                            }
+                            android.util.Log.w("SeekDeckDavQA",details.toString());
+                        }
+                        r.fail(ChatDav.failure(e));
+                    }});break;
+                case "settingsRevealSecret": {
+                    if(!resumed){r.fail("secret-unavailable");break;}
+                    String field=q.optString("field"), key="";
+                    if(field.equals("official"))key="deepseek";
+                    else if(field.equals("mineru"))key="mineru";
+                    else if(field.equals("connection")){key=q.optString("connectionId");vault.config(key);}
+                    r.ok(key.isEmpty()?"":vault.secret(key));break;
+                }
+                case "providerConfig":r.ok(provider());break;
+                case "providerKeyStatus":r.ok(o("hasKey",!vault.secret("deepseek").isEmpty()));break;
+                case "providerSave":vault.secret("deepseek",q.optString("secret").trim());event(o("type","status","status",vault.status()));r.ok(provider());break;
+                case "modelConnectionSave":Object c=vault.save(q);event(o("type","status","status",vault.status()));r.ok(c);break;
+                case "modelConnectionCatalog":case "modelConnectionProbe":execute(r,()->Features.catalog(vault,q,op.endsWith("Probe")),"connection-unavailable");break;
+                case "magpieJoinBrowser":open(Uri.parse(Transport.origin(q.getString("base"))+"/join"));r.ok(true);break;
+                case "magpieJoin":execute(r,()->Features.join(this,q),"magpie-join-unavailable");break;
+                case "magpieImageModels":execute(r,()->Features.imageModels(vault),"image-catalog");break;
+                case "magpieImageRun":startGeneration();execute(r,()->{try{return Features.imageRun(vault,q);}finally{Transport.stopWhenIdle(this);}},"image-outcome-uncertain");break;
+                case "providerBudget":execute(r,()->Budgets.read(vault,q),"connection-unavailable");break;
+                case "publicPricing":execute(r,()->Features.pricing(q.optString("source")),"pricing-unavailable");break;
+                case "androidTurnStart":String start=q.getString("taskId");if(!Transport.valid(start)||Transport.turns.size()>=8){r.fail("request-invalid");break;}startGeneration();Transport.turns.add(start);notifyPermission();r.ok(true);break;
+                case "androidTurnEnd":Transport.turns.remove(q.optString("taskId"));Transport.stopWhenIdle(this);r.ok(true);break;
+                case "request":Transport.request(this,q);r.ok(true);break;
+                case "cancel":Transport.cancel(q.optString("id"));r.ok(true);break;
+                case "chatContinuityPoll":execute(r,()->Transport.poll(this,q.optString("id"),q.optInt("cursor")),"background-chat-unavailable");break;
+                case "chatContinuityAck":String stream=q.optString("id");if(Transport.valid(stream)&&!Transport.active.contains(stream))Transport.journal(this,stream).delete();r.ok(true);break;
+                case "location":if(q.optBoolean("requestPermission")&&checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED&&resumed){
+                        locationReply=r;requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},15);
+                    }else location(r);break;
+                case "codePreviewShow":case "codePreviewMove":r.ok(placePreview(q,op.endsWith("Show")));break;
+                case "codePreviewReset":case "codePreviewHide":removePreview();r.ok(true);break;
+                case "codeArtifactShare":case "codeArtifactCopyImage":case "saveGeneratedImage":case "exportGeneratedImage":handleArtifact(op,q,r);break;
+                case "shareGeneratedPrompt":Intent share=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,q.getString("text"));startActivity(Intent.createChooser(share,null));r.ok(true);break;
+                case "appUpdateLocalStatus":r.ok(Updates.current(this));break;
+                case "appUpdateCheck":execute(r,()->Updates.check(this),"update-catalog");break;
+                case "appUpdateDownload":
+                    if(!resumed||downloadBusy||Transport.wholeTurn()||!Transport.active.isEmpty()){r.fail("update-active-work");break;}
+                    downloadBusy=true;
+                    Transport.pool.execute(()->{try{
+                        File f=Updates.download(this,q);
+                        handler.post(()->{downloadBusy=false;if(!resumed||Transport.wholeTurn()||!Transport.active.isEmpty()){r.fail("update-active-work");return;}try{install(f);r.ok(Updates.current(this));}catch(Exception e){r.fail("update-share");}});
+                    }catch(Exception e){handler.post(()->downloadBusy=false);r.fail("update-integrity".equals(e.getMessage())?"update-integrity":"update-download");}});break;
+                case "stageMinerUDocument":r.ok(documents.stage(this,q));break;
+                case "appendMinerUDocument":r.ok(documents.append(q));break;
+                case "cancelMinerUDocument":documents.cancel(q.optString("id"));r.ok(true);break;
+                case "parseMinerUDocument":execute(r,()->documents.run(this,q),"mineru-unavailable");break;
+                case "mineruTokenStatus":r.ok(o("hasToken",!vault.secret("mineru").isEmpty()));break;
+                case "mineruSaveToken":vault.secret("mineru",q.optString("token").trim());r.ok(true);break;
+                case "prepareVisionFile":execute(r,()->Features.vision(this,q),"vision-unavailable");break;
+                case "cancelVisionFile":r.ok(true);break;
+                case "diagnosticStatus":r.ok(diagnostics.snapshot());break;
+                case "diagnosticSetEnabled":r.ok(diagnostics.setEnabled(q.getBoolean("enabled")));break;
+                case "diagnosticClear":r.ok(diagnostics.clear());break;
+                case "diagnosticExport":r.ok(exportDiagnostics());break;
+                case "diagnosticFeature":diagnostics.feature(q.optString("feature"),q.optString("phase"));r.ok(true);break;
+                case "diagnosticScriptFault":diagnostics.script(q.optString("kind"));r.ok(true);break;
+                default:r.fail("功能尚未接入安卓测试版。");
+            }
+        }catch(Exception e){
+            if(op.equals("request"))diagnostics.add("network","rejectedRequest","");
+            String message=e.getMessage();r.fail(message!=null&&message.matches("(request|connection|image|magpie)-[a-z0-9-]{1,50}")?message:"操作未完成。");
+        }
+    }
+    private JSONObject provider()throws Exception{return o("mode","official","format","messages","officialModel","deepseek-flash","customModel","","base",Vault.OFFICIAL,"hasKey",!vault.secret("deepseek").isEmpty());}
+    private boolean darkMode(String preference){
+        return preference.equals("dark")||(preference.equals("system")&&(getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);
+    }
+    private int backgroundColor(String preference){return darkMode(preference)?Color.rgb(20,20,22):Color.WHITE;}
+    private void appearance(String preference){
+        if(!preference.matches("system|light|dark"))return;
+        vault.preferences.edit().putString("appearance",preference).apply();
+        boolean dark=darkMode(preference);
+        root.setBackgroundColor(backgroundColor(preference));
+        launch.colors(dark);
+        if(web!=null)web.setBackgroundColor(backgroundColor(preference));
+        if(Build.VERSION.SDK_INT>=30){
+            WindowInsetsController i=getWindow().getInsetsController();
+            if(i!=null){int mask=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;i.setSystemBarsAppearance(dark?0:mask,mask);}
+        }else{
+            getWindow().setStatusBarColor(dark?Color.BLACK:Color.WHITE);getWindow().setNavigationBarColor(dark?Color.BLACK:Color.WHITE);
+            getWindow().getDecorView().setSystemUiVisibility(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+    }
+    private Reply locationReply;
+    private void location(Reply r){
+        if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+            r.ok(o("status","denied"));return;
+        }
+        try{
+            LocationManager manager=getSystemService(LocationManager.class);
+            Location last=manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+            if(last!=null && System.currentTimeMillis()-last.getTime()<600000){geocode(r,last);return;}
+            if(Build.VERSION.SDK_INT>=30&&manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)){
+                android.os.CancellationSignal c=new android.os.CancellationSignal();
+                java.util.concurrent.atomic.AtomicBoolean complete=new java.util.concurrent.atomic.AtomicBoolean();
+                handler.postDelayed(()->{if(complete.compareAndSet(false,true)){c.cancel();r.ok(o("status","unavailable"));}},6000);
+                manager.getCurrentLocation(LocationManager.NETWORK_PROVIDER,c,getMainExecutor(),point->{
+                    if(complete.compareAndSet(false,true)){if(point==null)r.ok(o("status","unavailable"));else geocode(r,point);}
+                });
+                return;
+            }
+        }catch(Exception ignored){}
+        r.ok(o("status","unavailable"));
+    }
+    private void geocode(Reply r,Location point){
+        execute(r,()->{
+            if(!Geocoder.isPresent())return o("status","unavailable");
+            java.util.List<Address> list=new Geocoder(this,Locale.SIMPLIFIED_CHINESE).getFromLocation(point.getLatitude(),point.getLongitude(),1);
+            if(list==null||list.isEmpty())return o("status","unavailable");
+            Address a=list.get(0);
+            return o("status","located","region",a.getCountryCode(),"province",a.getAdminArea(),"city",a.getLocality());
+        },"location-unavailable");
+    }
+    private void open(Uri uri){try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(ActivityNotFoundException ignored){}}
+    private void removePreview(){if(preview!=null){root.removeView(preview);preview.destroy();preview=null;previewId=null;}}
+    private boolean placePreview(JSONObject q,boolean show){
+        String id=q.optString("id");if(!id.matches("[a-zA-Z0-9._-]{1,96}"))return false;
+        float d=getResources().getDisplayMetrics().density;
+        int w=(int)(q.optDouble("width",0)*d),h=(int)(q.optDouble("height",0)*d);
+        int x=(int)(q.optDouble("x",0)*d),y=(int)(q.optDouble("y",0)*d);
+        w=Math.min(w,web.getWidth()-x);h=Math.min(h,web.getHeight()-y);
+        if(w<=0||h<=0||x<0||y<0){removePreview();return false;}
+        if(show){
+            String html=q.optString("html");if(html.isEmpty()||html.length()>750000)return false;
+            removePreview();preview=new WebView(this);settings(preview);preview.getSettings().setBlockNetworkLoads(true);
+            preview.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest request){return true;}});
+            previewId=id;root.addView(preview);
+            if(launch.getVisibility()==View.VISIBLE)launch.bringToFront();
+            preview.loadDataWithBaseURL("https://preview.invalid/",
+                "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:\">"+html,"text/html","UTF-8",null);
+        }
+        if(preview==null||!id.equals(previewId))return false;
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);lp.leftMargin=x;lp.topMargin=y;
+        preview.setLayoutParams(lp);return true;
+    }
+    File pendingInstall;
+    void install(File f){
+        if(!getPackageManager().canRequestPackageInstalls()){
+            pendingInstall=f;
+            startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())),16);
+        }else{
+            Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(TransferFiles.uri(f),"application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(i);
+        }
+    }
+    File transfer(String name)throws Exception{
+        File dir=new File(getCacheDir(),"transfer");dir.mkdirs();
+        File[] prior=dir.listFiles();if(prior!=null)for(File f:prior)if(f.lastModified()<System.currentTimeMillis()-86400000L)f.delete();
+        return new File(dir,name);
+    }
+    private boolean exportDiagnostics()throws Exception{
+        if(!resumed)return false;
+        String log=diagnostics.exportText();if(log==null)return false;
+        String stamp=java.time.Instant.now().toString().replace(':','-');
+        File file=transfer("ShuHengChat-Android-"+stamp+".log");
+        try(OutputStream out=new FileOutputStream(file)){out.write(log.getBytes(StandardCharsets.UTF_8));}
+        Uri uri=TransferFiles.uri(file);
+        Intent share=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM,uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        share.setClipData(ClipData.newRawUri(file.getName(),uri));
+        startActivity(Intent.createChooser(share,null));
+        return true;
+    }
+    void handleArtifact(String op,JSONObject q,Reply r)throws Exception{
+        if(!resumed){r.ok(false);return;}
+        String data=q.optString("dataUrl",q.has("png")?"data:image/png;base64,"+q.optString("png"):""), content=q.optString("text",q.optString("content",q.optString("source")));
+        byte[] bytes;String extension;
+        if(!data.isEmpty()){Features.Picture image=Features.Picture.url(data);bytes=image.bytes;extension=image.ext;}
+        else{
+            extension=q.optString("name","artifact.txt").replaceFirst("^.*\\.","");
+            if(!extension.matches("[a-zA-Z0-9]{1,12}"))extension="txt";
+            bytes=content.getBytes(StandardCharsets.UTF_8);
+        }
+        if(bytes.length==0||bytes.length>20*1024*1024){r.ok(false);return;}
+        String fname="ShuHengChat-"+UUID.randomUUID()+"."+extension;
+        if(op.equals("saveGeneratedImage")&&Build.VERSION.SDK_INT>=29){
+            ContentValues cols=new ContentValues();
+            cols.put(MediaStore.Images.Media.DISPLAY_NAME,fname);
+            cols.put(MediaStore.Images.Media.MIME_TYPE,"image/"+extension);
+            cols.put(MediaStore.Images.Media.RELATIVE_PATH,"Pictures/ShuHeng Chat");
+            cols.put(MediaStore.Images.Media.IS_PENDING,1);
+            Uri u=getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,cols);
+            if(u==null){r.ok(false);return;}
+            try{
+                try(OutputStream out=getContentResolver().openOutputStream(u)){if(out==null)throw new IOException();out.write(bytes);}
+                cols.clear();cols.put(MediaStore.Images.Media.IS_PENDING,0);getContentResolver().update(u,cols,null,null);r.ok(true);
+            }catch(Exception e){getContentResolver().delete(u,null,null);r.ok(false);}
+            return;
+        }
+        File f=transfer(fname);try(OutputStream out=new FileOutputStream(f)){out.write(bytes);}
+        Uri u=TransferFiles.uri(f);
+        if(op.equals("codeArtifactCopyImage")){
+            grantUriPermission(getPackageName(),u,Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newUri(getContentResolver(),fname,u));r.ok(true);return;
+        }
+        Intent s=new Intent(Intent.ACTION_SEND).setType(getContentResolver().getType(u)).putExtra(Intent.EXTRA_STREAM,u)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(s,null));r.ok(true);
+    }
+}

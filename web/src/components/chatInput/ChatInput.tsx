@@ -1,0 +1,386 @@
+import { isNative, useNativeProvider } from '../../services/api/nativeBridge.js'
+import clsx from 'clsx'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import {
+  IconGlobeLanguageOutline14,
+  IconPaperclipOutline16,
+  IconSendOutline16,
+  IconStopFill16,
+  IconThinkOutline14,
+} from '../base/icons.js'
+import { setCustomSearch, useCustomSearch } from '../../services/chat/customSearchSetting.js'
+import { resolveSearchPlan, useSearchRouting } from '../../services/chat/searchRouting.js'
+import { claimMagpieSearchDisclosure } from '../../services/chat/magpieSearchDisclosure.js'
+import { setSearch, setThinking, useSettings } from '../../services/settings.js'
+import { useModelCatalog } from '../../services/models/catalog.js'
+import { useIsMobile } from '../../app/viewport.js'
+import { canSendToConversation, conversationRoute, registryEnabled, sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
+import {
+  addDraftFiles,
+  EMPTY_DRAFT,
+  getDraft,
+  prepareDraftMessage,
+  removeDraftAttachment,
+  retryDraftAttachment,
+  setDraftText,
+  refreshDraftPDFs,
+  useDrafts,
+} from '../../services/chat/drafts.js'
+import { hasImageCommand, stripImageCommand, IMAGE_COMMAND } from '../../services/chat/imageJobs.js'
+import { ImageCommandPill } from './ImageCommandPill.js'
+import { documentAccept, documentExtension, useDocumentParsing } from '../../services/chat/documentParsing.js'
+import { isVisionImage, VISION_ACCEPT } from '../../services/chat/visionFiles.js'
+import { stopReadAloud } from '../../services/speech/readAloud.js'
+import { IconButton } from '../base/IconButton.js'
+import { Tooltip } from '../base/Tooltip.js'
+import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
+import { DragMask, useFileDrop } from './DragMask.js'
+import { showToast } from '../base/toastState.js'
+import { ACCEPT, resolveMimeType, useUploads } from '../../services/attachments.js'
+import { DraftAttachments } from './DraftAttachments.js'
+import { useVoiceInput } from './useVoiceInput.js'
+import { VoiceButton } from './VoiceButton.js'
+import { Spectrum } from './Spectrum.js'
+import { useTranslate } from '../../i18n/index.js'
+import styles from './ChatInput.module.css'
+
+/** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
+export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
+  // 切换目标时释放录音、转写和 DOM 状态；文字与附件由草稿服务保留。
+  return <Input key={sessionId === null ? 'new' : `session:${sessionId}`} sessionId={sessionId} />
+})
+
+const IMAGE_MODE_ACCEPT = '.jpg,.jpeg,.png,.webp'
+const isManualImage = hasImageCommand
+const manualHasPrompt = (text: string) => stripImageCommand(text).trim().length > 0
+
+const Input = ({ sessionId }: { sessionId: string | null }) => {
+  const t = useTranslate()
+  const draft = useDrafts((state) => state.drafts.get(sessionId) ?? EMPTY_DRAFT)
+  const { text, attachments } = draft
+  const setText = (value: string) => setDraftText(sessionId, value)
+  const streaming = useChatStore(
+    (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
+  )
+  const thinking = useSettings((state) => state.thinking)
+  const importingHistory = useChatStore((state) => state.importingHistory)
+  const isMobile = useIsMobile()
+  const officialSearch = useSettings((state) => state.search)
+  const customSearch = useCustomSearch((state) => state.enabled)
+  const legacyCustom = useNativeProvider((state) => state.status?.mode === 'custom')
+  useModelCatalog()
+  const connections = useModelCatalog(s=>s.connections)
+  const searchRouting = useSearchRouting()
+  const legacyModel = useNativeProvider(s=>s.status?.model)
+  const registry = registryEnabled()
+  const route = conversationRoute(sessionId)
+  const custom = registry ? route?.kind !== 'official' : legacyCustom
+  const visual = route?.supportsVision === true
+  const nativeFiles = isNative
+  const localVision = !!custom && visual
+  const imageAvailable = useModelCatalog(state => state.connections.some(c => c.kind === 'magpie' && c.hasKey))
+  const parsingEnabled = useDocumentParsing(s=>s.enabled)
+  const mineru = isNative && parsingEnabled
+  const documentMode = useDocumentParsing(s=>s.mode)
+  const imageMode = isManualImage(text)
+  useEffect(() => { refreshDraftPDFs(sessionId,visual) },[sessionId,visual])
+  const editorValue = stripImageCommand(text)
+  const setEditor = (value: string) => setText(imageMode ? IMAGE_COMMAND + ' ' + value : value)
+  const draftReady = useUploads((state) => (!imageMode || (imageAvailable && manualHasPrompt(text) && attachments.every(item=>item.isImage))) &&
+    prepareDraftMessage(draft, state.tasks, visual, nativeFiles || imageMode) !== null)
+  const officialKeyReady = useNativeProvider(state => state.status?.officialKeyReady === true)
+  const search = custom ? customSearch : officialSearch
+  const plan = resolveSearchPlan(searchRouting, connections,
+    {connectionId:route?.connectionId,official:!custom,model:route?.modelId??legacyModel}, officialKeyReady)
+  const magpieSearch = plan.kind==='magpie'
+  const canSearch = !isNative || (plan.kind==='magpie' ? Boolean(plan.gateway) : officialKeyReady)
+  useEffect(() => {
+    if (isNative && magpieSearch && canSearch && search && claimMagpieSearchDisclosure()) {
+      showToast({ key: 'magpieSearchDisclosure' })
+    }
+  }, [magpieSearch, canSearch, search])
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const togglesRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const toggles = togglesRef.current
+    if (!toggles) {
+      return
+    }
+
+    const updateLabels = () => {
+      toggles.classList.remove(styles.collapsedToggles)
+      toggles.classList.toggle(styles.collapsedToggles, toggles.scrollWidth > toggles.clientWidth)
+    }
+
+    updateLabels()
+    const observer = new ResizeObserver(updateLabels)
+    observer.observe(toggles)
+    return () => observer.disconnect()
+  }, [t, imageAvailable])
+
+  const acceptFiles = (files: File[]) => {
+    if (!files.length || useChatStore.getState().importingHistory) return
+    if (imageMode) {
+      if (!imageAvailable) { openSettings('image'); return }
+      if (files.some(file => !/^image\/(?:png|jpeg|webp)$/i.test(resolveMimeType(file)))) {
+        showToast({ key: 'uploadUnsupportedFormat' })
+        return
+      }
+    } else {
+      if(mineru && files.some(file=>documentExtension(file.name,'precise')&&!documentExtension(file.name,documentMode))) {
+        showToast({key:'documentLegacyNeedsPrecision',type:'error'});return
+      }
+      const other = files.filter(file=>
+        !(mineru && documentExtension(file.name,documentMode)) &&
+        !(nativeFiles && (isVisionImage(file.name) || documentExtension(file.name)==='pdf')))
+      if (other.length && (custom ? true : registry ? !officialKeyReady : !ensureApiKey())) {
+        if (custom) showToast({key:'uploadUnsupportedFormat',type:'error'})
+        return
+      }
+    }
+    const error = addDraftFiles(sessionId, files, useSettings.getState().apiKey ?? '', custom || imageMode,
+      mineru && !imageMode ? documentMode : false,nativeFiles,imageMode,visual)
+    if (error) {
+      showToast(error)
+    }
+  }
+  const retryFile = useCallback(
+    (id: string) => {
+      if (useChatStore.getState().importingHistory) return
+      const item=getDraft(sessionId).attachments.find(item=>item.id===id)
+      if (item && (item.localVision || item.mineru || (!custom && (registry ? officialKeyReady : ensureApiKey()))))
+        retryDraftAttachment(sessionId,id,useSettings.getState().apiKey ?? '',visual)
+    },
+    [sessionId, custom, registry, officialKeyReady, visual]
+  )
+  const removeFile = useCallback(
+    (id: string) => {
+      if (!useChatStore.getState().importingHistory) removeDraftAttachment(sessionId,id,visual)
+    },
+    [sessionId,visual]
+  )
+  const dragging = useFileDrop(acceptFiles)
+
+  /** 转写结果插入到光标处，并把光标移到插入内容之后 */
+  const voice = useVoiceInput((transcript) => {
+    const textarea = textareaRef.current
+    const raw = getDraft(sessionId).text
+    const current = stripImageCommand(raw)
+    const start = textarea?.selectionStart ?? current.length
+    const end = textarea?.selectionEnd ?? current.length
+    setText((hasImageCommand(raw) ? IMAGE_COMMAND + " " : "") + current.slice(0, start) + transcript + current.slice(end))
+    requestAnimationFrame(() => {
+      textarea?.focus({ preventScroll: true })
+      textarea?.setSelectionRange(start + transcript.length, start + transcript.length)
+    })
+  })
+
+  // 欢迎页导入后会话 ID 不变，不能依赖卸载取消语音；订阅开始事件也覆盖快速完成的导入。
+  const cancelVoice = voice.cancel
+  useEffect(
+    () =>
+      useChatStore.subscribe((state, previous) => {
+        if (state.importingHistory && !previous.importingHistory) {
+          cancelVoice()
+        }
+      }),
+    [cancelVoice]
+  )
+
+  // 移动端录音时用频谱替代输入框内容
+  const recording = voice.status === 'recording'
+
+  // 排队、上传中或上传失败的附件都留在输入框，全部上传成功后才能发送
+  const canSend = !importingHistory && !streaming && voice.status === 'idle' && draftReady
+
+  const send = () => {
+    const nextDraft = getDraft(sessionId)
+    const manual = isManualImage(nextDraft.text)
+    if (
+      streaming || useChatStore.getState().importingHistory ||
+      voice.status !== 'idle' ||
+      (manual && !manualHasPrompt(nextDraft.text)) ||
+      (manual && nextDraft.attachments.some(item=>!item.isImage)) ||
+      !prepareDraftMessage(nextDraft, useUploads.getState().tasks, visual, nativeFiles || manual)
+    ) {
+      return
+    }
+    if (manual && !imageAvailable) { openSettings('image'); return }
+    // 文本与上传完成态由提交动作读取最新快照，不使用上一次渲染的草稿。
+    if (registry && !canSendToConversation(sessionId)) {
+      if (!route || route.kind !== 'official') openSettings('conversation')
+      else openSettings('provider')
+      return
+    }
+    if (!registry && !ensureApiKey()) return
+    if (!sendMessage(sessionId)) return
+    stopReadAloud()
+    if (isMobile) {
+      textareaRef.current?.blur()
+    } else {
+      textareaRef.current?.focus()
+    }
+  }
+
+  const openFiles = () => {
+    if (imageMode) { if (imageAvailable) fileInputRef.current?.click(); else openSettings('image'); return }
+    if (nativeFiles || mineru || custom && localVision) { fileInputRef.current?.click(); return }
+    if (registry && !officialKeyReady) { openSettings('provider'); return }
+    if (!custom && (registry || ensureApiKey())) fileInputRef.current?.click()
+  }
+  const attachmentButton = (onClick:()=>void) => <IconButton
+    size="m" tone="primary" icon={<IconPaperclipOutline16 />} tooltip={t('uploadFile')}
+    disabled={(!imageMode && !nativeFiles && custom && !localVision && !mineru) || importingHistory}
+    onClick={onClick} />
+
+  return (
+    <div
+      className={clsx(styles.wrapper, sessionId === null ? styles.home : styles.session)}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          textareaRef.current?.focus({ preventScroll: true })
+        }
+      }}
+    >
+      <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
+      {imageMode && <div className={styles.imageCommandRow}><ImageCommandPill /></div>}
+      <div className={styles.textareaWrapper}>
+        <textarea
+          ref={textareaRef}
+          className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
+          placeholder={t('chatInputPlaceholderChat')}
+          rows={2}
+          // 移动端不自动聚焦，避免一打开就弹出键盘
+          autoFocus={!isMobile}
+          disabled={importingHistory}
+          value={editorValue}
+          onChange={(event) => setEditor(event.target.value)}
+          onMouseDown={(event) => {
+            // 首次点击时手动聚焦，避免 Safari 把整个页面滚到输入框位置。
+            if (isMobile && event.button === 0 && document.activeElement !== event.currentTarget) {
+              event.preventDefault()
+              event.currentTarget.focus({ preventScroll: true })
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Backspace' && imageMode && !editorValue && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              setText('')
+              return
+            }
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              send()
+            }
+          }}
+          onPaste={(event) => {
+            const files = Array.from(event.clipboardData.files)
+            if (files.length > 0) {
+              event.preventDefault()
+              acceptFiles(files)
+            }
+          }}
+        />
+        {recording && isMobile ? <Spectrum getAnalyser={voice.getAnalyser} /> : null}
+        <div className={styles.mirror} aria-hidden>
+          {`${editorValue}\n`}
+        </div>
+      </div>
+      <div className={styles.functionRow}>
+        {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
+        <div ref={togglesRef} className={styles.toggles}>
+          <Tooltip content={t('deactivatedThinkTooltip')}>
+            <button
+              type="button"
+              className={clsx(styles.toggle, thinking && styles.selected)}
+              aria-label={t('thinkingSwitch')}
+              aria-pressed={thinking}
+              disabled={!registry && custom}
+              onClick={() => setThinking(!thinking)}
+            >
+              <IconThinkOutline14 />
+              <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
+            </button>
+          </Tooltip>
+          <Tooltip content={t(isNative ? (magpieSearch ? 'search' : 'deepSeekSearchDisclosure') : 'deactivatedSearchTooltip')}>
+            <button
+              type="button"
+              className={clsx(styles.toggle, search && styles.selected)}
+              aria-label={t('search')}
+              aria-pressed={search}
+              aria-description={isNative && !magpieSearch ? t('deepSeekSearchDisclosure') : undefined}
+              onClick={() => {
+                if (!search && !canSearch) { openSettings(magpieSearch ? 'search' : 'provider'); return }
+                if (custom) {
+                  setCustomSearch(!search)
+                  if (!search && !magpieSearch) showToast({ key: 'deepSeekSearchDisclosure' })
+                } else setSearch(!search)
+              }}
+            >
+              <IconGlobeLanguageOutline14 />
+              <span className={styles.toggleLabel}>{t('search')}</span>
+            </button>
+          </Tooltip>
+        </div>
+        <div className={styles.right}>
+          <VoiceButton
+            status={voice.status}
+            disabled={!voice.available || importingHistory}
+            seconds={voice.seconds}
+            onClick={() => {
+              if (voice.status !== 'idle') { void voice.toggle(); return }
+              if (useChatStore.getState().importingHistory) return
+              if (isNative ? !officialKeyReady : !ensureApiKey()) {
+                if (isNative) openSettings('provider')
+                return
+              }
+              void voice.toggle()
+            }}
+          />
+          {attachmentButton(openFiles)}
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            accept={imageMode ? IMAGE_MODE_ACCEPT :
+              [mineru ? documentAccept(documentMode) : '', nativeFiles || localVision ? VISION_ACCEPT : '',
+                !custom && (!registry || officialKeyReady) ? (mineru ? ACCEPT.split(',').filter(ext=>
+                  !documentExtension('file'+ext,'precise')).join(',') : ACCEPT) : '']
+                .filter(Boolean).join(',')}
+            onChange={(event) => {
+              acceptFiles(Array.from(event.target.files ?? []))
+              event.target.value = ''
+            }}
+          />
+          {streaming && sessionId ? (
+            <button
+              type="button"
+              className={styles.sendButton}
+              aria-label={t('chatInputStopButtonTooltip')}
+              onClick={() => {
+                stopReadAloud()
+                stopReply(sessionId)
+              }}
+            >
+              <IconStopFill16 />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={clsx(styles.sendButton, !canSend && styles.disabled)}
+              aria-label={t('send')}
+              aria-disabled={!canSend}
+              onClick={send}
+            >
+              <IconSendOutline16 />
+            </button>
+          )}
+        </div>
+      </div>
+      {dragging ? <DragMask /> : null}
+    </div>
+  )
+}

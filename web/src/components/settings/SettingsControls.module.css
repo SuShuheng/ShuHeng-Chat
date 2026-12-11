@@ -1,0 +1,25 @@
+.switch.switch {
+  -webkit-appearance:none; appearance:none; box-sizing:border-box; margin:0;
+  width:38px; height:22px; flex:none; position:relative; cursor:pointer;
+  border:1px solid color-mix(in srgb,currentColor 19%,transparent); border-radius:999px;
+  background:color-mix(in srgb,currentColor 20%,transparent);
+  transition:background .15s ease;
+}
+.switch.switch::after{
+  position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%;
+  background:#fff; content:""; box-shadow:0 1px 3px #0004; transition:transform .15s ease;
+}
+.switch.switch:checked{ background:#0876fa; border-color:#0876fa; }
+.switch.switch:checked::after{ transform:translateX(16px); }
+.switch.switch:disabled{ opacity:.45; cursor:default; }
+.switch.switch:focus-visible,.eye.eye:focus-visible{ outline:2px solid #428cff; outline-offset:2px; }
+.secret.secret{ position:relative; min-width:0; width:100%; display:block; }
+.secret.secret .secretInput{ box-sizing:border-box; width:100%; min-width:0; padding-inline-end:46px; }
+.secret.secret .eye.eye{
+  position:absolute; inset-inline-end:2px; top:50%; transform:translateY(-50%); min-height:unset;
+  width:42px; height:100%; margin:0; padding:0; background:transparent; border:0;
+  color:inherit; opacity:.62; display:grid; place-items:center; cursor:pointer; box-shadow:none;
+}
+.secret.secret .eye.eye:hover{opacity:1}
+.secret.secret .eye.eye:disabled{opacity:.32; cursor:default}
+@media(prefers-reduced-motion:reduce){.switch.switch,.switch.switch::after {transition:none}}

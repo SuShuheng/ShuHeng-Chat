@@ -1,0 +1,212 @@
+import {SidebarChatSync} from '../settings/ChatSyncSettings.js'
+import clsx from 'clsx'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslate } from '../../i18n/index.js'
+import { IconCloseOutline16, IconPanelLeftOutline16, IconSettingsOutline16, IconTrashOutline16, NewChatIcon } from '../base/icons.js'
+import { setSiderCollapsed } from '../../services/settings.js'
+import { groupSessions } from '../../services/chat/sessionGroups.js'
+import { newChat, useChatStore } from '../../services/chat/store.js'
+import { Button } from '../base/Button.js'
+import { IconButton } from '../base/IconButton.js'
+import { requestSessionDeletion, useSessionDeletion } from '../session/SessionDeletionDialog.js'
+import { openSettings } from '../settings/settingsDialogState.js'
+import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
+import { SessionItem } from './SessionItem.js'
+import { prunePinnedSessions, setPinnedSessions, usePinnedSessions } from './pinnedSessions.js'
+import { PinIcon, SelectConversationsIcon, useSiderLabels } from './siderLabels.js'
+import { useTwoFingerSelect } from './useTwoFingerSelect.js'
+import { expandBranches, pruneBranches, toggleBranch, useBranchExpansion } from './branchExpansion.js'
+import { buildSessionTree, flattenSessionTree } from './sessionTree.js'
+import { useEdgeSwipe } from './useEdgeSwipe.js'
+import styles from './Sider.module.css'
+
+let lastRevealedActive: string | null | undefined
+
+/** 展开的侧边栏：名称与收起按钮、开启新对话、按时间分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
+export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
+  const t = useTranslate()
+  const sessions = useChatStore((state) => state.sessions)
+  const activeId = useChatStore((state) => state.activeId)
+  const [now, setNow] = useState(Date.now)
+  const labels = useSiderLabels()
+  const pinIds = usePinnedSessions((state) => state.ids)
+  const ready = useChatStore((state) => state.ready)
+  const importing = useChatStore((state) => state.importingHistory)
+  const byId = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions])
+  const tree = useMemo(() => buildSessionTree(sessions, pinIds), [sessions, pinIds])
+  const collapsed = useBranchExpansion(state => state.collapsed)
+  const pins = useMemo(() => pinIds.flatMap(id => tree.parent.has(id) ? [] : byId.get(id) ?? []), [byId, pinIds, tree])
+  const pinned = useMemo(() => new Set(pinIds), [pinIds])
+  const groups = useMemo(() => [
+    ...(pins.length ? [{ key: 'pinned', label: labels.pinned, sessions: pins }] : []),
+    ...(tree.roots.some(s=>s.syncRecovered)?[{key:'sync-recovered',label:t('davRecovered'),sessions:tree.roots.filter(s=>s.syncRecovered&&!pinned.has(s.id))}]:[]),
+    ...groupSessions(tree.roots.filter(session => !pinned.has(session.id)&&!session.syncRecovered), now, t),
+  ].map(group => ({ ...group, rows: flattenSessionTree(group.sessions, tree.children, collapsed) })),
+  [collapsed, labels, now, pinned, pins, tree, t])
+  // Opening a child from an entry other than this list reveals its parents.
+  // An explicit collapse isn't overwritten just for changing a title or pin.
+  const parentRef = useRef(tree.parent)
+  parentRef.current = tree.parent
+  useEffect(() => {
+    if (lastRevealedActive === activeId) return
+    lastRevealedActive = activeId
+    const ancestors = new Set<string>()
+    let parent = activeId === null ? undefined : parentRef.current.get(activeId)
+    while (parent && !ancestors.has(parent)) {
+      ancestors.add(parent)
+      parent = parentRef.current.get(parent)
+    }
+    expandBranches(ancestors)
+  }, [activeId])
+  const [selection, setSelection] = useState<Set<string> | null>(null)
+  const deleting = useSessionDeletion(state => state.request !== null)
+  const selected = selection ? [...selection].filter(id => byId.has(id)) : []
+  const unpin = selected.length > 0 && selected.every(id => pinned.has(id))
+  const list = useRef<HTMLDivElement>(null)
+  useTwoFingerSelect(list, selection, setSelection, !deleting && !importing)
+  useEffect(() => {
+    if (ready && !importing) {
+      const valid = new Set(byId.keys())
+      prunePinnedSessions(valid)
+      pruneBranches(valid)
+    }
+    setSelection(previous => previous && [...previous].some(id => !byId.has(id))
+      ? new Set([...previous].filter(id => byId.has(id))) : previous)
+  }, [byId, importing, ready])
+  const toggleItem = (id: string) => setSelection(previous => {
+    if (!previous) return previous
+    const next = new Set(previous)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    const refresh = () => {
+      clearTimeout(timer)
+      const time = Date.now()
+      setNow(time)
+      const midnight = new Date(time).setHours(24, 0, 0, 0)
+      timer = setTimeout(refresh, midnight - time)
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refresh()
+      }
+    }
+    refresh()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [])
+
+  return (
+    <div className={clsx(styles.sider, mobile && styles.mobile)}>
+      <div className={styles.top}>
+        <div className={selection ? styles.selectionTitle : styles.appName}>
+          {selection ? labels.select : t('appName')}
+        </div>
+        {selection ? (
+          <IconButton size="m" icon={<IconCloseOutline16 />} aria-label={labels.done} disabled={deleting} onClick={() => setSelection(null)} />
+        ) : (
+          <IconButton
+            size="m"
+            icon={<IconPanelLeftOutline16 />}
+            tooltip={t('collapseSiderbarButton')}
+            tooltipPlacement="bottom"
+            onClick={() => (mobile ? closeMobileSider() : setSiderCollapsed(true))}
+          />
+        )}
+      </div>
+      {!selection && <button
+        type="button"
+        className={styles.newChat}
+        onClick={() => {
+          newChat()
+          closeMobileSider()
+        }}
+      >
+        <span className={styles.newChatIcon}>
+          <NewChatIcon />
+        </span>
+        {t('newChat')}
+      </button>}
+      {selection && <div className={styles.selectionSpacer} aria-hidden="true" />}
+      <div className={styles.listWrap}>
+        {!selection && sessions.length > 0 && (
+          <div className={styles.selectionEntry}>
+            <IconButton size="m" icon={<SelectConversationsIcon />} tooltip={labels.select}
+              aria-label={labels.select} disabled={importing}
+              onClick={() => setSelection(new Set())} />
+          </div>
+        )}
+        <div ref={list} className={styles.list}>
+          {groups.map((group) => (
+            <div key={group.key} className={styles.section}>
+              <div className={styles.sectionHeader}>{group.label}</div>
+              {group.rows.map(({ session, depth, hasChildren }) => (
+                <SessionItem
+                  key={session.id}
+                  session={session}
+                  active={session.id === activeId}
+                  pinned={pinned.has(session.id)}
+                  depth={depth}
+                  expanded={hasChildren ? !collapsed.has(session.id) : undefined}
+                  onExpand={() => toggleBranch(session.id)}
+                  selected={selection?.has(session.id)}
+                  onToggle={() => toggleItem(session.id)}
+                  onDelete={() => requestSessionDeletion([session.id])}
+                />
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+      {selection ? (
+        <div className={styles.bulkActions} aria-label={labels.select}>
+          <span className={styles.selectionCount} aria-live="polite">{labels.selected}: {selected.length}</span>
+          <div className={styles.bulkButtons}>
+            <Button variant="outlined" size="m" disabled={selected.length === 0 || importing || deleting}
+              onClick={() => { setPinnedSessions(selected, !unpin); setSelection(null) }}>
+              <PinIcon />{unpin ? labels.unpin : labels.pinned}
+            </Button>
+            <Button variant="dangerOutlined" size="m" disabled={selected.length === 0 || importing || deleting}
+              onClick={() => requestSessionDeletion(selected, () => setSelection(null))}>
+              <IconTrashOutline16 />{t('delete')}
+            </Button>
+          </div>
+        </div>
+      ) : <div className={styles.bottom}>
+        <button type="button" className={styles.settings} onClick={() => openSettings()}>
+          <span className={styles.settingsIcon}>
+            <IconSettingsOutline16 />
+          </span>
+          <span className={styles.settingsLabel}>{t('settings')}</span>
+        </button>
+        <SidebarChatSync/>
+      </div>}
+    </div>
+  )
+}
+
+/** 移动端抽屉：浮在页面上方，点空白区域关闭。 */
+export const MobileSider = () => {
+  useEdgeSwipe()
+  const open = useMobileSider((state) => state.open)
+  if (!open) {
+    return null
+  }
+  return (
+    <>
+      <div className={styles.drawerMask} data-mobile-drawer-mask="left" onClick={closeMobileSider} />
+      <div className={styles.drawer} data-mobile-drawer="left">
+        <Sider mobile />
+      </div>
+    </>
+  )
+}

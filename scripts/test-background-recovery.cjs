@@ -1,0 +1,147 @@
+const { installTurnTitleFixture } = require('./mock-turn-title.cjs')
+const { chromium } = require('playwright-core')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const http = require('node:http')
+const path = require('node:path')
+const [root, executablePath, out] = process.argv.slice(2)
+const mime = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.png':'image/png', '.svg':'image/svg+xml', '.woff2':'font/woff2' }
+const server = http.createServer((req,res) => {
+  try {
+    const url = new URL(req.url,'http://localhost')
+    const p = path.resolve(root, '.' + (url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)))
+    if (!p.startsWith(path.resolve(root)+path.sep) || !fs.statSync(p).isFile()) return res.writeHead(404).end()
+    res.writeHead(200, {'Content-Type': mime[path.extname(p)] || 'application/octet-stream'})
+    fs.createReadStream(p).pipe(res)
+  } catch { res.writeHead(404).end() }
+})
+
+
+;(async()=>{
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+ const origin='http://127.0.0.1:'+server.address().port
+ const browser=await chromium.launch({executablePath,headless:true,args:['--disable-background-networking','--no-first-run']})
+ try{
+  const page=await browser.newPage({viewport:{width:390,height:844},locale:'zh-CN',hasTouch:true})
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
+  await installTurnTitleFixture(page)
+  await page.addInitScript(()=>{
+   const nativeKey='fixture-background-journal'
+   const blank={chats:{},pictures:{},chatPosts:0,imagePosts:0,acks:[]}
+   const read=()=>JSON.parse(sessionStorage.getItem(nativeKey)??JSON.stringify(blank))
+   const write=x=>sessionStorage.setItem(nativeKey,JSON.stringify(x))
+   window.mockJournal=read
+   const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jIEkAAAAASUVORK5CYII='
+   const sse=(id,...rows)=>({type:'data',id,data:btoa(String.fromCharCode(...new TextEncoder().encode(rows.map(row=>'data: '+JSON.stringify(row)+'\n\n').join(''))))})
+   window.webkit={messageHandlers:{seekDeck:{postMessage:async req=>{
+    if(req.op==='status')return{ready:true,officialKeyReady:true,registry:true,durableChat:true,durableImages:true,epoch:'mock',mode:'official',format:'messages',model:'deepseek-flash'}
+    if(req.op==='modelConnections')return{connections:[
+     {id:'deepseek',kind:'official',label:'DeepSeek',base:'https://api.deepseek.com',format:'messages',hasKey:true},
+     {id:'magpie',kind:'magpie',label:'Magpie',base:'https://gateway.example/v1',format:'completions',hasKey:true}
+    ],legacy:{connectionId:'deepseek',modelId:'deepseek-flash'}}
+    if(req.op==='location')return{status:'denied'}
+    if(req.op==='publicPricing')throw Error('offline')
+    const book=read()
+    if(req.op==='request'&&req.durableChat){
+      if(book.chats[req.id])throw Error('Duplicate POST')
+      const payload=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(req.body),c=>c.charCodeAt(0))))
+      const latest=payload.messages.filter(m=>m.role==='user').at(-1)
+      const narration=JSON.stringify(latest).includes('[App image tool result:')
+      const planner=!narration&&JSON.stringify(latest).includes('User explicitly requests')
+      if(!planner&&!narration) book.chatPosts++
+      book.chats[req.id]={started:Date.now(),id:req.id,planner,narration};write(book)
+      return true
+    }
+    if(req.op==='chatContinuityPoll'){
+     const job=book.chats[req.id]
+     if(!job||job.purged)return {state:'missing',events:[],cursor:0}
+     const id=req.id
+     if(job.planner){
+      const planner=[{type:'response',id,status:200,contentType:'text/event-stream'},
+       sse(id,{type:'message_start',message:{id,model:'deepseek-flash'}},
+       {type:'content_block_start',index:0,content_block:{type:'tool_use',id:'mock-image-plan',name:'shuheng_image',input:{action:'generate',prompt:'A planned test image'}}},
+       {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}),{type:'end',id}]
+      return {state:'done',events:planner.slice(req.cursor),cursor:planner.length}
+     }
+     if(job.narration){
+      const events=[{type:'response',id,status:200,contentType:'text/event-stream'},
+       sse(id,{type:'message_start',message:{id,model:'deepseek-flash'}},
+       {type:'content_block_start',index:0,content_block:{type:'text',text:'图片已准备好。'}},
+       {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'end_turn'}},{type:'message_stop'}),{type:'end',id}]
+      return {state:'done',events:events.slice(req.cursor),cursor:events.length}
+     }
+     const interim=[{type:'response',id,status:200,contentType:'text/event-stream'},
+      sse(id,{type:'message_start',message:{id,model:'deepseek-flash'}},{type:'content_block_start',index:0,content_block:{type:'text',text:''}},
+        {type:'content_block_delta',index:0,delta:{type:'text_delta',text:'后台回复开始。'}})]
+     const complete=Date.now()-job.started>3200
+     const all=complete?[...interim,
+      sse(id,{type:'content_block_delta',index:0,delta:{type:'text_delta',text:'后台回复已完成。'}},{type:'content_block_stop',index:0},
+       {type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{input_tokens:44,output_tokens:12,cache_creation_input_tokens:0,cache_read_input_tokens:0}},{type:'message_stop'}),
+      {type:'end',id}]:interim
+     return {state:complete?'done':'pending',events:all.slice(req.cursor),cursor:all.length}
+    }
+    if(req.op==='magpieImageRun'){
+     if(book.pictures[req.jobId])throw Error('Duplicate POST')
+     if(!req.jobId)throw Error('Missing durable image identifier')
+     book.imagePosts++;book.pictures[req.jobId]={started:Date.now()};write(book)
+     return{state:'pending'}
+    }
+    if(req.op==='magpieImagePoll'){
+     const job=book.pictures[req.jobId]
+     if(!job||job.purged)return{state:'missing'}
+     return Date.now()-job.started>3200?{state:'complete',result:{images:[{dataUrl:png,width:1,height:1}]}}:{state:'pending'}
+    }
+    if(req.op==='chatContinuityAck'||req.op==='magpieImageAck'){
+      book.acks.push(req.op);write(book);return true
+    }
+    if(req.op==='request')throw Error('Unexpected request without continuity')
+    return true
+   }}}}
+   window.markJobMissing=(image=true)=>{
+     const book=read()
+     Object.values(image?book.pictures:book.chats).at(-1).purged=true
+     write(book)
+   }
+  })
+  await page.goto(origin)
+  await page.waitForFunction(()=>window.seekDeckUIReady===true && document.querySelector('#root').childElementCount>0)
+  const input=page.getByPlaceholder('请输入消息')
+  await input.fill('测试恢复对话')
+  await input.press('Enter')
+  await page.getByText('后台回复开始。',{exact:true}).waitFor()
+  await page.reload()
+  await page.getByText('后台回复开始。后台回复已完成。',{exact:true}).waitFor()
+  await page.waitForFunction(()=>window.mockJournal().acks.includes('chatContinuityAck'))
+  assert.equal(await page.evaluate(()=>window.mockJournal().chatPosts),1)
+  await input.fill('留在输入框的草稿')
+  await page.reload()
+  assert.equal(await input.inputValue(),'留在输入框的草稿')
+  await input.fill('/图像生成 测试后台生图')
+  await input.press('Enter')
+  await page.waitForFunction(()=>window.mockJournal().imagePosts===1)
+  await page.reload()
+  await page.locator('[data-image-job-state=complete]').waitFor()
+  await page.getByText('图片已准备好。',{exact:true}).waitFor()
+  await page.waitForFunction(()=>window.mockJournal().acks.includes('magpieImageAck'))
+  assert.equal(await page.evaluate(()=>window.mockJournal().imagePosts),1)
+  await input.fill('/图像生成 测试系统中断')
+  await input.press('Enter')
+  await page.waitForFunction(()=>window.mockJournal().imagePosts===2)
+  await page.evaluate(()=>window.markJobMissing())
+  await page.reload()
+  await page.locator('[data-image-job-state=unknown]').getByText(/不会自动重试/).waitFor()
+  assert.equal(await page.evaluate(()=>window.mockJournal().imagePosts),2)
+  await input.fill('测试没有结果的后台对话')
+  await input.press('Enter')
+  await page.getByText('后台回复开始。',{exact:true}).waitFor()
+  await page.evaluate(()=>window.markJobMissing(false))
+  await page.reload()
+  await page.getByText(/后台结果无法确认/).waitFor()
+  await page.getByText('后台回复开始。',{exact:true}).waitFor()
+  assert.equal(await page.evaluate(()=>window.mockJournal().chatPosts),2)
+  assert.deepEqual(errors,[])
+  console.log('PASS background: live stream replay without duplicated text/POST, durable image recovery and missing state, draft + session restore')
+ }finally{await browser.close();server.close()}
+})().catch(error=>{console.error(error);process.exitCode=1})

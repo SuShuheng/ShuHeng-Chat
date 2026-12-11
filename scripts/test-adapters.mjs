@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict'
+import { webcrypto } from 'node:crypto'
+const requests = []
+const encoder = new TextEncoder()
+const emit = (event) => globalThis.window.seekDeckReceive(event)
+globalThis.window = { addEventListener() {}, webkit: { messageHandlers: { seekDeck: { postMessage: async p => {
+  requests.push(p)
+  if (p.op === 'status') return { ready:true, mode:'custom', format:'completions', model:'mock-model', epoch:'test-epoch' }
+  if (p.op === 'request' && p.route === '/anthropic/v1/messages') {
+    setTimeout(() => {
+      if (p.method === 'WAIT') return
+      if (p.method === 'HTTP_ERROR') {
+        emit({ type:'response', id:p.id, status:401, contentType:'application/json' })
+        emit({ type:'data', id:p.id, data:Buffer.from('{"error":"unauthorized"}').toString('base64') })
+      } else {
+        emit({ type:'response', id:p.id, status:200, contentType:'text/event-stream' })
+        emit({ type:'data', id:p.id, data:Buffer.from('data: {"choices":[{"delta":{"content":"你好"}}]}\n\n').toString('base64') })
+        emit({ type:'data', id:p.id, data:Buffer.from('data: {"choices":[{"finish_reason":"stop"}]}\n\n').toString('base64') })
+      }
+      emit({ type:'end', id:p.id })
+    },0)
+  }
+  return true
+} } } } }
+if (!globalThis.crypto) globalThis.crypto = webcrypto
+const {initNative, nativeFetch, useNativeProvider} = await import('../web/.check/adapters/api/nativeBridge.js')
+const {compatibleBody,compatibleEvents} = await import('../web/.check/adapters/api/compatible.js')
+const {readServerSentEvents} = await import('../web/.check/adapters/api/sse.js')
+await initNative(() => {})
+assert.equal(useNativeProvider.getState().status.model, 'mock-model')
+const body = {model:'deepseek-flash', system:'test', messages:[
+  {role:'latest_reminder',content:'private location'},
+  {role:'user',content:[{type:'text',text:'one'},{type:'image',source:{type:'file',file_id:'private-id'}}]},
+  {role:'assistant',content:[{type:'thinking',thinking:'private reasoning',signature:'private sig'},{type:'text',text:'two'}]},
+  {role:'user',content:'three'}], tools:[{type:'deepseek_web_search'}], safety_check:{level:'high'}}
+const messages = compatibleBody('messages',body)
+assert.deepEqual(messages.messages,[{role:'user',content:'one'},{role:'assistant',content:'two'},{role:'user',content:'three'}])
+assert.equal(messages.max_tokens,4096)
+const responseBody = compatibleBody('responses',body)
+assert.equal(responseBody.instructions,'test')
+assert.deepEqual(responseBody.input,messages.messages)
+assert.equal(compatibleBody('completions',body,undefined,'off').reasoning_effort,'none')
+assert.equal(compatibleBody('completions',body,undefined,'off',true,false,'off').reasoning_effort,'off')
+assert.equal(compatibleBody('responses',body,undefined,'off',true,false,'off').reasoning.effort,'off')
+assert.equal(compatibleBody('messages',body,undefined,'off',true,false,'off').thinking.type,'disabled')
+const oai = compatibleBody('completions',body)
+assert.equal(oai.messages[0].role,'system')
+for (const item of [messages,responseBody,oai]) assert(!JSON.stringify(item).includes('private'))
+const signal = new AbortController().signal
+const url='https://api.deepseek.com/anthropic/v1/messages'
+const r = await nativeFetch(url,{method:'POST',headers:{Authorization:'Bearer must-not-bridge'},body:JSON.stringify(oai),signal})
+assert.equal(r.headers.get('content-type'),'text/event-stream')
+const a = []
+for await (const ev of compatibleEvents('completions',r.body,signal,'model')) a.push(ev)
+assert.equal(a.find(e=>e.type==='content_block_delta').delta.text,'你好')
+assert.equal(a.at(-1).type,'message_stop')
+assert.equal(requests.find(p=>p.op==='request').epoch,'test-epoch')
+assert(!JSON.stringify(requests).includes('must-not-bridge'))
+const denied = await nativeFetch(url,{method:'HTTP_ERROR'})
+assert.equal(denied.status,401)
+assert.deepEqual(await denied.json(),{error:'unauthorized'})
+const controller = new AbortController()
+const waiting = nativeFetch(url,{method:'WAIT',signal:controller.signal})
+await new Promise(resolve=>setTimeout(resolve,0))
+controller.abort()
+await assert.rejects(waiting,{name:'AbortError'})
+assert(requests.some(p=>p.op==='cancel'))
+function events(...items) {
+  return new ReadableStream({start(c){for(const x of items)c.enqueue(encoder.encode(x));c.close()}})
+}
+let responseEvents = []
+for await (const ev of compatibleEvents('responses',events(
+  'data: {"type":"response.created","response":{"id":"r1"}}\r\n\r\n',
+  'data: {"type":"response.reasoning_summary_text.delta","delta":"think"}\n\n',
+  'data: {"type":"response.output_text.delta","delta":"done"}\n\n',
+  'data: {"type":"response.completed"}\n\n'),signal,'model')) responseEvents.push(ev)
+assert.equal(responseEvents.filter(e=>e.type==='content_block_delta').length,2)
+assert.equal(responseEvents.at(-1).type,'message_stop')
+let raw=[]
+for await (const e of readServerSentEvents(events('event: message_stop\r\n','data: {"type":"message_stop"}\r\n\r\n'))) raw.push(e)
+assert.equal(raw[0].event,'message_stop')
+console.log('PASS: adapter requests x3, incremental SSE x3, error body, cancellation, key not serialized')

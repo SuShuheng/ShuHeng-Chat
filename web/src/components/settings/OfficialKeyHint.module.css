@@ -1,0 +1,21 @@
+.hint {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  padding: 9px 11px;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-base);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+.hint > span { flex: 1 1 220px; }
+.hint .configure { min-height: 34px; flex: 0 0 auto; }
