@@ -6,6 +6,7 @@ export type NativeStatus = {
   registry?: boolean
   durableImages?: boolean
   durableChat?: boolean
+  attachmentSources?: boolean
   base?: string
   epoch: string
   mode: 'official' | 'custom'

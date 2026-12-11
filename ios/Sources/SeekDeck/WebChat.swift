@@ -45,6 +45,7 @@ struct WebChat: UIViewRepresentable {
         coordinator.webRecovery.detach()
         coordinator.hideCodePreview()
         coordinator.cancelLegacyJobs()
+        coordinator.attachmentPicker.cancelAll()
         coordinator.web = nil
     }
 }
@@ -96,6 +97,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 @MainActor final class DeckBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UIDocumentPickerDelegate {
     let state: DeckState
     let assets = DeckAssets()
+    let attachmentPicker = DeckAttachmentPicker()
     private let codePreview = DeckCodePreview()
     private var activeCodePreviewID: String?
     lazy var webRecovery = DeckWebRecovery(request: URLRequest(url: deckPage),
@@ -103,6 +105,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         dropDocumentJobs: { [weak self] in
             self?.hideCodePreview()
             self?.cancelLegacyJobs()
+            self?.attachmentPicker.cancelAll()
         })
 
     func hideCodePreview() {
@@ -248,7 +251,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let provider = state.provider
         return ["ready": provider.configured, "mode": provider.mode.rawValue,
                 "format": provider.format.rawValue, "model": provider.model, "epoch": providerEpoch,
-                "officialKeyReady": Provider().key != nil, "base": provider.base, "registry": true, "durableImages": true, "durableChat": true]
+                "officialKeyReady": Provider().key != nil, "base": provider.base, "registry": true, "durableImages": true, "durableChat": true, "attachmentSources": true]
     }
 
     private static let diagnosticActions: [String:DeckDiagnostics.Operation] = [
@@ -335,6 +338,14 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 let (value,error) = await DeckChatSync.handle(op,obj)
                 replyHandler(value,error)
             }
+        case "pickAttachment":
+            attachmentPicker.pick(obj, from: web, reply: replyHandler)
+        case "readAttachmentChunk":
+            attachmentPicker.read(obj, reply: replyHandler)
+        case "releaseAttachment":
+            replyHandler(attachmentPicker.release(obj), nil)
+        case "cancelAttachment":
+            replyHandler(attachmentPicker.cancel(obj), nil)
         case "status":
             replyHandler(currentStatus, nil)
         case "codePreviewShow", "codePreviewMove":

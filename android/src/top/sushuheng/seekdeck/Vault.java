@@ -81,6 +81,6 @@ final class Vault {
     JSONObject status()throws Exception{
         boolean official=!secret("deepseek").isEmpty();
         return Transport.obj("ready",official,"registry",true,"officialKeyReady",official,"durableChat",true,
-            "durableImages",false,"epoch",epoch,"mode","official","format","completions","model","deepseek-flash","base",OFFICIAL);
+            "durableImages",false,"attachmentSources",true,"epoch",epoch,"mode","official","format","completions","model","deepseek-flash","base",OFFICIAL);
     }
 }

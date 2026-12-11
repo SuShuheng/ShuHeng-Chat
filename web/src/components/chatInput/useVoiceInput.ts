@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TranslationMessage } from '../../i18n/index.js'
+import { isNative } from '../../services/api/nativeBridge.js'
 import { transcribe } from '../../services/api/speech.js'
 import { startRecording, type Recording } from '../../services/speech/recorder.js'
 import { useSettings } from '../../services/settings.js'
 import { showToast } from '../base/toastState.js'
 
-export type VoiceInputStatus = 'idle' | 'recording' | 'transcribing'
+export type VoiceInputStatus = 'idle' | 'starting' | 'recording' | 'transcribing'
 
 /**
  * 录音依赖 getUserMedia，只在安全上下文可用（HTTPS、localhost、file://）。
@@ -16,10 +17,13 @@ const AVAILABLE = typeof window === 'undefined' || window.isSecureContext
 const describeRecordingError = (error: unknown): TranslationMessage => {
   if (error instanceof DOMException) {
     if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
-      return { key: 'voiceInputPermissionDenied' }
+      return { key: isNative ? 'voiceInputAppPermissionDenied' : 'voiceInputPermissionDenied' }
     }
     if (error.name === 'NotFoundError') {
       return { key: 'voiceInputNoDevice' }
+    }
+    if (error.name === 'NotReadableError') {
+      return { key: 'voiceInputDeviceUnavailable' }
     }
   }
   return { key: 'voiceInputFailed' }
@@ -33,6 +37,7 @@ export const useVoiceInput = (onText: (text: string) => void) => {
   const [status, setStatus] = useState<VoiceInputStatus>('idle')
   /** 本次录音已录秒数，只在录音中递增 */
   const [seconds, setSeconds] = useState(0)
+  const startingRef = useRef<AbortController | null>(null)
   const recordingRef = useRef<Recording | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
   const operationRef = useRef(0)
@@ -41,6 +46,8 @@ export const useVoiceInput = (onText: (text: string) => void) => {
 
   const cancelOperation = useCallback(() => {
     operationRef.current++
+    startingRef.current?.abort()
+    startingRef.current = null
     recordingRef.current?.cancel()
     recordingRef.current = null
     controllerRef.current?.abort()
@@ -69,7 +76,9 @@ export const useVoiceInput = (onText: (text: string) => void) => {
       } finally {
         recording.cancel()
       }
-      if (operationRef.current !== operation || !audio) {
+      if (operationRef.current !== operation) return
+      if (!audio) {
+        showToast({ key: 'voiceInputEmpty' })
         return
       }
       controller = new AbortController()
@@ -108,25 +117,35 @@ export const useVoiceInput = (onText: (text: string) => void) => {
       cancel()
       return
     }
+    if (startingRef.current) { cancel(); return }
     const operation = ++operationRef.current
-    setStatus('recording')
+    const startup = new AbortController()
+    startingRef.current = startup
+    setStatus('starting')
     try {
       const recording = await startRecording(() => {
         if (operationRef.current === operation) {
           showToast({ key: 'voiceInputLimitReached' })
           void finish()
         }
+      }, startup.signal, () => {
+        if (operationRef.current !== operation) return
+        cancel()
+        showToast({key:'voiceInputDeviceUnavailable'})
       })
       if (operationRef.current !== operation) {
         recording.cancel()
         return
       }
       recordingRef.current = recording
+      setStatus('recording')
     } catch (error) {
       if (operationRef.current === operation) {
         setStatus('idle')
         showToast(describeRecordingError(error))
       }
+    } finally {
+      if (startingRef.current === startup) startingRef.current = null
     }
   }, [status, finish, cancel])
 

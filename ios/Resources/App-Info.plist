@@ -9,7 +9,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>29</string>
+	<string>30</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>top.sushuheng.seekdeck.shuhengwork.*</string>
@@ -19,6 +19,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>仅当你在聊天中选择使用相机时拍摄照片，并将照片添加为附件。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于访问你手动填写的局域网模型服务，例如 LM Studio。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

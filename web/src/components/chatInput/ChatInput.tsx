@@ -1,6 +1,6 @@
 import { isNative, useNativeProvider } from '../../services/api/nativeBridge.js'
 import clsx from 'clsx'
-import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
@@ -28,16 +28,18 @@ import {
 } from '../../services/chat/drafts.js'
 import { hasImageCommand, stripImageCommand, IMAGE_COMMAND } from '../../services/chat/imageJobs.js'
 import { ImageCommandPill } from './ImageCommandPill.js'
-import { documentAccept, documentExtension, useDocumentParsing } from '../../services/chat/documentParsing.js'
-import { isVisionImage, VISION_ACCEPT } from '../../services/chat/visionFiles.js'
+import { documentAccept, documentExtension, MINERU_MAX_BYTES, MINERU_SOURCE_LIMIT, useDocumentParsing } from '../../services/chat/documentParsing.js'
+import { isVisionImage, VISION_ACCEPT, VISION_MAX_FILE_MB, VISION_MAX_PAGES } from '../../services/chat/visionFiles.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { IconButton } from '../base/IconButton.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
 import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
-import { ACCEPT, resolveMimeType, useUploads } from '../../services/attachments.js'
+import { ACCEPT, getUploadPurpose, MAX_COUNT, MAX_SIZE_MB, MAX_USER_DATA_SIZE_MB, resolveMimeType, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
+import { AttachmentSourceMenu } from './AttachmentSourceMenu.js'
+import { pickNativeAttachments, type AttachmentSource, type PickedFile } from '../../services/api/pickAttachment.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { VoiceButton } from './VoiceButton.js'
 import { Spectrum } from './Spectrum.js'
@@ -100,6 +102,14 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     }
   }, [magpieSearch, canSearch, search])
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const attachmentSources = useNativeProvider(state=>state.status?.attachmentSources===true)
+  const activePicker = useRef<AbortController | null>(null)
+  const [picking,setPicking]=useState(false)
+  const pickerContext = JSON.stringify([sessionId, route?.connectionId,route?.modelId, visual,
+    imageMode,imageAvailable,mineru,documentMode,officialKeyReady,importingHistory])
+  const pickerContextRef = useRef(pickerContext)
+  pickerContextRef.current = pickerContext
+  useLayoutEffect(()=>()=>{activePicker.current?.abort()},[pickerContext])
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const togglesRef = useRef<HTMLDivElement>(null)
 
@@ -193,13 +203,13 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const recording = voice.status === 'recording'
 
   // 排队、上传中或上传失败的附件都留在输入框，全部上传成功后才能发送
-  const canSend = !importingHistory && !streaming && voice.status === 'idle' && draftReady
+  const canSend = !picking && !importingHistory && !streaming && voice.status === 'idle' && draftReady
 
   const send = () => {
     const nextDraft = getDraft(sessionId)
     const manual = isManualImage(nextDraft.text)
     if (
-      streaming || useChatStore.getState().importingHistory ||
+      activePicker.current || streaming || useChatStore.getState().importingHistory ||
       voice.status !== 'idle' ||
       (manual && !manualHasPrompt(nextDraft.text)) ||
       (manual && nextDraft.attachments.some(item=>!item.isImage)) ||
@@ -224,12 +234,72 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     }
   }
 
-  const openFiles = () => {
-    if (imageMode) { if (imageAvailable) fileInputRef.current?.click(); else openSettings('image'); return }
-    if (nativeFiles || mineru || custom && localVision) { fileInputRef.current?.click(); return }
-    if (registry && !officialKeyReady) { openSettings('provider'); return }
-    if (!custom && (registry || ensureApiKey())) fileInputRef.current?.click()
+  const attachmentAccept = imageMode ? IMAGE_MODE_ACCEPT :
+    [mineru ? documentAccept(documentMode) : '', nativeFiles || localVision ? VISION_ACCEPT : '',
+      !custom && (!registry || officialKeyReady) ? (mineru ? ACCEPT.split(',').filter(ext=>
+        !documentExtension('file'+ext,'precise')).join(',') : ACCEPT) : '']
+      .filter(Boolean).join(',')
+  const chooseAttachment = async (source:AttachmentSource) => {
+    if (activePicker.current || useChatStore.getState().importingHistory) return
+    if (!canOpenAttachments()) return
+    const context = pickerContext
+    const controller=new AbortController()
+    activePicker.current=controller
+    setPicking(true)
+    try {
+      const preflight = (files:ReadonlyArray<Omit<PickedFile,'id'>>) => {
+        const extensionAllowed = (name:string) => attachmentAccept.split(',').some(token =>
+          token.startsWith('.') && name.toLowerCase().endsWith(token))
+        const current = getDraft(sessionId).attachments
+        const limit = custom || imageMode ? VISION_MAX_PAGES : MAX_COUNT
+        if (current.length+files.length>limit) throw new Error('attachment-too-large')
+        if (current.filter(item=>item.isImage).length+files.filter(file=>isVisionImage(file.name)).length>VISION_MAX_PAGES)
+          throw new Error('attachment-too-large')
+        let total = 0
+        for (const file of files) {
+          if (!extensionAllowed(file.name)) throw new Error('attachment-unsupported')
+          const image = isVisionImage(file.name)
+          const generic = !file.type || file.type==='application/octet-stream'
+          if ((source!=='files' && !image) || (!generic && image!==file.type.startsWith('image/')))
+            throw new Error('attachment-unsupported')
+          if (imageMode && !generic && !/^image\/(?:png|jpeg|webp)$/i.test(file.type))
+            throw new Error('attachment-unsupported')
+          const document = !imageMode && mineru && documentExtension(file.name,documentMode)
+          const largest = document ? documentMode==='light' && document!=='pdf' ? MINERU_MAX_BYTES : MINERU_SOURCE_LIMIT
+            : (image || documentExtension(file.name)==='pdf' ? VISION_MAX_FILE_MB
+              : getUploadPurpose(file.name,false)==='user_data' ? MAX_USER_DATA_SIZE_MB : MAX_SIZE_MB)*1024*1024
+          total+=file.size
+          if (file.size>largest || total>MINERU_SOURCE_LIMIT) throw new Error('attachment-too-large')
+        }
+      }
+      const selected = await pickNativeAttachments(source,source==='files'?attachmentAccept:'image/*',controller.signal, preflight)
+      if (!controller.signal.aborted && pickerContextRef.current===context) {
+        preflight(selected)
+        acceptFiles(selected)
+      }
+    }catch(error){
+      if(!controller.signal.aborted){
+        const reason=error instanceof Error?error.message:String(error)
+        showToast({type:'error',key:
+          reason.includes('attachment-camera-denied')?'attachmentCameraDenied':
+          reason.includes('attachment-camera-unavailable')?'attachmentCameraUnavailable':
+          reason.includes('attachment-too-large')?'attachmentPickerTooLarge':
+          reason.includes('attachment-unsupported')?'uploadUnsupportedFormat':'attachmentPickerFailed'})
+      }
+    }finally{
+      if (activePicker.current===controller) {
+        activePicker.current=null
+        setPicking(false)
+      }
+    }
   }
+  const canOpenAttachments = () => {
+    if (imageMode) { if (!imageAvailable) openSettings('image'); return imageAvailable }
+    if (nativeFiles || mineru || custom && localVision) return Boolean(attachmentAccept)
+    if (registry && !officialKeyReady) { openSettings('provider'); return false }
+    return !custom && (registry || ensureApiKey())
+  }
+  const openFiles = () => { if (canOpenAttachments()) fileInputRef.current?.click() }
   const attachmentButton = (onClick:()=>void) => <IconButton
     size="m" tone="primary" icon={<IconPaperclipOutline16 />} tooltip={t('uploadFile')}
     disabled={(!imageMode && !nativeFiles && custom && !localVision && !mineru) || importingHistory}
@@ -339,17 +409,14 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               void voice.toggle()
             }}
           />
-          {attachmentButton(openFiles)}
+          {attachmentSources ? <AttachmentSourceMenu disabled={importingHistory} busy={picking}
+            choose={source=>{void chooseAttachment(source)}} /> : attachmentButton(openFiles)}
           <input
             ref={fileInputRef}
             type="file"
             multiple
             hidden
-            accept={imageMode ? IMAGE_MODE_ACCEPT :
-              [mineru ? documentAccept(documentMode) : '', nativeFiles || localVision ? VISION_ACCEPT : '',
-                !custom && (!registry || officialKeyReady) ? (mineru ? ACCEPT.split(',').filter(ext=>
-                  !documentExtension('file'+ext,'precise')).join(',') : ACCEPT) : '']
-                .filter(Boolean).join(',')}
+            accept={attachmentAccept}
             onChange={(event) => {
               acceptFiles(Array.from(event.target.files ?? []))
               event.target.value = ''

@@ -33,6 +33,7 @@ public final class MainActivity extends Activity {
     JavaScriptReplyProxy port;
     Vault vault;
     ChatDav chatDav;
+    AttachmentPicker attachmentPicker;
     DiagnosticLog diagnostics;
     final Documents documents=new Documents();
     boolean resumed,downloadBusy;
@@ -47,6 +48,7 @@ public final class MainActivity extends Activity {
         super.onCreate(b);
         vault=new Vault(this);
         chatDav=new ChatDav(vault);
+        attachmentPicker=new AttachmentPicker(this);
         diagnostics=new DiagnosticLog(this,vault.preferences.getBoolean("diagnostics",false));
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0);
         Transport.prune(this);
@@ -131,6 +133,7 @@ public final class MainActivity extends Activity {
             }
             @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail){
                 if(v!=web)return false;
+                attachmentPicker.reset();
                 diagnostics.add("web","processTerminated","");
                 removePreview();port=null;
                 ++paintTicket;
@@ -141,6 +144,7 @@ public final class MainActivity extends Activity {
         });
         web.setWebChromeClient(new WebChromeClient(){
             @Override public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> cb,FileChooserParams p){
+                if(attachmentPicker.busy()){cb.onReceiveValue(null);return true;}
                 if(files!=null)files.onReceiveValue(null);
                 files=cb;
                 Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
@@ -179,6 +183,7 @@ public final class MainActivity extends Activity {
     }
     private void reloadPage(){
         if(isFinishing()||isDestroyed()||web==null)return;
+        attachmentPicker.reset();
         ++paintTicket;webPainted=false;pageCommitted=false;pageFailed=false;port=null;removePreview();
         launch.show(returning);
         web.reload();
@@ -226,7 +231,7 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onPause(){resumed=false;diagnostics.add("app","completed","appBackground");super.onPause();}
-    @Override protected void onDestroy(){++paintTicket;launch.dismiss();if(isFinishing()){Transport.turns.clear();Transport.stopWhenIdle(this);}port=null;removePreview();if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
+    @Override protected void onDestroy(){attachmentPicker.close();++paintTicket;launch.dismiss();if(isFinishing()){Transport.turns.clear();Transport.stopWhenIdle(this);}port=null;removePreview();if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
     @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);appearance(vault.preferences.getString("appearance","system"));launch.language(vault.preferences.getString("displayLocale","auto"));}
     @Override public void onBackPressed(){
         if(launch.getVisibility()==View.VISIBLE){
@@ -243,6 +248,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int req,int result,Intent i){
         super.onActivityResult(req,result,i);
+        if(AttachmentPicker.owns(req)){attachmentPicker.result(req,result,i);return;}
         if(req==12&&files!=null){ValueCallback<Uri[]> f=files;files=null;
             if(result!=RESULT_OK||i==null){f.onReceiveValue(null);return;}
             ArrayList<Uri> out=new ArrayList<>();ClipData clip=i.getClipData();
@@ -298,6 +304,10 @@ public final class MainActivity extends Activity {
         Reply r=new Reply(id,target,op);
         try{
             switch(op){
+                case "pickAttachment":attachmentPicker.pick(q,r);break;
+                case "readAttachmentChunk":attachmentPicker.read(q,r);break;
+                case "releaseAttachment":attachmentPicker.release(q,r);break;
+                case "cancelAttachment":attachmentPicker.cancel(q,r);break;
                 case "status":r.ok(vault.status());break;
                 case "keyDeviceLabel":r.ok(Build.MODEL);break;
                 case "displayLocale":
