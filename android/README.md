@@ -12,7 +12,7 @@ Android 本地壳与 iOS 共享 `web/`，不引入服务端。OCR 使用 APK 内
 `https://cnb.cool/sushuheng.top/pan/-/releases/download/APK/source.json`
 结构为 `{"schemaVersion":1,"packageName":"top.sushuheng.seekdeck","versions":[...]}`。
 版本行包括 version（显示版本）、versionCode（安卓整数构建号）、minSdk、size（精确字节数）、
-sha256、downloadURL 及可选 notes。正式安装包文件名为 `ShuHengChat-{version}.apk`；升级源保留相同字节的带编号兼容地址给旧版识别，新版通过可选的 `canonicalURL` 取正式包。
+sha256、downloadURL 及可选 notes。GitHub 正式包文件名为 `ShuHengChat-{version}.apk`；书蘅网盘只保留一个当前版本 APK，使用 `ShuHengChat-{version}-build{versionCode}.apk` 兼容旧版更新器。更新源不写入未实际发布的 `canonicalURL`。
 上传安装包并验证可下载后再更新清单。应用不与 iOS 源交叉。
 安装前校验包名、版本、哈希和签名，随后由 Android 安装界面确认。
 

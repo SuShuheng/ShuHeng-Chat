@@ -35,6 +35,23 @@ final class Transport {
         if(!new URI(b).getPath().isEmpty())return b+"/"+tail;
         return b+"/v1/"+tail;
     }
+    // Same gateway root as iOS: retain any deployment prefix, not the model API suffix.
+    static String magpieSearchRoute(String raw)throws Exception{
+        URI u=new URI(base(raw));
+        String path=u.getRawPath().replaceFirst("/(chat/completions|messages|responses)$","").replaceFirst("/v1$","");
+        return u.getScheme()+"://"+u.getRawAuthority()+path+"/mcp/magpie/web-search";
+    }
+    static byte[] magpieSearchPayload(byte[] input)throws Exception{
+        if(input.length>48000)throw new Exception("request-invalid");
+        Object value=new JSONObject(new String(input,StandardCharsets.UTF_8)).opt("question");
+        if(!(value instanceof String))throw new Exception("request-invalid");
+        String question=(String)value;
+        if(question.trim().isEmpty()||question.getBytes(StandardCharsets.UTF_8).length>32000)
+            throw new Exception("request-invalid");
+        return obj("jsonrpc","2.0","id",1,"method","tools/call",
+            "params",obj("name","web_search","arguments",obj("query",question,"count",8)))
+            .toString().getBytes(StandardCharsets.UTF_8);
+    }
     static HttpURLConnection http(String url,String method)throws Exception{
         HttpURLConnection h=(HttpURLConnection)new URL(url).openConnection();
         h.setInstanceFollowRedirects(false);h.setConnectTimeout(25000);h.setReadTimeout(180000);
@@ -127,7 +144,8 @@ final class Transport {
             url=Vault.OFFICIAL+path;anthropic=path.startsWith("/anthropic/");
         }else if(purpose.equals("magpieSearch")){
             if(!c.getString("kind").equals("magpie")||key.isEmpty())throw new Exception("request-invalid");
-            url=origin(c.getString("base"))+"/mcp/magpie/web-search";anthropic=false;
+            url=magpieSearchRoute(c.getString("base"));anthropic=false;
+            payload=magpieSearchPayload(payload);
         }else if(purpose.equals("deepSeekSearch")){
             key=ui.vault.secret("deepseek");if(key.isEmpty())throw new Exception("connection-key-required");
             String question=new JSONObject(new String(payload,StandardCharsets.UTF_8)).getString("question");
@@ -148,6 +166,10 @@ final class Transport {
         final HttpURLConnection h=http(url,method);
         h.setRequestProperty("Accept",purpose.equals("magpieSearch")?"application/json, text/event-stream":chat?"text/event-stream, application/json":"*/*");
         auth(h,key,anthropic);if(beta)h.setRequestProperty("anthropic-beta","files-api-2025-04-14");
+        if(purpose.equals("magpieSearch")){
+            h.setRequestProperty("MCP-Protocol-Version","2025-06-18");
+            h.setReadTimeout(60000);
+        }
         if(purpose.equals("turnTitle")){h.setConnectTimeout(14000);h.setReadTimeout(22000);}
         final Context app=ui.getApplicationContext();
         final File log=durable?journal(app,id):null;
