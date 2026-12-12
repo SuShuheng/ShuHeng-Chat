@@ -8,6 +8,7 @@ import type { ImageJob } from '../imageJobs.js'
  */
 
 /** 2026-11-11T02:33:23.270Z */
+import type { BillingCall } from '../billing.js'
 import type { ReplyPerformance } from '../performance.js'
 
 export type Iso8601Utc = string
@@ -59,9 +60,12 @@ export type ChatMessage = {
   shuheng_turn_title?: string
   shuheng_message_key?: string
   shuheng_performance?: ReplyPerformance
+  shuheng_billing?: BillingCall[]
+  shuheng_billing_earlier_unknown?:true
   shuheng_image_job?: ImageJob
   shuheng_earlier_image_jobs?: ImageJob[]
   shuheng_selected_image_indices?: number[]
+  shuheng_billing_review?: true
   shuheng_image_selection_by_model?: boolean
   /** 会话内自增 */
   id: number

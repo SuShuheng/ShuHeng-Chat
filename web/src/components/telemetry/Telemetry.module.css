@@ -37,6 +37,7 @@
 .nearLimit .ringFill { color: inherit; }
 .panel { width: min(390px, calc(100vw - 32px)); }
 .panel dl { margin: 0; }
+.panel .cacheMetrics { margin-top: 12px; }
 .panel dt, .panel dd { margin: 0; }
 .panel dd { text-align: right; font-variant-numeric: tabular-nums; }
 .line {

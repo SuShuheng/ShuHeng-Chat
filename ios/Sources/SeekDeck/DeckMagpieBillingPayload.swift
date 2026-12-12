@@ -1,0 +1,125 @@
+import Foundation
+import CoreFoundation
+
+/// Do not return or persist raw gateway ledger data. The bridge is UI-only.
+enum DeckMagpieBillingPayload {
+    typealias JSON = [String: Any]
+    static let limit = 25
+    static let maxOffset = 975
+    static func integer(_ value: Any?, min: Int, max: Int) -> Int? {
+        guard let n = numeric(value), n.rounded() == n,
+              n >= Double(min), n <= Double(max) else { return nil }
+        return Int(n)
+    }
+    static func numeric(_ value: Any?) -> Double? {
+        guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+              value.doubleValue.isFinite else { return nil }
+        return value.doubleValue
+    }
+    static func options(_ object: JSON) -> (String, Int)? {
+        guard let p = object["period"] as? String, ["today", "7d", "30d"].contains(p),
+              let o = object["offset"].map({ integer($0, min: 0, max: maxOffset) }) ?? 0,
+              o % limit == 0 else { return nil }
+        return (p, o)
+    }
+    static func unavailable(_ reason: String, quotas: [JSON] = []) -> JSON {
+        ["status": "unavailable", "reason": reason, "rows": [JSON](), "quotas": reason == "transient" ? quotas : [], "hasMore": false]
+    }
+    // Reviewed at upstream tag v0.1.6343 (3e5d6c017baca9132da41f349a7cca3a47e0c835).
+    // https://github.com/yetone/magpie/blob/v0.1.6343/internal/gateway/usage_api.go
+    // https://github.com/yetone/magpie/blob/v0.1.5988/internal/gateway/usage_api.go
+    // /me authenticates a real named gateway key but does not return its ID. Use it
+    // only to identify a reviewed build family, not to derive scope from its name.
+    static func reviewedGateway(_ body: JSON) -> Bool {
+        guard let version = body["version"] as? String,
+              version.range(of: "^v?0[.]1[.][0-9]{4}$", options: .regularExpression) != nil,
+              let build = Int(version.suffix(4)), (5988...6343).contains(build),
+              boolean(body["readOnly"]) != nil,
+              body["usage"] is JSON, body["limits"] is [Any] else { return false }
+        return true
+    }
+    static func scoped(_ body: JSON) -> Bool {
+        // The upstream ledger forces CallerKey to its authenticated ID when held.
+        // A name, issuer cap, read-only flag, or unclear legacy response is not proof.
+        guard body["full"] == nil || boolean(body["full"]) == false,
+              let scopes = body["heldTo"] as? [String], !scopes.isEmpty, scopes.count <= 3,
+              Set(scopes).count == scopes.count,
+              scopes.allSatisfy(["budget", "models", "accounts"].contains),
+              let limited = boolean(body["limited"]) else { return false }
+        return limited == scopes.contains("budget")
+    }
+    static func boolean(_ value: Any?) -> Bool? {
+        guard let value = value as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+        return value.boolValue
+    }
+    static func quotas(_ body: JSON, model: String?) -> [JSON] {
+        // An issuer's limit can include other keys; never expose it here.
+        var own = body
+        own.removeValue(forKey: "issuerLimits")
+        return Array((DeckBudgetPayload.magpieKeyLimit(own, modelID: model)?["quotas"] as? [JSON] ?? []).prefix(16))
+    }
+
+    static func page(_ body: JSON, period: String, offset: Int, quotas: [JSON]) -> JSON {
+        guard body["period"] as? String == period,
+              let total = integer(body["total"], min: 0, max: 1_000_000_000),
+              integer(body["offset"], min: 0, max: maxOffset) == min(offset, total) else {
+            return unavailable("unavailable", quotas: quotas)
+        }
+        let raw: [Any]
+        if body["rows"] is NSNull, total <= offset { raw = [] }
+        else if let list = body["rows"] as? [Any] { raw = list }
+        else { return unavailable("unavailable", quotas: quotas) }
+        guard raw.count <= limit, raw.count == min(limit, max(0, total - offset)) else {
+            return unavailable("unavailable", quotas: quotas)
+        }
+        // Official held responses prune callerKeys too. A multi-key scope is never surfaced.
+        var owner: String?
+        if let keys = body["callerKeys"] as? [JSON] {
+            guard keys.count <= 1 else { return unavailable("unscoped", quotas: quotas) }
+            if let group = keys.first {
+                guard let id = ownerID(group["callerKeyId"]) else { return unavailable("unscoped", quotas: quotas) }
+                owner = id
+            }
+        } else if let field = body["callerKeys"], !(field is NSNull) {
+            return unavailable("unscoped", quotas: quotas)
+        }
+        var rows: [JSON] = []
+        for item in raw {
+            guard let object = item as? JSON, let id = ownerID(object["callerKeyId"]),
+                  owner == nil || id == owner else { return unavailable("unscoped", quotas: quotas) }
+            owner = id
+            if let row = row(object) { rows.append(row) }
+        }
+        let hasFurtherRows = offset + raw.count < total
+        let hasMore = hasFurtherRows && offset < maxOffset
+        var result: JSON = ["status": "available", "rows": rows, "quotas": quotas, "hasMore": hasMore,
+                            "partial": rows.count < raw.count || (hasFurtherRows && !hasMore)]
+        if hasMore { result["nextOffset"] = offset + limit }
+        return result
+    }
+    private static func ownerID(_ value: Any?) -> String? {
+        guard let id = value as? String, id != "none",
+              id.range(of: "^[A-Za-z0-9_-]{1,100}$", options: .regularExpression) != nil else { return nil }
+        return id
+    }
+    private static func row(_ raw: JSON) -> JSON? {
+        guard let model = raw["model"] as? String, model.utf8.count <= 128,
+              model.range(of: "^[A-Za-z0-9][A-Za-z0-9_.:+-]*(/[A-Za-z0-9][A-Za-z0-9_.:+-]*)*$", options: .regularExpression) != nil,
+              !model.contains(".."), !model.contains("://"),
+              let time = raw["t"] as? String, time.utf8.count <= 40, time.count >= 20,
+              time.range(of: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$", options: .regularExpression) != nil
+        else { return nil }
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = time.contains(".") ? [.withInternetDateTime, .withFractionalSeconds] : [.withInternetDateTime]
+        guard parser.date(from: time) != nil else { return nil }
+        var result: JSON = ["day": String(time.prefix(10)), "model": model]
+        for (key, field) in [("in", "input"), ("out", "output"), ("cache_read", "cacheRead"), ("cache_write", "cacheWrite")] {
+            if field.hasPrefix("cache"), boolean(raw["cache_unknown"]) == true { continue }
+            if let count = integer(raw[key], min: 0, max: 1_000_000_000_000) { result[field] = count }
+        }
+        // Magpie's own price estimator sets cost=0 even when unpriced.
+        if boolean(raw["priced"]) == true, let cost = numeric(raw["cost"]), (0...1_000_000_000).contains(cost) { result["costUsd"] = cost }
+        if let status = integer(raw["status"], min: 100, max: 599) { result["status"] = status }
+        return result
+    }
+}

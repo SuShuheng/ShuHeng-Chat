@@ -13,21 +13,31 @@ export type BillingRates = { cacheHit: number; cacheMiss: number; output: number
 export type BillingCall = {
   mode: 'official' | 'custom' | 'unknown'
   model: string
-  purpose?: 'search' | 'image-generation' | 'image-edit'
+  purpose?: 'search' | 'image-generation' | 'image-edit' | 'prompt-assistance' | 'title'
   searchProvider?: 'magpie' | 'deepseek'
   usage?: BillingUsage
   price?: PriceSnapshot
   channelQuote?: PriceSnapshot
+  alternatePrice?:PriceSnapshot
   tariff?: { checked: string; offPeak: BillingRates; peak: BillingRates; possiblePeak: boolean; currency?:BillingCurrency }
 }
+/** Main streaming can replace its message from an earlier in-memory copy.
+ * Keep the asynchronous title charge attached to that original message. */
+export const retainTitleBilling=(current?:BillingCall[],incoming?:BillingCall[]):BillingCall[]|undefined=>{
+  const title=current?.find(call=>call.purpose==='title')
+  if (!title || incoming?.some(call=>call.purpose==='title')) return incoming
+  return [...(incoming??[]),title]
+}
+
 export const captureBillingPricing = (
   mode:BillingCall['mode'], model:string, start:number, options?:PricingOptions
 ) => {
   const pricing=freezePricing()
   prepareBillingPricing(mode,model,options)
-  return (usage?:MessageUsage, finish=Date.now(), responseModel=model):BillingCall => {
-    const {officialPrice,channelQuote}=getPriceSnapshots(mode,responseModel,start,finish,usage,options,pricing)
-    return {mode,model:responseModel,usage,price:officialPrice,channelQuote}
+  return (usage?:MessageUsage, finish=Date.now(), responseModel=model,confirmed=true):BillingCall => {
+    if (options?.kind==='magpie'&&!confirmed) return {mode,model:responseModel,usage}
+    const {officialPrice,channelQuote,alternatePrice}=getPriceSnapshots(mode,responseModel,start,finish,usage,options,pricing)
+    return {mode,model:responseModel,usage,price:officialPrice,channelQuote,alternatePrice}
   }
 }
 
@@ -35,8 +45,8 @@ export const billingCall = (
   mode: BillingCall['mode'], model: string, start: number, finish: number, usage?: MessageUsage, options?:PricingOptions
 ): BillingCall => {
   prepareBillingPricing(mode,model,options)
-  const { officialPrice, channelQuote } = getPriceSnapshots(mode,model,start,finish,usage,options)
-  return { mode,model,usage,price:officialPrice,channelQuote }
+  const { officialPrice, channelQuote, alternatePrice } = getPriceSnapshots(mode,model,start,finish,usage,options)
+  return { mode,model,usage,price:officialPrice,channelQuote,alternatePrice }
 }
 
 export type BillingCounts = BillingRates & { cacheWrite:number; cacheKnown:boolean; total:number; reasoning?:number; shortWrite?:number; longWrite?:number }
@@ -94,7 +104,7 @@ export const billingTotal = (calls?: BillingCall[], earlierUnknown = false) => {
     const counts=tokensForBilling(call.usage)
     if (counts){tokens+=counts.total;used++}
     const price=messagePrice(call)
-    const cost=counts&&price&&price.source!=='openrouter' ? costBreakdown(counts,price).cost : undefined
+    const cost=counts&&price&&price.source!=='openrouter' && !price.currencyUnverified ? costBreakdown(counts,price).cost : undefined
     if (!price||!cost){unknown++;continue}
     const prior=byCurrency[price.currency]??{min:0,max:0}
     // Preserve sub-cent rates while trimming insignificant binary rounding noise.

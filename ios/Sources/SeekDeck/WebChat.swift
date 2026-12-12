@@ -259,7 +259,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private static let diagnosticActions: [String:DeckDiagnostics.Operation] = [
         "appearance":.interfaceTheme,"displayLocale":.language,"appUpdateCheck":.updateCheck,"appUpdateDownload":.updateHandoff,
         "modelConnections":.configRead,"providerConfig":.configRead,"providerSave":.configSave,"modelConnectionSave":.saveConnection,
-        "modelConnectionCatalog":.modelCatalog,"modelConnectionProbe":.modelProbe,"providerBudget":.budgetRead,
+        "modelConnectionCatalog":.modelCatalog,"modelConnectionProbe":.modelProbe,"providerBudget":.budgetRead,"magpieBillingRead":.magpieBillingRead,
         "saveGeneratedImage":.imageSave,"exportGeneratedImage":.imageExport,"shareGeneratedPrompt":.imagePromptShare,
         "magpieImageRun":.imageJob,"magpieImageModels":.imageCatalog,"magpieImageCancel":.imageCancel,
         "magpieJoinBrowser":.joinBrowser,"magpieJoin":.joinEnroll,"location":.location,
@@ -611,14 +611,23 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         case "modelConnectionCatalog", "modelConnectionProbe":
             guard catalogJobs < 3, let id = obj["id"] as? String,
                   let connection = modelConnections.get(id) else { replyHandler(nil, "connection-invalid"); return }
+            let pricingOnly = obj["pricingOnly"] as? Bool == true
+            guard !pricingOnly || op == "modelConnectionCatalog" && connection.kind == .magpie && connection.key != nil else {
+                replyHandler(nil, "connection-invalid"); return
+            }
             let model = op == "modelConnectionProbe" ? obj["modelId"] as? String : nil
             if op == "modelConnectionProbe", model.map(connection.kind == .magpie ? validMagpieModelID : validModelID) != true {
                 replyHandler(nil, "connection-invalid"); return
             }
+            let priorPricingKey = pricingOnly ? connection.key : nil
             catalogJobs += 1
             Task {
                 defer { catalogJobs -= 1 }
-                do { replyHandler(try await inspectConnection(connection, testModel: model), nil) }
+                do {
+                    let result = try await inspectConnection(connection, testModel: model, pricingOnly: pricingOnly)
+                    guard !pricingOnly || connection == modelConnections.get(id) && connection.key == priorPricingKey else { replyHandler(nil, "connection-changed"); return }
+                    replyHandler(result, nil)
+                }
                 catch { replyHandler(nil, (error as? ConnectionFailure)?.code ?? "connection-unavailable") }
             }
         case "providerBudget":
@@ -635,6 +644,26 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 let budget = await DeckProviderBudget.read(connection, modelID: model, using: network)
                 guard connection == modelConnections.get(id) else { replyHandler(nil, "connection-changed"); return }
                 replyHandler(budget, nil)
+            }
+        case "magpieBillingRead":
+            guard let (period, offset) = DeckMagpieBillingPayload.options(obj) else {
+                replyHandler(DeckMagpieBillingPayload.unavailable("unavailable"), nil); return
+            }
+            let id = "magpie"
+            guard let connection = modelConnections.get(id), let key = connection.key, !key.isEmpty else {
+                replyHandler(DeckMagpieBillingPayload.unavailable("no-key"), nil); return
+            }
+            guard budgetJobs < 3 else { replyHandler(DeckMagpieBillingPayload.unavailable("transient"), nil); return }
+            let model = (obj["modelId"] as? String).flatMap { validModelID($0) ? $0 : nil }
+            let billingEpoch = providerEpoch
+            budgetJobs += 1
+            Task {
+                defer { budgetJobs -= 1 }
+                let result = await DeckProviderBudget.magpieBilling(connection, key: key, period: period, offset: offset, model: model, using: network)
+                guard billingEpoch == providerEpoch, connection == modelConnections.get(id), key == modelConnections.get(id)?.key else {
+                    replyHandler(DeckMagpieBillingPayload.unavailable("unavailable"), nil); return
+                }
+                replyHandler(result, nil)
             }
         case "publicPricing":
             guard let source = obj["source"] as? String else { replyHandler(nil, "pricing-unavailable"); return }
@@ -831,7 +860,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
     }
 
-    private func inspectConnection(_ connection: ModelConnection, testModel: String?) async throws -> [String: Any] {
+    private func inspectConnection(_ connection: ModelConnection, testModel: String?, pricingOnly: Bool = false) async throws -> [String: Any] {
         guard connection.kind != .official || connection.key != nil,
               let url = connection.endpoint(testModel == nil ? "models" : connection.format.route)
         else { throw ConnectionFailure("connection-key-required") }
@@ -839,6 +868,10 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         request.httpMethod = testModel == nil ? "GET" : "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         connection.authenticate(&request)
+        if pricingOnly, let key = connection.key {
+            request.setValue(nil, forHTTPHeaderField: "x-api-key")
+            request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        }
         if let model = testModel {
             let payload: [String: Any]
             switch connection.format {
@@ -893,6 +926,17 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
             guard let next = parts.url else { throw ConnectionFailure("connection-invalid-response") }
             request.url = next
             json = try await fetchObject(request)
+        }
+        if pricingOnly {
+            return ["models": list.compactMap { raw -> [String: Any]? in
+                guard raw["lifecycle"] as? String != "retired", let id = raw["id"] as? String, validMagpieModelID(id),
+                      let rawPrices = raw["pricing"] as? [String: Any] else { return nil }
+                var prices: [String: String] = [:]
+                for field in ["prompt", "completion", "input_cache_read", "input_cache_write", "input_cache_write_1h"] {
+                    if let value = rawPrices[field] as? String, value.utf8.count <= 40 { prices[field] = value }
+                }
+                return ["id": id, "gatewayPricing": prices]
+            }]
         }
         let knownEfforts = Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"])
         var seen = Set<String>()

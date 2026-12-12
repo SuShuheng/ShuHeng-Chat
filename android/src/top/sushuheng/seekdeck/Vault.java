@@ -13,6 +13,8 @@ final class Vault {
     static final String OFFICIAL="https://api.deepseek.com";
     final SharedPreferences preferences;
     String epoch=UUID.randomUUID().toString();
+    private long magpieRevision;
+    synchronized long magpieRevision(){return magpieRevision;}
     Vault(Context c){preferences=c.getSharedPreferences("local",0);}
     private synchronized javax.crypto.SecretKey key()throws Exception{
         KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
@@ -59,7 +61,7 @@ final class Vault {
         for(String k:preferences.getAll().keySet())if(k.startsWith("provider:"))all.put(config(k.substring(9)));
         return all;
     }
-    JSONObject save(JSONObject o)throws Exception{
+    synchronized JSONObject save(JSONObject o)throws Exception{
         String kind=o.optString("kind"), id=o.optString("id");
         if(kind.equals("official"))id="deepseek";
         else if(kind.equals("magpie"))id="magpie";
@@ -73,6 +75,9 @@ final class Vault {
             if(label.isEmpty()||label.length()>120||!format.matches("messages|completions|responses"))throw new Exception("connection-invalid");
             String base=Transport.base(o.getString("base"));
             JSONObject c=Transport.obj("id",id,"kind",kind,"label",label,"base",base,"format",format);
+            // Invalidate an in-flight billing read even if this save fails after
+            // updating the secret, or if two saves later restore the same values.
+            if(id.equals("magpie")) magpieRevision++;
             secret(id,o.optString("secret").trim());
             if(!preferences.edit().putString("provider:"+id,c.toString()).commit())throw new Exception("connection-save");
         }else secret(id,o.optString("secret").trim());

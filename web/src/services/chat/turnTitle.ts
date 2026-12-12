@@ -1,5 +1,5 @@
 import { streamMessage } from '../api/client.js'
-import type { ChatModel } from '../api/types.js'
+import type { ChatModel, MessageUsage } from '../api/types.js'
 
 import { titleText } from './turnTitleText.js'
 
@@ -10,10 +10,16 @@ export async function requestTurnTitle(apiKey: string, model: ChatModel, selecti
   locale: string, signal: AbortSignal) {
   let result = ''
   let denied = false
+  let usage:MessageUsage|undefined
+  let responseModel:string=model
+  let modelConfirmed=false
+  let terminal=false
+  let finalUsage:MessageUsage|undefined
+  let hasStopReason=false
   const effort = selection?.effort
   const reasoning = Boolean(effort && effort !== 'off')
   const official = !selection || selection.kind === 'official'
-  for await (const event of streamMessage(apiKey, {
+  try { for await (const event of streamMessage(apiKey, {
     model,
     system: titleInstruction,
     messages: [{ role:'user', content:JSON.stringify({ latest:latestText.trim().slice(0,640), locale }) }],
@@ -25,8 +31,20 @@ export async function requestTurnTitle(apiKey: string, model: ChatModel, selecti
   }, signal, undefined, selection, undefined, 'turnTitle')) {
     if (event.type === 'content_block_start' && event.content_block.type === 'text') result += event.content_block.text
     if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') result += event.delta.text
-    if (event.type === 'message_delta' && event.delta.stop_reason === 'refusal') denied = true
-    if (result.length > 1024) return ''
-  }
-  return denied ? '' : titleText(result)
+    if (event.type === 'message_start' && event.message.model) {
+      responseModel=event.message.model
+      modelConfirmed=event.message.modelReported!==false
+    }
+    if (event.type === 'message_delta') {
+      if (event.delta.stop_reason === 'refusal') denied=true
+      if (event.delta.stop_reason) hasStopReason=true
+      if (event.usage) {
+        usage=event.usage
+        if(hasStopReason)finalUsage=event.usage
+      }
+    }
+    if (event.type === 'message_stop') terminal=true
+    if (result.length > 1024) return {title:'',usage:finalUsage,responseModel,modelConfirmed}
+  } } catch { denied=true }
+  return {title:denied||!terminal?'':titleText(result),usage:terminal?usage:finalUsage,responseModel,modelConfirmed}
 }

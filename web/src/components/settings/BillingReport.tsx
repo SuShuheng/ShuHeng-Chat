@@ -1,0 +1,198 @@
+import {useEffect, useRef, useState} from 'react'
+import {billingModel, billingMetricKeys, magpieTotalTokens, summarizeMagpieTokens, type BillingMetrics, type BillingPeriod} from '../../services/models/billingFields.js'
+import {aggregateBilling, groupBillingRows, knownCost, type BillingPage} from '../../services/models/magpieBilling.js'
+import {useBillingAssistance} from '../../services/chat/titleBilling.js'
+import {BillingBars, BillingTrend} from './BillingCharts.js'
+import type {BillingCopy} from './BillingSettings.js'
+
+type Measure = 'calls' | 'total' | 'costUsd' | 'input' | 'output'
+type Props = {
+  c:BillingCopy; locale:string; period:BillingPeriod; page:BillingPage; offset:number; gatewayPageSize:number
+  busy:boolean; error:string; homeError:string; onClose:()=>void; onPage:(offset:number)=>void
+  cost:(n:number|undefined)=>string; quotaValue:(n:number|undefined,unit?:'USD'|'tokens')=>string
+  quotaReset:(value:number|undefined)=>string
+}
+
+// Bundled React HTML, no markdown/rendered model output, innerHTML, frames, remote fonts or chart fetches.
+export function BillingReport({c,locale,period,page,offset,gatewayPageSize,busy,error,homeError,onClose,onPage,cost,quotaValue,quotaReset}:Props) {
+  const dialog=useRef<HTMLDialogElement>(null)
+  const closeRef=useRef(onClose)
+  closeRef.current=onClose
+  const closeButton=useRef<HTMLButtonElement>(null)
+  const rowsTop=useRef<HTMLElement>(null)
+  const [model,setModel]=useState('')
+  const [day,setDay]=useState('')
+  const [measure,setMeasure]=useState<Measure>('costUsd')
+  const [trendStyle,setTrendStyle]=useState<'line'|'bars'>('line')
+  const [requestPage,setRequestPage]=useState(0)
+  const [modelPage,setModelPage]=useState(0)
+  const [assistPage,setAssistPage]=useState(0)
+  const assistance=useBillingAssistance(s=>s.entries)
+  useEffect(()=>{
+    const element=dialog.current
+    if (!element) return
+    element.showModal()
+    closeButton.current?.focus({preventScroll:true})
+    const back=(event:Event)=>{
+      event.preventDefault()
+      closeRef.current()
+    }
+    document.addEventListener('seekdeck:android-back',back)
+    return ()=>{
+      document.removeEventListener('seekdeck:android-back',back)
+      element.close()
+    }
+  },[])
+  useEffect(()=>{setRequestPage(0);setModelPage(0)},[offset])
+  const number=new Intl.NumberFormat(locale,{maximumFractionDigits:4})
+  const percent=new Intl.NumberFormat(locale,{style:'percent',maximumFractionDigits:1})
+  const fmt=(key:Measure|keyof BillingMetrics,n:number|undefined)=>key==='costUsd'?cost(n):n===undefined?c.unknown:number.format(n)
+  const withTokenUnit=(n:number|undefined)=>n===undefined?c.unknown:number.format(n)+' '+c.tokens
+  const modelName=(name:string)=>name==='[unknown]'?c.unknown:name
+  const modelRows=model?page.rows.filter(row=>row.model===model):page.rows
+  const relevant=day?page.rows.filter(row=>row.day===day):page.rows
+  const rows=(model?relevant.filter(row=>row.model===model):relevant).slice().sort((a,b)=>b.day.localeCompare(a.day))
+  const choices=[...new Set(page.rows.map(row=>row.model))].sort()
+  const hasPartial=offset>0||page.hasMore||page.dropped
+  const chooseModel=(value:string)=>{setModel(value);setRequestPage(0)}
+  const days=[...groupBillingRows(modelRows,row=>row.day)].sort(([a],[b])=>a.localeCompare(b))
+  const models=[...groupBillingRows(relevant,row=>row.model)].map(([key,items])=>({key,items,cost:knownCost(items)}))
+    .sort((a,b)=>(b.cost.value??-1)-(a.cost.value??-1)||a.key.localeCompare(b.key))
+  const reportValue=(items:typeof rows)=>{
+    if(measure==='calls')return items.length
+    const sums=aggregateBilling(items)
+    return measure==='total'?magpieTotalTokens(sums):sums[measure]
+  }
+  const metricLabel=measure==='calls'?c.apiCalls:measure==='total'?c.totalTokens:c.metrics[measure]
+  const graph=days.map(([label,items])=>({label,count:items.length,amount:reportValue(items)}))
+  const modelBars=models.map(entry=>({label:entry.key,count:entry.items.length,amount:reportValue(entry.items)}))
+    .sort((a,b)=>(b.amount??-1)-(a.amount??-1)||a.label.localeCompare(b.label))
+    .slice(0,6)
+  const chooseDay=(value:string)=>{setDay(value===day?'':value);setRequestPage(0);setModelPage(0)}
+  const totals=knownCost(rows)
+  const tokens=summarizeMagpieTokens(rows)
+  const currentRequestPage=Math.min(requestPage,Math.max(0,Math.ceil(rows.length/20)-1))
+  const currentModelPage=Math.min(modelPage,Math.max(0,Math.ceil(models.length/10)-1))
+  const currentAssistPage=Math.min(assistPage,Math.max(0,Math.ceil(assistance.length/10)-1))
+  const details=(m:BillingMetrics)=><dl className="bill-metrics">{billingMetricKeys.map(k=>
+    <div key={k}><dt>{k==='input'?c.uncachedInput:c.metrics[k]}</dt><dd>{fmt(k,m[k])}</dd></div>)}
+    <div><dt>{c.totalTokens}</dt><dd>{fmt('total',magpieTotalTokens(m))}</dd></div></dl>
+  const pager=(scope:string,index:number,total:number,n:number,set:(i:number)=>void)=>total>n &&
+    <div className="bill-pager" role="group" aria-label={scope+' · '+c.pages}>
+      <button type="button" disabled={index===0} onClick={()=>set(index-1)}>{c.previous}</button>
+      <span aria-live="polite">{c.page.replace('{n}',number.format(index+1))}</span>
+      <button type="button" disabled={(index+1)*n>=total} onClick={()=>set(index+1)}>{c.next}</button>
+    </div>
+  return <dialog className="bill-report" ref={dialog} aria-labelledby="bill-report-title"
+    onCancel={event=>{event.preventDefault();onClose()}}
+    onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();onClose()}}}>
+    <header className="bill-report-header">
+      <div className="bill-container bill-header-inner">
+        <button ref={closeButton} type="button" className="bill-back" onClick={onClose}><span aria-hidden="true">‹</span> {c.close}</button>
+        <strong id="bill-report-title">{c.detail}</strong><span className="bill-local" title={c.onDevice}>Magpie</span>
+      </div>
+    </header>
+    <div className="bill-report-scroll">
+      <main className="bill-container bill-content">
+        {page.status!=='available'?<p className="bill-note" role="status">{homeError||c.unavailable}</p>:<>
+        <section className="bill-hero">
+          <p className="bill-kicker">MAGPIE / {c.periods[period]}</p>
+          <div className="bill-kpis">
+            <div><span>{c.known}</span><strong>{cost(totals.value)}</strong>
+              {totals.count<rows.length&&<small>{c.priced.replace('{n}',number.format(totals.count))}</small>}</div>
+            <div><span>{c.totalTokens}</span><strong>{fmt('total',tokens.value)}</strong>
+              {tokens.count<rows.length&&<small>{c.tokenCoverage.replace('{n}',number.format(tokens.count)).replace('{total}',number.format(rows.length))}</small>}</div>
+            <div><span>{c.apiCalls}</span><strong>{number.format(rows.length)}</strong></div>
+          </div>
+          <p>{model||day?c.filteredCount.replace('{n}',number.format(rows.length))+' · ':''}{c.count.replace('{n}',number.format(page.rows.length))}{hasPartial?' · '+c.partial:''}</p>
+          <p>{c.onDevice}</p>
+        </section>
+        <div className="bill-controls">
+          <label>{c.modelFilter}<select value={model} onChange={e=>chooseModel(e.target.value)}>
+            <option value="">{c.allModels}</option>
+            {model && !choices.includes(model) && <option value={model}>{modelName(model)}</option>}
+            {choices.map(name=><option key={name} value={name}>{modelName(name)}</option>)}
+          </select></label>
+          {(model||day)&&<button type="button" onClick={()=>{setDay('');chooseModel('')}}>{c.clear}</button>}
+          {day&&<span className="bill-chip">{day}</span>}
+        </div>
+        <div className="bill-panels">
+          <section className="bill-panel">
+            <div className="bill-section-head"><h2>{c.byDay}</h2><select aria-label={c.byDay} value={measure} onChange={e=>setMeasure(e.target.value as typeof measure)}>
+              <option value="costUsd">{c.metrics.costUsd}</option><option value="total">{c.totalTokens}</option>
+              <option value="calls">{c.apiCalls}</option><option value="input">{c.uncachedInput}</option><option value="output">{c.metrics.output}</option>
+            </select></div>
+            <div className="bill-chart-style" role="group" aria-label={c.chartStyle}>
+              <button type="button" aria-pressed={trendStyle==='line'} onClick={()=>setTrendStyle('line')}>{c.lineChart}</button>
+              <button type="button" aria-pressed={trendStyle==='bars'} onClick={()=>setTrendStyle('bars')}>{c.barChart}</button>
+            </div>
+            {!graph.length?<p className="bill-note">{c.noMatches}</p>:
+              <BillingTrend points={graph} selected={day} format={value=>fmt(measure,value)}
+                onSelect={chooseDay} chartLabel={c.byDay} filterLabel={c.focusDay} peakLabel={c.peak} styleMode={trendStyle}/>}
+          </section>
+          <section className="bill-panel">
+            <div className="bill-section-head"><h2>{c.modelRanking}</h2><span className="bill-chip">{metricLabel}</span></div>
+            {!modelBars.length?<p className="bill-note">{c.noMatches}</p>:
+              <BillingBars entries={modelBars} selected={model} format={value=>fmt(measure,value)}
+                onSelect={chooseModel} name={modelName}/>}
+            {measure==='total'&&<p className="bill-note">{c.tokenNote}</p>}
+            {models.length>6&&<p className="bill-note">{c.topModels}</p>}
+          </section>
+        </div>
+        <section className="bill-panel">
+            <h2>{c.quota}</h2>
+            {!page.quotas.length && <p className="bill-note">{c.unknown}</p>}
+            {page.quotas.map((q,index)=><div className="bill-quota-row" key={index}>
+              <b>{c.quotaLabels[q.label]} · {c.remaining} {quotaValue(q.remaining,q.unit)}</b>
+              {q.usedPercent!==undefined&&q.usedPercent<=100&&<progress value={q.usedPercent} max={100} aria-label={c.used}/>}
+              <span>{c.limit} {quotaValue(q.limit,q.unit)} {q.usedPercent!==undefined?' · '+c.used+' '+percent.format(q.usedPercent/100):''}</span>
+              <span>{c.reset} {quotaReset(q.resetAt)}</span>
+            </div>)}
+        </section>
+        <section className="bill-panel">
+          <h2>{c.byModel}</h2>
+          {!models.length&&<p className="bill-note">{c.noMatches}</p>}
+          {models.slice(currentModelPage*10,currentModelPage*10+10).map(entry=><details key={entry.key} className="bill-row">
+            <summary><strong>{modelName(entry.key)}</strong><span>{number.format(entry.items.length)} · {c.calls} · {withTokenUnit(magpieTotalTokens(aggregateBilling(entry.items)))}</span><b>{cost(entry.cost.value)}</b></summary>
+            {details(aggregateBilling(entry.items))}
+            <button type="button" className="bill-link" onClick={()=>{chooseModel(entry.key);rowsTop.current?.focus({preventScroll:true});rowsTop.current?.scrollIntoView({block:'start'})}}>{c.records} ›</button>
+          </details>)}
+          {pager(c.byModel,currentModelPage,models.length,10,setModelPage)}
+        </section>
+        <section className="bill-panel bill-records" ref={rowsTop} tabIndex={-1}>
+          <h2>{c.records}</h2>
+          {!rows.length&&<p className="bill-note">{page.rows.length||hasPartial?c.noMatches:c.empty}</p>}
+          {rows.slice(currentRequestPage*20,currentRequestPage*20+20).map((row,index)=><details key={JSON.stringify([offset,day,model,currentRequestPage,index])} className="bill-row">
+            <summary><strong>{modelName(row.model)}</strong><span>{row.day} · {row.status===undefined?c.unknown:typeof row.status==='number'?row.status:c.statuses[row.status]??c.unknown} · {withTokenUnit(magpieTotalTokens(row))}</span><b>{cost(row.costUsd)}</b></summary>
+            {details(row)}
+          </details>)}
+          {pager(c.records,currentRequestPage,rows.length,20,index=>{setRequestPage(index);rowsTop.current?.scrollIntoView({block:'start'})})}
+        </section>
+        </>}
+        <details className="bill-panel bill-assistance" open={page.status!=='available'?true:undefined}>
+          <summary><strong>{c.assistCosts}</strong></summary>
+          <p className="bill-note">{c.assistCostsNote}</p>
+          {!assistance.length&&<p className="bill-note">{c.unknown}</p>}
+          {assistance.slice(currentAssistPage*10,currentAssistPage*10+10).map((row,index)=><div className="bill-title-cost" key={currentAssistPage*10+index}>
+            <strong>{billingModel(row.modelLabel)??c.unknown}</strong><span>{row.day} · {row.throughMagpie?c.throughMagpie:c.otherProvider}</span>
+            <b>{(['USD','CNY'] as const).flatMap(code=>{
+              const range=row.currencies[code];if(!range)return []
+              const formatter=new Intl.NumberFormat(locale,{style:'currency',currency:code,maximumFractionDigits:4,minimumFractionDigits:0})
+              const print=(n:number)=>n>0&&n<0.0001?'< '+formatter.format(0.0001):formatter.format(n)
+              return [print(range.min)+(range.min!==range.max?' – '+print(range.max):'')]
+            }).join(' / ')||c.unknown}{row.partial?' · '+c.partialEstimate:''}</b>
+          </div>)}
+          {pager(c.assistCosts,currentAssistPage,assistance.length,10,setAssistPage)}
+        </details>
+      </main>
+    </div>
+    {page.status==='available'&&<footer className="bill-report-footer">
+      <div className="bill-container bill-pager" role="group" aria-label={c.pages}>
+        <button type="button" disabled={busy||offset===0} onClick={()=>onPage(offset-gatewayPageSize)}>{c.previous}</button>
+        <span aria-live="polite">{c.gatewayWindow.replace('{n}',number.format(offset/gatewayPageSize+1))}</span>
+        <button type="button" disabled={busy||page.nextOffset===undefined} onClick={()=>{if(page.nextOffset!==undefined)onPage(page.nextOffset)}}>{c.next}</button>
+      </div>
+      {(busy||error)&&<p role="status" className="bill-note">{busy?c.loading:error}</p>}
+    </footer>}
+  </dialog>
+}

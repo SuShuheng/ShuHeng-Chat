@@ -224,11 +224,13 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
     model: null,
     ...(message.shuheng_image_job && {imageJob:message.shuheng_image_job}),
     ...(message.shuheng_earlier_image_jobs?.length && {earlierImageJobs:message.shuheng_earlier_image_jobs}),
-    ...((message.shuheng_image_job || message.shuheng_earlier_image_jobs?.length) && {billing:[
+    ...(message.shuheng_billing_earlier_unknown && {billingEarlierUnknown:true}),
+    ...(message.shuheng_billing ? {billing:message.shuheng_billing} : (message.shuheng_image_job || message.shuheng_earlier_image_jobs?.length) && {billing:[
       ...(message.shuheng_earlier_image_jobs??[]),...(message.shuheng_image_job?[message.shuheng_image_job]:[]),
     ].map(job=>({mode:'custom' as const, model:job.request.model,
       purpose:job.request.source?'image-edit' as const:'image-generation' as const,usage:normalizeBillingUsage('responses',job.usage)}))}),
     ...(message.shuheng_selected_image_indices && {selectedImageIndices:message.shuheng_selected_image_indices}),
+    ...(message.shuheng_billing_review && {billingReview:true as const}),
     ...(message.shuheng_image_selection_by_model && {imageSelectionByModel:true}),
     ...(message.shuheng_performance && {performance:message.shuheng_performance}),
     thinking: message.thinking_enabled,

@@ -47,10 +47,10 @@ export const normalizeBillingUsage = (
     const input = count(gemini.promptTokenCount)!, candidate = count(gemini.candidatesTokenCount)!
     const reason = count(gemini.thoughtsTokenCount) ?? 0
     const output = candidate + reason
-    const hit = count(gemini.cachedContentTokenCount) ?? 0
-    if (hit > input || output > 10_000_000) return
-    return { input_tokens: input - hit, output_tokens: output, cache_read_input_tokens: hit,
-      cache_creation_input_tokens: 0, billing_cache_split_known: true, billing_reasoning_tokens: reason }
+    const hit = count(gemini.cachedContentTokenCount)
+    if ((hit ?? 0) > input || output > 10_000_000) return
+    return { input_tokens: input - (hit ?? 0), output_tokens: output, cache_read_input_tokens: hit ?? 0,
+      cache_creation_input_tokens: 0, billing_cache_split_known: hit !== undefined, billing_reasoning_tokens: reason }
   }
   const prompt = count(format === 'responses' ? u.input_tokens : u.prompt_tokens)
   const output = count(format === 'responses' ? u.output_tokens : u.completion_tokens)

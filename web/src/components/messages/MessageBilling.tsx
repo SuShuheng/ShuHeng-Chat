@@ -67,7 +67,7 @@ const detail = {
     reasoning:'思考 Token（已计入输出）', known:'按可核实的 Token 分项估算',
     splitMissing:'缺少可信的缓存明细或适用单价，不能估算整笔费用。',
     perMillion:'每百万 tokens', source:'价格来源', point:'查看时的渠道报价，不是历史实际扣款',
-    currencyUSD:'美元', currencyCNY:'人民币',
+    currencyUSD:'美元', currencyCNY:'人民币', magpie:'Magpie 网关模型目录价格', otherCurrency:'另一币种的官方价格（不计入小计）', walletUnknown:'无法确认账户扣款币种，两种价格均仅供参考，不计入小计。', promptAssistance:'账单分析', titleCall:'提示词辅助 · 标题生成',
   },
   'zh-TW': {
     usageTotal:'已記錄的模型 Token', estimate:'模型費用小計（估算）', official:'官方公開計價',
@@ -77,7 +77,7 @@ const detail = {
     reasoning:'推理 Token（已計入輸出）', known:'依可核實的 Token 分項估算',
     splitMissing:'缺少可信的快取明細或適用單價，無法估算整筆費用。',
     perMillion:'每百萬 tokens', source:'價格來源', point:'查看時的渠道報價，不是歷史實際扣款',
-    currencyUSD:'美元', currencyCNY:'人民幣',
+    currencyUSD:'美元', currencyCNY:'人民幣', magpie:'Magpie 閘道模型目錄價格', otherCurrency:'另一幣別的官方價格（不計入小計）', walletUnknown:'無法確認帳戶扣款幣別，兩種價格均僅供參考，不計入小計。', promptAssistance:'帳單分析', titleCall:'提示詞輔助 · 標題產生',
   },
   'en-US': {
     usageTotal:'Recorded model tokens', estimate:'Estimated model subtotals', official:'Official public pricing',
@@ -87,7 +87,7 @@ const detail = {
     reasoning:'Reasoning tokens (included in output)', known:'Estimated from verifiable token categories',
     splitMissing:'A verified cache split or applicable rate is missing, so the total cannot be estimated.',
     perMillion:'per million tokens', source:'Pricing source', point:'Channel quote at viewing time, not historical charges',
-    currencyUSD:'USD', currencyCNY:'CNY',
+    currencyUSD:'USD', currencyCNY:'CNY', magpie:'Magpie gateway catalog rates', otherCurrency:'Official rate in another currency (excluded from subtotal)', walletUnknown:'The account billing currency could not be verified. Both rates are references and are excluded from the subtotal.', promptAssistance:'Billing analysis', titleCall:'Prompt assistance · Title generation',
   },
 }
 
@@ -104,15 +104,16 @@ export const MessageBilling = ({ message }: { message: AssistantMessage }) => {
     :'Magpie 搜索未提供用量或费用，请以网关或搜索服务商记录为准。'
   const label=(name:'cacheHit'|'cacheMiss'|'cacheWrite'|'write5m'|'write1h'|'output') =>
     name==='cacheWrite'?d.write:name==='write5m'?d.write5m:name==='write1h'?d.write1h:t[name]
-  const priceLines=(price:PriceSnapshot, usage:ReturnType<typeof tokensForBilling>)=>{
+  const priceLines=(price:PriceSnapshot, usage:ReturnType<typeof tokensForBilling>, alternate=false)=>{
     const quoted=price.source==='openrouter'
     const details=usage?costBreakdown(usage,price):undefined
     return <>
       <p className={styles.caption}>
-        <a href={price.url} rel="noreferrer">{quoted?d.quote:d.official}</a>
+        <a href={price.url} rel="noreferrer">{quoted?d.quote:alternate?d.otherCurrency:price.source==='magpie'?d.magpie:d.official}</a>
         {' · '}{price.region}{' · '}{price.tier}{' · '}{price.origin==='live'?d.live:d.builtin}{' · '}{price.checked}
       </p>
-      {price.referenceOnly&&!quoted&&<p className={styles.caption}>{d.reference}</p>}
+      {price.currencyUnverified&&!alternate&&<p className={styles.caption}>{d.walletUnknown}</p>}
+      {price.referenceOnly&&!quoted&&!alternate&&!price.currencyUnverified&&<p className={styles.caption}>{d.reference}</p>}
       {!quoted&&usage&&!details?.cost&&<p className={styles.caption}>{d.splitMissing}</p>}
       {!quoted&&details?.cost&&<p className={styles.caption}>{d.known}: <b>{range(details.cost.min,details.cost.max,price.currency)}</b></p>}
       <dl className={styles.lines}>
@@ -149,7 +150,7 @@ export const MessageBilling = ({ message }: { message: AssistantMessage }) => {
         const quote=call.channelQuote
         const context=official?.context&&tokens?tokens.total/official.context:null
         return <section className={styles.breakdown} key={index}>
-          <h3>{call.purpose==='image-generation' || call.purpose==='image-edit' ? ((locale==='en-US' ? call.purpose==='image-edit'?'Image edit':'Image generation' : locale==='zh-TW' ? call.purpose==='image-edit'?'圖片編輯':'圖片生成' : call.purpose==='image-edit'?'图片编辑':'图片生成')+' · '+call.model) : call.purpose==='search' ? searchLabel+' · '+(call.searchProvider==='deepseek'?'DeepSeek Flash':'Magpie') : (calls.length>1?t.request+' '+(index+1)+' · ':'')+call.model}</h3>
+          <h3>{call.purpose==='title'?d.titleCall+' · '+call.model:call.purpose==='prompt-assistance'?d.promptAssistance+' · '+call.model:call.purpose==='image-generation' || call.purpose==='image-edit' ? ((locale==='en-US' ? call.purpose==='image-edit'?'Image edit':'Image generation' : locale==='zh-TW' ? call.purpose==='image-edit'?'圖片編輯':'圖片生成' : call.purpose==='image-edit'?'图片编辑':'图片生成')+' · '+call.model) : call.purpose==='search' ? searchLabel+' · '+(call.searchProvider==='deepseek'?'DeepSeek Flash':'Magpie') : (calls.length>1?t.request+' '+(index+1)+' · ':'')+call.model}</h3>
           {call.mode!=='unknown'&&<p className={styles.caption}>{t[call.mode]}</p>}
           {!tokens&&<p className={styles.caption}>{call.searchProvider==='magpie'?magpieUsageMissing:t.missingUsage}</p>}
           {!official&&tokens&&<p className={styles.caption}>{t.unknownPrice}</p>}
@@ -166,6 +167,7 @@ export const MessageBilling = ({ message }: { message: AssistantMessage }) => {
           {tokens?.reasoning!==undefined&&<p className={styles.caption}>{d.reasoning}: {countFormat.format(tokens.reasoning)}</p>}
           {context!==null&&context!==undefined&&official?.context===1_000_000&&
             <p className={styles.caption}>{t.context} {percent(context)}</p>}
+          {call.alternatePrice&&priceLines(call.alternatePrice,tokens,true)}
           {quote&&priceLines(quote,official?undefined:tokens)}
         </section>
       })}

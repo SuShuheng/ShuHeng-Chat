@@ -15,7 +15,7 @@ final class DeckDiagnostics: @unchecked Sendable {
     enum Operation: String, Codable {
         case chat, turnTitle, deepSeekSearch, magpieSearch, speechRecognition, speechReadAloud, fileUpload, fileDelete, providerRequest
         case modelCatalog, modelProbe, imageCatalog, imageGenerate, imageEdit, joinEnroll
-        case budgetRead, deepSeekBalance, magpieQuotas, magpieKeyLimit, pricingOfficial, pricingOpenRouter
+        case budgetRead, deepSeekBalance, magpieQuotas, magpieKeyLimit, magpieBillingRead, pricingOfficial, pricingOpenRouter
         case mineruLightSubmit, mineruLightPoll, mineruLightResult, mineruPreciseSubmit, mineruPrecisePoll, mineruPreciseResult, mineruStoragePut
         case updateCatalog, updateDownload, updateVerify, updateHandoff, updateCheck
         case chatSyncConnect, chatSyncState, chatSyncRead, chatSyncWrite, chatSyncProbe

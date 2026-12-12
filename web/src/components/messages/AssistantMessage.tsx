@@ -53,6 +53,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const refused = message.stopReason === 'refusal'
   const recoveryAction=useModelCatalog(()=>allowedReplyAction(sessionId,message))
   const answer = refused ? null : view.answer
+  const billingAnswer = message.billingReview === true || message.billing?.some(call => call.purpose === 'prompt-assistance')
   const slots = !refused && imageJob ? deliveredImageSlots({message,streaming,sessionId,busy,locale}) : undefined
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)
@@ -62,7 +63,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   return (
     <div className={styles.message} data-conversation-message={message.id} data-model-reply
       style={{'--reply-text-scale': replyTextSize / 100} as CSSProperties}>
-      {refused ? null : (
+      {billingAnswer && streaming && !answer && <p role="status" className={styles.notice}>{locale==='en-US'?'Reviewing the redacted billing summary…':locale==='zh-TW'?'正在分析脫敏帳單…':'正在分析脱敏账单…'}</p>}
+      {refused || billingAnswer ? null : (
         <TurnTrace message={message} view={view} streaming={streaming}
           sessionId={sessionId} busy={busy} hasResponse={!!responseText} />
       )}
@@ -73,7 +75,8 @@ export const AssistantMessage = memo(function AssistantMessage({
           slots={slots}
           loading={streaming}
           cacheKey={message.id}
-          disableLink={false}
+          disableLink={billingAnswer===true}
+          allowCodePreview={billingAnswer===true || undefined}
           sources={view.sources}
         />
       ) : null}

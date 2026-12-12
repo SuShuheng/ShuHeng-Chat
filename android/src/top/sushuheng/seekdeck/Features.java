@@ -15,10 +15,12 @@ final class Features {
     static Object catalog(Vault v,JSONObject q,boolean probe)throws Exception{
         JSONObject c=v.config(q.getString("id"));String id=c.getString("id"),fmt=c.getString("format"),key=v.secret(id);
         String action=fmt.equals("messages")?"messages":fmt.equals("responses")?"responses":"chat/completions";
+        boolean pricingOnly=q.optBoolean("pricingOnly");
+        if(pricingOnly&&(probe||!c.optString("kind").equals("magpie")||key.isEmpty()))throw new IOException();
         if(id.equals("deepseek")&&key.isEmpty())throw new Exception("connection-key-required");
         String url=id.equals("deepseek")?Vault.OFFICIAL+(probe?"/anthropic/v1/messages":"/models"):route(c,probe?action:"models");
         HttpURLConnection h=http(url,probe?"POST":"GET");
-        auth(h,key,fmt.equals("messages")&&(probe||!id.equals("deepseek")));
+        auth(h,key,!pricingOnly&&fmt.equals("messages")&&(probe||!id.equals("deepseek")));
         if(probe){
             String model=q.getString("modelId");if(!model.matches("[a-zA-Z0-9][a-zA-Z0-9._/+:@-]{0,159}"))throw new IOException();
             JSONArray messages=new JSONArray().put(obj("role","user","content","Reply OK."));
@@ -28,6 +30,23 @@ final class Features {
         }
         JSONObject out=readObject(h,2500000);JSONArray raw=out.optJSONArray("data");
         if(raw==null)raw=out.optJSONArray("models");if(raw==null)throw new IOException();
+        if(pricingOnly){
+            if(!v.config(id).toString().equals(c.toString())||!key.equals(v.secret(id)))throw new IOException();
+            JSONArray priced=new JSONArray();
+            for(int i=0;i<raw.length()&&i<3000;i++){
+                JSONObject row=raw.optJSONObject(i);
+                if(row==null||row.optString("lifecycle").equals("retired"))continue;
+                String model=row.optString("id"); JSONObject input=row.optJSONObject("pricing");
+                if(!model.matches("[a-zA-Z0-9][a-zA-Z0-9._/+:@-]{0,159}")||input==null)continue;
+                JSONObject rates=new JSONObject();
+                for(String field:new String[]{"prompt","completion","input_cache_read","input_cache_write","input_cache_write_1h"}){
+                    Object amount=input.opt(field);
+                    if(amount instanceof String&&((String)amount).length()<=40)rates.put(field,amount);
+                }
+                priced.put(obj("id",model,"gatewayPricing",rates));
+            }
+            return obj("models",priced);
+        }
         return obj("models",models(raw));
     }
     static JSONArray models(JSONArray raw)throws Exception{
@@ -133,6 +152,7 @@ final class Features {
         String url;
         switch(source){
             case "deepseek":url="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/";break;
+            case "deepseek-usd":url="https://api-docs.deepseek.com/quick_start/pricing/";break;
             case "openrouter":url="https://openrouter.ai/api/v1/models";break;
             case "openai":url="https://developers.openai.com/api/docs/pricing.md";break;
             case "anthropic":url="https://platform.claude.com/docs/en/about-claude/pricing";break;

@@ -1,0 +1,189 @@
+package top.sushuheng.seekdeck;
+
+import java.net.ConnectException;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
+import java.util.HashSet;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import static top.sushuheng.seekdeck.Transport.*;
+
+final class MagpieBilling {
+    static final int LIMIT = 25, MAX_OFFSET = 975;
+    static long integer(Object value, long min, long max) {
+        if (!(value instanceof Number)) return -1;
+        double n = ((Number)value).doubleValue();
+        return Double.isFinite(n) && n == Math.rint(n) && n >= min && n <= max ? (long)n : -1;
+    }
+    static boolean validPage(String period, long offset) {
+        return ("today".equals(period) || "7d".equals(period) || "30d".equals(period))
+            && offset >= 0 && offset <= MAX_OFFSET && offset % LIMIT == 0;
+    }
+    static JSONObject unavailable(String reason, JSONArray quotas) {
+        return obj("status", "unavailable", "reason", reason, "rows", new JSONArray(), "quotas", "transient".equals(reason) ? quotas : new JSONArray(), "hasMore", false);
+    }
+    // Reviewed upstream v0.1.5988 and v0.1.6343 (3e5d6c017baca9132da41f349a7cca3a47e0c835):
+    // internal/gateway/usage_api.go forces caller key scope for held keys.
+    // /me authenticates the existing key; it doesn't expose the key ID.
+    static boolean reviewedGateway(JSONObject body) {
+        Object raw = body.opt("version");
+        if (!(raw instanceof String)) return false;
+        String version = (String)raw;
+        if (!version.matches("v?0[.]1[.][0-9]{4}")) return false;
+        int build = Integer.parseInt(version.substring(version.length()-4));
+        return build >= 5988 && build <= 6343 && body.opt("readOnly") instanceof Boolean
+            && body.optJSONObject("usage") != null && body.optJSONArray("limits") != null;
+    }
+    static boolean scoped(JSONObject body) {
+        if (body.has("full") && !Boolean.FALSE.equals(body.opt("full"))) return false;
+        Object limited = body.opt("limited");
+        JSONArray held = body.optJSONArray("heldTo");
+        if (!(limited instanceof Boolean) || held == null || held.length() == 0 || held.length() > 3) return false;
+        Set<String> scopes = new HashSet<>();
+        for (int i = 0; i < held.length(); i++) {
+            Object s = held.opt(i);
+            if (!(s instanceof String) || !((String)s).matches("budget|models|accounts") || !scopes.add((String)s)) return false;
+        }
+        return ((Boolean)limited) == scopes.contains("budget");
+    }
+    static JSONArray quotas(JSONObject body, String model) throws Exception {
+        JSONObject own = new JSONObject(body.toString());
+        own.remove("issuerLimits");
+        JSONObject result = Budgets.gatewayLimit(own, model);
+        JSONArray raw = result == null ? null : result.optJSONArray("quotas"), out = new JSONArray();
+        for (int i = 0; raw != null && i < 16 && i < raw.length(); i++) out.put(raw.get(i));
+        return out;
+    }
+    static JSONObject page(JSONObject body, String period, long offset, JSONArray quotas) throws Exception {
+        long total = integer(body.opt("total"), 0, 1_000_000_000);
+        if (total < 0 || !period.equals(body.opt("period")) || integer(body.opt("offset"), 0, MAX_OFFSET) != Math.min(offset, total)) return unavailable("unavailable", quotas);
+        JSONArray raw = body.optJSONArray("rows"), rows = new JSONArray();
+        if (raw == null && JSONObject.NULL.equals(body.opt("rows")) && total <= offset) raw = new JSONArray();
+        if (raw == null || raw.length() != Math.min(LIMIT, Math.max(0, total - offset))) return unavailable("unavailable", quotas);
+        String owner = null;
+        JSONArray keys = body.optJSONArray("callerKeys");
+        if (!body.isNull("callerKeys") && keys == null) return unavailable("unscoped", quotas);
+        if (keys != null) {
+            if (keys.length() > 1) return unavailable("unscoped", quotas);
+            if (keys.length() == 1) {
+                JSONObject group = keys.optJSONObject(0);
+                owner = ownerID(group == null ? null : group.opt("callerKeyId"));
+                if (owner == null) return unavailable("unscoped", quotas);
+            }
+        }
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject row = raw.optJSONObject(i);
+            String id = ownerID(row == null ? null : row.opt("callerKeyId"));
+            if (id == null || (owner != null && !owner.equals(id)))
+                return unavailable("unscoped", quotas);
+            owner = id;
+            JSONObject sanitized = row(row);
+            if (sanitized != null) rows.put(sanitized);
+        }
+        boolean further = offset + raw.length() < total, more = further && offset < MAX_OFFSET;
+        JSONObject result = obj("status", "available", "rows", rows, "quotas", quotas,
+            "hasMore", more, "partial", rows.length() < raw.length() || (further && !more));
+        if (more) result.put("nextOffset", offset + LIMIT);
+        return result;
+    }
+    static String ownerID(Object value) {
+        if (!(value instanceof String)) return null;
+        String id = (String)value;
+        return !id.equals("none") && id.matches("[A-Za-z0-9_-]{1,100}") ? id : null;
+    }
+    static JSONObject row(JSONObject raw) throws Exception {
+        if (!(raw.opt("model") instanceof String) || !(raw.opt("t") instanceof String)) return null;
+        String model = raw.getString("model"), time = raw.getString("t");
+        if (model.length() > 128 || model.contains("..") || model.contains("://")
+            || !model.matches("[A-Za-z0-9][A-Za-z0-9_.:+-]*(/[A-Za-z0-9][A-Za-z0-9_.:+-]*)*")
+            || time.length() > 40 || !time.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})")) return null;
+        try { OffsetDateTime.parse(time); } catch (Exception invalid) { return null; }
+        JSONObject out = obj("day", time.substring(0, 10), "model", model);
+        for (String[] m : new String[][]{{"in","input"},{"out","output"},{"cache_read","cacheRead"},{"cache_write","cacheWrite"}}) {
+            if (m[1].startsWith("cache") && Boolean.TRUE.equals(raw.opt("cache_unknown"))) continue;
+            long number = integer(raw.opt(m[0]), 0, 1_000_000_000_000L);
+            if (number >= 0) out.put(m[1], number);
+        }
+        Object cost = raw.opt("cost");
+        if (Boolean.TRUE.equals(raw.opt("priced")) && cost instanceof Number) {
+            double n = ((Number)cost).doubleValue();
+            if (Double.isFinite(n) && n >= 0 && n <= 1_000_000_000) out.put("costUsd", n);
+        }
+        long status = integer(raw.opt("status"), 100, 599);
+        if (status >= 0) out.put("status", status);
+        return out;
+    }
+    private static final class ReadFailure extends Exception {
+        final String reason;
+        ReadFailure(String reason) { this.reason = reason; }
+    }
+    private static JSONObject fetch(String url, String key) throws Exception {
+        HttpURLConnection h = http(url, "GET");
+        h.setConnectTimeout(8000); h.setReadTimeout(12000);
+        h.setRequestProperty("Accept", "application/json");
+        h.setRequestProperty("User-Agent", "ShuHengChat");
+        auth(h, key, false);
+        try {
+            int code = h.getResponseCode();
+            if (code == 404) throw new ReadFailure("unscoped");
+            if (code == 401 || code == 403) throw new ReadFailure("forbidden");
+            if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) throw new ReadFailure("transient");
+            if (code != 200) throw new ReadFailure("unavailable");
+            return new JSONObject(new String(limited(h.getInputStream(), 750000), StandardCharsets.UTF_8));
+        } finally { h.disconnect(); }
+    }
+    static JSONObject read(Vault vault, JSONObject args, long expectedRevision) {
+        final String period = args.optString("period");
+        final long offset = args.has("offset") ? integer(args.opt("offset"), 0, MAX_OFFSET) : 0;
+        if (!validPage(period, offset)) return unavailable("unavailable", new JSONArray());
+        final JSONObject cfg;
+        final String key;
+        final long revision;
+        try {
+            synchronized (vault) {
+                revision = vault.magpieRevision();
+                if (revision != expectedRevision) return unavailable("unavailable", new JSONArray());
+                key = vault.secret("magpie");
+                if (key.isEmpty()) return unavailable("no-key", new JSONArray());
+                cfg = vault.config("magpie");
+                if (!"magpie".equals(cfg.opt("kind"))) return unavailable("no-key", new JSONArray());
+            }
+        } catch (Exception e) { return unavailable("unavailable", new JSONArray()); }
+        String model = args.optString("modelId");
+        if (model.length() > 128 || !model.matches("[A-Za-z0-9_.:/@+-]*")) model = "";
+        JSONObject result = read(vault, cfg, key, revision, period, offset, model);
+        // Run for both success and failures returned with any already fetched quota.
+        return current(vault, cfg, key, revision) ? result : unavailable("unavailable", new JSONArray());
+    }
+    private static boolean current(Vault vault, JSONObject cfg, String key, long revision) {
+        try {
+            synchronized(vault) {
+                return revision == vault.magpieRevision() && key.equals(vault.secret("magpie"))
+                    && cfg.getString("base").equals(vault.config("magpie").optString("base"));
+            }
+        } catch (Exception e) { return false; }
+    }
+    private static JSONObject read(Vault vault, JSONObject cfg, String key, long revision,
+                                   String period, long offset, String model) {
+        JSONArray quotas = new JSONArray();
+        try {
+            JSONObject ownLimit = fetch(route(cfg, "magpie/limit"), key);
+            quotas = quotas(ownLimit, model);
+            if (!scoped(ownLimit)) return unavailable("unscoped", quotas);
+            if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
+            if (!reviewedGateway(fetch(route(cfg, "magpie/me"), key))) return unavailable("unscoped", quotas);
+            if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
+            JSONObject ledger = fetch(route(cfg, "magpie/usage/requests") + "?period=" + period + "&offset=" + offset + "&limit=" + LIMIT, key);
+            if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
+            JSONObject checked = fetch(route(cfg, "magpie/limit"), key);
+            if (!scoped(checked)) return unavailable("unscoped", quotas);
+            return page(ledger, period, offset, quotas(checked, model));
+        } catch (ReadFailure e) { return unavailable(e.reason, quotas); }
+          catch (SocketTimeoutException | UnknownHostException | ConnectException e) { return unavailable("transient", quotas); }
+          catch (Exception e) { return unavailable("unavailable", quotas); }
+    }
+}

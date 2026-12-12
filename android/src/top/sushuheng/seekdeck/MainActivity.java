@@ -291,6 +291,16 @@ public final class MainActivity extends Activity {
             log(Boolean.FALSE.equals(value)||(value instanceof JSONObject&&(((JSONObject)value).has("error")||"error".equals(((JSONObject)value).optString("state"))))?"failed":"completed");
             handler.post(()->send(target,o("id",id,"value",value==null?NIL:value)));
         }
+        void billing(JSONObject value,long revision){
+            handler.post(()->{
+                synchronized(vault){
+                    JSONObject checked = revision==vault.magpieRevision() ? value :
+                        MagpieBilling.unavailable("unavailable",new JSONArray());
+                    log("available".equals(checked.optString("status"))?"completed":"failed");
+                    send(target,o("id",id,"value",checked));
+                }
+            });
+        }
         void fail(String error){log("failed");handler.post(()->send(target,o("id",id,"error",error)));}
     }
     interface Operation {Object run()throws Exception;}
@@ -351,6 +361,10 @@ public final class MainActivity extends Activity {
                 case "magpieImageModels":execute(r,()->Features.imageModels(vault),"image-catalog");break;
                 case "magpieImageRun":startGeneration();execute(r,()->{try{return Features.imageRun(vault,q);}finally{Transport.stopWhenIdle(this);}},"image-outcome-uncertain");break;
                 case "providerBudget":execute(r,()->Budgets.read(vault,q),"connection-unavailable");break;
+                case "magpieBillingRead":
+                    final long billingRevision=vault.magpieRevision();
+                    Transport.pool.execute(()->r.billing(MagpieBilling.read(vault,q,billingRevision),billingRevision));
+                    break;
                 case "publicPricing":execute(r,()->Features.pricing(q.optString("source")),"pricing-unavailable");break;
                 case "androidTurnStart":String start=q.getString("taskId");if(!Transport.valid(start)||Transport.turns.size()>=8){r.fail("request-invalid");break;}startGeneration();Transport.turns.add(start);notifyPermission();r.ok(true);break;
                 case "androidTurnEnd":Transport.turns.remove(q.optString("taskId"));Transport.stopWhenIdle(this);r.ok(true);break;

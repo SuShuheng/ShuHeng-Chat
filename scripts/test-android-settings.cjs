@@ -138,7 +138,7 @@ const server=http.createServer((req,res)=>{
       }
       if(f.compact){
         await dlg.locator('[data-settings-category-back]').click()
-        assert.equal(await dlg.locator('[data-section]').count(),9)
+        assert.equal(await dlg.locator('[data-section]').count(),10)
       }
       assert.deepEqual(errors,[],f.name)
       console.log('PASS',f.name)

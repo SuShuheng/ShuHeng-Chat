@@ -46,6 +46,8 @@ import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
+import { BillingSettings } from './BillingSettings.js'
+import { billingStrings } from './billingStrings.js'
 import { AppUpdateSetting } from './AppUpdateSetting.js'
 import { DeveloperSettings } from './DeveloperSettings.js'
 import { DocumentParsingSettings } from './DocumentParsingSettings.js'
@@ -80,6 +82,7 @@ const sections: { value: SettingsSection; label?: TranslationKey; icon: ReactNod
     { value: 'provider', label: 'providerTab', icon: <IconSettingsOutline16 /> } as const,
     { value: 'search', label: 'settingsWebSearch', icon: <IconGlobeLanguageOutline14 /> } as const,
     { value: 'documents', label: 'settingsDocumentParsing', icon: <IconDataOutline16 /> } as const,
+    { value: 'billing', icon: <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"><path d="M3 13h10M4 10V8m4 2V3m4 7V6"/></svg> } as const,
     { value: 'image', icon: <ImageCategoryIcon /> } as const,
     { value: 'about', icon: <AboutCategoryIcon /> } as const,
     { value: 'developer', label: 'developerTab', icon: <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M5.3 4.6 2 8l3.3 3.4m5.4-6.8L14 8l-3.3 3.4M9.2 3.5l-2.4 9"/></svg> } as const,
@@ -121,6 +124,7 @@ const SettingsContent = ({
     setSection(value)
   }
   const sectionLabel = (item: typeof sections[number]) =>
+    item.value === 'billing' ? billingStrings[locale].tab :
     item.value === 'conversation' ? tm('conversation') :
       item.value === 'provider' && catalogReady ? tm('models') :
         item.value === 'image' || item.value === 'about' ? mobileCopy[item.value] :
@@ -195,6 +199,7 @@ const SettingsContent = ({
               section === 'search' ? <WebSearchSettings showModels={() => openCategory('provider')} /> :
               section === 'documents' ? <DocumentParsingSettings /> :
               section === 'developer' ? <DeveloperSettings /> :
+              section === 'billing' ? <BillingSettings /> :
               section === 'image' ? <ImageGenerationSettings /> : section === 'about' ? <AppUpdateSetting direct={initialSection==='about'} /> : (
             <>
               {!isNative && <SettingsDisclosure heading={tm('dataAccessSection')} open={initialSection==='data'} data-testid="data-access-key">

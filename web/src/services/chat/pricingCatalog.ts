@@ -10,18 +10,21 @@ export const pricingLinks = {
   qwen: 'https://help.aliyun.com/zh/model-studio/qwen3-6-flash',
   openrouter: 'https://openrouter.ai/models',
 } as const
-const endpoints = { ...pricingLinks, openai: pricingLinks.openai + '.md',
+export const deepSeekUSD = 'https://api-docs.deepseek.com/quick_start/pricing/'
+export const magpiePricingSource = 'https://usemagpie.ai/docs/usage#where-a-price-comes-from'
+const endpoints = { ...pricingLinks, 'deepseek-usd':deepSeekUSD, openai: pricingLinks.openai + '.md',
   gemini: pricingLinks.gemini + '.md', openrouter: 'https://openrouter.ai/api/v1/models' }
 export type PricingSource = keyof typeof pricingLinks
 export type OfficialPricingSource = Exclude<PricingSource, 'openrouter'>
 export type BillingCurrency = 'CNY' | 'USD'
-export type PricingOptions = { base?: string; provider?: string; region?: string; tier?: string }
+export type PricingOptions = { base?: string; provider?: string; region?: string; tier?: string; currency?:BillingCurrency;
+  kind?:'official'|'custom'|'magpie'; connectionId?:string; epoch?:string|number }
 export type UnitRates = { cacheMiss: number; cacheHit?: number; cacheWrite?: number; cacheWriteLong?: number; output: number }
 export type PriceSnapshot = {
-  source: PricingSource; url: string; checked: string; retrieved?: number
+  source: PricingSource|'magpie'; url: string; checked: string; retrieved?: number
   currency: BillingCurrency; model: string; region: string; tier: string
   rates: UnitRates; upperRates?: UnitRates; context?: number
-  referenceOnly?: boolean; origin: 'builtin' | 'live'
+  referenceOnly?: boolean; currencyUnverified?:boolean; origin: 'builtin' | 'live'
 }
 type OfficialRow = { model: string; label: string; rates: UnitRates; context?: number }
 const rate = (cacheMiss: number, cacheHit: number | undefined, output: number, cacheWrite?: number, cacheWriteLong?: number): UnitRates =>
@@ -88,7 +91,7 @@ const qwenDocument=(raw:string):string => {
   } catch {}
   return raw
 }
-export const parseOfficialRates = (source: OfficialPricingSource, raw: string, model: string, parsedTables?: string[][][]): UnitRates | undefined => {
+export const parseOfficialRates = (source: OfficialPricingSource, raw: string, model: string, parsedTables?: string[][][], currency:BillingCurrency='CNY'): UnitRates | undefined => {
   const lookupModel = source==='qwen' ? model.split('|')[0] : model
   const entry = bundled[source].find(x=>x.model===lookupModel)
   if (!entry && source!=='openai') return
@@ -122,15 +125,24 @@ export const parseOfficialRates = (source: OfficialPricingSource, raw: string, m
   const html=source==='qwen'?qwenDocument(raw):raw
   const pages = parsedTables ?? tables(html)
   if (source === 'deepseek') {
-    const rows = pages.flat().map(r=>r.map(t=>t.replace(/\s/g,'')))
-    const header = rows.find(r=>r[0]==='模型' && r.some(v=>v.startsWith('deepseek-flash')))
-    const col = header?.findIndex(v=>v.startsWith(model)) ?? -1
-    const values = rows.filter(r=>r.includes('空闲时段')||r.includes('高峰时段'))
-      .map(r=>r.slice(-2).map(v=>parsePrice(v,false)))
-    if (col<1 || values.length!==6 || values.some(r=>r.length!==2 || r.some(x=>x===undefined))) return
-    const a=values.map(r=>r[col-1]!)
-    if (a[1]!==a[0]!*2 || a[3]!==a[2]!*2 || a[5]!==a[4]!*2) return
-    return rate(a[2]!,a[0],a[4]!)
+    const labels=currency==='USD'?['model','off-peak','peak']:['模型','空闲时段','高峰时段']
+    for (const page of pages) {
+      const normalize=(x:string)=>x.toLowerCase().replace(/\s/g,'')
+      const header=page.find(r=>normalize(r[0]??'')===labels[0] && r.some(v=>/^deepseek-flash(?:\(?1\)?)?$/.test(normalize(v))))
+      const col=header?.slice(-2).findIndex(v=>normalize(v)===model || model==='deepseek-flash' && /^deepseek-flash(?:\(?1\)?)?$/.test(normalize(v)))??-1
+      if (col<0) continue
+      const rows=page.filter(r=>r.some(v=>labels.slice(1).includes(normalize(v))))
+      if (rows.length!==6 || rows.some((r,i)=>!r.some(v=>normalize(v)===labels[1+i%2]))) continue
+      // Ensure values did not move between cache-hit, cache-miss and output
+      // rows after a change to the official markup.
+      const kinds=currency==='USD'?[/\(cache\s*hit\)/i,/\(cache\s*miss\)/i,/output\s+tokens/i]:[/缓存命中/,/缓存未命中/,/输出/]
+      if (kinds.some((re,i)=>!re.test(rows[i*2]!.slice(0,-2).join(' ')))) continue
+      const a=rows.map(r=>parsePrice(r.slice(-2)[col],currency==='USD'))
+      if (a.some(n=>n===undefined)) continue
+      if (a[1]!==a[0]!*2 || a[3]!==a[2]!*2 || a[5]!==a[4]!*2) continue
+      return rate(a[2]!,a[0],a[4]!)
+    }
+    return
   }
   if (source === 'qwen') {
     // Restrict to the explicit Beijing section, not the neighboring Singapore
@@ -211,12 +223,16 @@ export const pricingIntent = (mode: 'official' | 'custom' | 'unknown', original:
   if (id.includes('/')) return { source:'openrouter', model:id, region:'OpenRouter', direct:false }
   return undefined
 }
+const deepSeekDollarRates:Readonly<Record<string,UnitRates>>=Object.assign(Object.create(null),{
+  'deepseek-flash':rate(.15,.003,.60), 'deepseek-v4-pro':rate(.66,.022,1.98),
+})
 const checked='2026-12-08'
 const fiveMinutes=300_000
 const cacheKey='chat-demo:official-public-price:v1:'
 type Store = { fetched: number; rows: Record<string,UnitRates> }
+type FetchSource=PricingSource|'deepseek-usd'
 const validRates=(r:UnitRates) => Object.values(r).every(n=>n===undefined || typeof n==='number' && Number.isFinite(n) && n>=0 && n<=100_000)
-const loadCache=(src:PricingSource):Store|undefined=>{
+const loadCache=(src:FetchSource):Store|undefined=>{
   try {
     const raw=typeof localStorage==='undefined' ? null : localStorage.getItem(cacheKey+src)
     const value=raw ? JSON.parse(raw) as Store : undefined
@@ -225,22 +241,25 @@ const loadCache=(src:PricingSource):Store|undefined=>{
   } catch {}
   return undefined
 }
-const memory = new Map<PricingSource,Store>()
-const failure = new Map<PricingSource,{ count:number; retryAt:number }>()
-const flights = new Map<PricingSource,Promise<void>>()
-const active = new Set<PricingSource>(['deepseek'])
-const cache=(source:PricingSource) => memory.get(source) ?? loadCache(source)
-type PricingState = { cache: (source:PricingSource)=>Store|undefined; hasFailure: (source:PricingSource)=>boolean }
-const nowPricing:PricingState={cache,hasFailure:source=>failure.has(source)}
+const memory = new Map<FetchSource,Store>()
+const failure = new Map<FetchSource,{ count:number; retryAt:number }>()
+const flights = new Map<FetchSource,Promise<void>>()
+const active = new Set<FetchSource>(['deepseek','deepseek-usd'])
+const cache=(source:FetchSource) => memory.get(source) ?? loadCache(source)
+type PricingState = { cache: (source:FetchSource)=>Store|undefined; hasFailure: (source:FetchSource)=>boolean;
+  gateway?:(key:string)=>Store|undefined; wallet?:(key:string)=>BillingCurrency|undefined }
+const nowPricing:PricingState={cache,hasFailure:source=>failure.has(source),gateway:key=>gatewayPrices.get(key),wallet:walletCurrency}
 export const freezePricing = ():PricingState => {
-  const sources=Object.keys(pricingLinks) as PricingSource[]
+  const sources=Object.keys(endpoints) as FetchSource[]
   const records=new Map(sources.map(source=>[source,cache(source)]))
   const failed=new Set(failure.keys())
-  return {cache:source=>records.get(source),hasFailure:source=>failed.has(source)}
+  const gateways=new Map(gatewayPrices)
+  const wallet=lastWallet && Date.now()-lastWallet.at<2*fiveMinutes ? lastWallet:undefined
+  return {cache:source=>records.get(source),hasFailure:source=>failed.has(source),gateway:key=>gateways.get(key),wallet:key=>wallet?.key===key?wallet?.currency:undefined}
 }
 let started=false
 const bridge = () => (window as unknown as {webkit?: { messageHandlers?: {seekDeck?: {postMessage: (value:object)=>Promise<unknown>}}}}).webkit?.messageHandlers?.seekDeck
-const getDocument=async(source:PricingSource) => {
+const getDocument=async(source:FetchSource) => {
   const handler=bridge()
   if (handler) {
     const value=await handler.postMessage({op:'publicPricing',source})
@@ -266,7 +285,7 @@ export const parseRouterRates = (raw:string): Record<string,UnitRates> => {
   }
   return rows
 }
-const refresh=(source:PricingSource):Promise<void> => {
+const refresh=(source:FetchSource):Promise<void> => {
   if (typeof window==='undefined' || document.visibilityState==='hidden') return Promise.resolve()
   const running=flights.get(source)
   if (running) return running
@@ -279,8 +298,9 @@ const refresh=(source:PricingSource):Promise<void> => {
       const rows:Record<string,UnitRates> = source==='openrouter' ? parseRouterRates(raw) : Object.create(null)
       const parsed = source==='openai'||source==='gemini'||source==='openrouter' ? undefined : tables(source==='qwen'?qwenDocument(raw):raw)
       if (source!=='openrouter') {
-        for (const row of bundled[source]) {
-          const rates=parseOfficialRates(source,raw,row.model,parsed)
+        const official=source==='deepseek-usd'?'deepseek':source
+        for (const row of bundled[official]) {
+          const rates=parseOfficialRates(official,raw,row.model,parsed,source==='deepseek-usd'?'USD':'CNY')
           if (rates && validRates(rates)) rows[row.model]=rates
         }
       }
@@ -305,18 +325,101 @@ const refresh=(source:PricingSource):Promise<void> => {
       failure.set(source,{count,retryAt:Date.now()+fiveMinutes*Math.min(2**(count-1),12)})
       // A cache hit does not suppress a parallel current OpenRouter quote when
       // the official list is temporarily unavailable.
-      if (source!=='openrouter') void refresh('openrouter')
+      if (source!=='openrouter' && source!=='deepseek' && source!=='deepseek-usd') void refresh('openrouter')
     }
   })().finally(()=>{flights.delete(source)})
   flights.set(source,done)
   return done
 }
+// Magpie emits OpenRouter-compatible numbers, but these come only from
+// its credential-scoped /v1/models, not from the OpenRouter public catalog.
+const gatewayPrices=new Map<string,Store>()
+const gatewayFlights=new Map<string,Promise<void>>()
+const gatewayAttempt=new Map<string,number>()
+const gatewaySelection=new Map<string,PricingOptions>()
+const gatewayKey=(options?:PricingOptions) => options?.kind==='magpie' && options.connectionId &&
+  options.connectionId.length<=128 && options.base
+  ? JSON.stringify([options.connectionId,options.base,options.epoch??null]) : undefined
+const exactGatewayModel=(id:string) => /^[A-Za-z0-9][A-Za-z0-9_.:+@-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.:+@-]*)+$/.test(id) && id.length<=160
+export const parseMagpieRates=(models:unknown):Store['rows']=>{
+  const rates:Store['rows']=Object.create(null)
+  if (!Array.isArray(models)) return rates
+  const seen=new Set<string>()
+  const convert=(value:unknown) => {
+    if (typeof value!=='string' || !/^(?:0|[1-9]\d*)(?:\.\d+)?(?:e-\d+)?$/i.test(value)) return undefined
+    const n=Number(value)*1e6
+    return Number.isFinite(n)&&n>=0&&n<=100_000 ? n : undefined
+  }
+  for (const row of models.slice(0,3000)) {
+    if (!row || typeof row.id!=='string' || !exactGatewayModel(row.id)) continue
+    const id=row.id
+    if (seen.has(id)) {delete rates[id]; continue}
+    seen.add(id)
+    if (!row.gatewayPricing || typeof row.gatewayPricing!=='object') continue
+    const {prompt,completion,input_cache_read,input_cache_write,input_cache_write_1h}=row.gatewayPricing
+    const p=convert(prompt), o=convert(completion)
+    if (p!==undefined && o!==undefined) rates[id]=rate(p,convert(input_cache_read),o,convert(input_cache_write),convert(input_cache_write_1h))
+  }
+  return rates
+}
+const refreshGateway=(opts:PricingOptions):void=>{
+  const key=gatewayKey(opts)
+  if (!key || typeof window==='undefined' || document.visibilityState==='hidden' || gatewayFlights.has(key) ||
+      Date.now()-(gatewayAttempt.get(key)??0)<fiveMinutes) return
+  const native=bridge()
+  if (!native) return
+  for (const [prior,option] of gatewaySelection) {
+    if (prior!==key && option.connectionId===opts.connectionId) {
+      gatewaySelection.delete(prior); gatewayPrices.delete(prior); gatewayAttempt.delete(prior)
+    }
+  }
+  if (!gatewaySelection.has(key) && gatewaySelection.size>=16) return
+  gatewaySelection.set(key,opts); gatewayAttempt.set(key,Date.now())
+  const flight=Promise.resolve().then(()=>native.postMessage({op:'modelConnectionCatalog',id:opts.connectionId,pricingOnly:true}))
+    .then(reply=>{
+      if (!gatewaySelection.has(key)) return
+      const rows=parseMagpieRates((reply as {models?:unknown}|null)?.models)
+      gatewayPrices.set(key,{fetched:Date.now(),rows})
+    }).catch(()=>{gatewayPrices.delete(key)}).finally(()=>gatewayFlights.delete(key))
+  gatewayFlights.set(key,flight)
+}
+const walletKey=(opts?:PricingOptions) => opts?.connectionId==='deepseek' && opts.epoch!==undefined ? String(opts.epoch) : undefined
+let lastWallet:{key:string;at:number;currency?:BillingCurrency}|undefined
+let activeWallet:PricingOptions|undefined
+let readingWallet:string|undefined
+function walletCurrency(key:string):BillingCurrency|undefined {
+  return lastWallet?.key===key && Date.now()-lastWallet.at<2*fiveMinutes ? lastWallet.currency:undefined
+}
+export const readBillingCurrency=(payload:unknown):BillingCurrency|undefined=>{
+  if (!payload || typeof payload!=='object') return
+  const value=payload as {kind?:string;status?:string;scope?:string;stale?:boolean;balances?:{currency?:unknown}[]}
+  if (value.kind!=='deepseek'||value.status!=='available'||value.scope!=='provider'||value.stale||!Array.isArray(value.balances)) return
+  const currencies=new Set(value.balances.map(x=>typeof x?.currency==='string'?x.currency.toUpperCase():undefined))
+  if (currencies.size!==1) return
+  const currency=currencies.values().next().value
+  return currency==='CNY'||currency==='USD'?currency:undefined
+}
+const warmWallet=(opts?:PricingOptions):void=>{
+  const key=walletKey(opts)
+  if (!opts || key===undefined || typeof window==='undefined' || document.visibilityState==='hidden') return
+  activeWallet=opts
+  if (readingWallet===key || lastWallet?.key===key && Date.now()-lastWallet.at<fiveMinutes) return
+  const native=bridge()
+  if (!native) return
+  readingWallet=key
+  void Promise.resolve().then(()=>native.postMessage({op:'providerBudget',connectionId:'deepseek'}))
+    .catch(()=>undefined).then(value=>{
+      if (walletKey(activeWallet)===key) lastWallet={key,at:Date.now(),currency:readBillingCurrency(value)}
+    }).finally(()=>{if (readingWallet===key) readingWallet=undefined})
+}
 export const prepareBillingPricing = (mode:'official'|'custom'|'unknown',model:string,opts?:PricingOptions) => {
+  if (opts?.kind==='magpie') {refreshGateway(opts); return}
+  if (mode==='official') warmWallet(opts)
   const intent=pricingIntent(mode,model,opts)
   if (!intent) { if (mode==='custom') void refresh('openrouter'); return }
   active.add(intent.source)
   void refresh(intent.source).then(()=>{
-    if (intent.source!=='openrouter' && (failure.has(intent.source) || !cache(intent.source)?.rows[intent.model])) void refresh('openrouter')
+    if (mode==='custom' && intent.source!=='openrouter' && (failure.has(intent.source) || !cache(intent.source)?.rows[intent.model])) void refresh('openrouter')
   })
 }
 export const startPricingRefresh = () => {
@@ -325,6 +428,8 @@ export const startPricingRefresh = () => {
   const run=()=>{
     if (document.visibilityState==='hidden') return
     for (const source of active) void refresh(source)
+    for (const options of gatewaySelection.values()) refreshGateway(options)
+    warmWallet(activeWallet)
   }
   run()
   document.addEventListener('visibilitychange',run)
@@ -332,9 +437,31 @@ export const startPricingRefresh = () => {
   window.addEventListener('focus',run)
   window.setInterval(run,fiveMinutes)
 }
-const peakWindow=(ms:number)=>{
-  const time=new Date(ms+8*3600_000), hour=time.getUTCHours(), day=time.getUTCDay()
-  return day>0&&day<6&&((hour>=9&&hour<12)||(hour>=14&&hour<18))
+// State Council 2026 and 2027 published holiday periods. Weekend
+// make-up workdays remain off-peak under DeepSeek's Monday–Friday rule.
+const publicHolidays:Readonly<[number,number][]>=[
+  [20260101,20260103],[20260215,20260223],[20260404,20260406],[20260501,20260505],
+  [20260619,20260621],[20260925,20260927],[20261001,20261007],
+  [20270101,20270103],[20270205,20270213],[20270403,20270405],[20270501,20270505],
+  [20270609,20270609],[20270915,20270915],[20271001,20271007],
+]
+const deepSeekWindow=(start:number,finish:number):'Off-peak'|'Peak'|'Off-peak to peak'=>{
+  const hour=3600_000, day=24*hour, beijingStart=start+8*hour, beijingFinish=Math.max(start,finish)+8*hour
+  if (!(Number.isFinite(start)&&Number.isFinite(finish)) || beijingFinish-beijingStart>7*day) return 'Off-peak to peak'
+  let mightPeak=false
+  for (let d=Math.floor(beijingStart/day)*day;d<=beijingFinish;d+=day) {
+    const time=new Date(d), year=time.getUTCFullYear(), weekday=time.getUTCDay()
+    if (weekday===0||weekday===6) continue
+    const date=year*10000+(time.getUTCMonth()+1)*100+time.getUTCDate()
+    if (publicHolidays.some(([first,last])=>date>=first&&date<=last)) continue
+    for (const [a,b] of [[9,12],[14,18]] as const) {
+      const from=d+a*hour,to=d+b*hour
+      if (beijingStart>=to || beijingFinish<from) continue
+      if ((year===2026 || year===2027) && beijingStart>=from && beijingFinish<to) return 'Peak'
+      mightPeak=true
+    }
+  }
+  return mightPeak?'Off-peak to peak':'Off-peak'
 }
 const double=(r:UnitRates):UnitRates => ({
   cacheMiss:r.cacheMiss*2, output:r.output*2, cacheHit:r.cacheHit===undefined?undefined:r.cacheHit*2,
@@ -381,6 +508,19 @@ const routerMatch=(rows:Store['rows'],original:string,intent?:Intent):[string,Un
   return accepted
 }
 export const getPriceSnapshots = (mode:'official'|'custom'|'unknown',model:string,start:number,finish:number,usage?:BillingUsage,opts?:PricingOptions,state:PricingState=nowPricing) => {
+  if (opts?.kind==='magpie') {
+    const key=gatewayKey(opts)
+    const snapshot=key && state.gateway?.(key)
+    const rates=snapshot && start>=snapshot.fetched && start-snapshot.fetched<2*fiveMinutes && exactGatewayModel(model) &&
+      Object.hasOwn(snapshot.rows,model) && snapshot.rows[model]
+    const tier=opts.tier??usage?.billing_service_tier
+    const officialPrice:PriceSnapshot|undefined=rates&&snapshot&&(!tier||['standard','default','auto'].includes(tier.toLowerCase()))&&
+      usage?.billing_standard_text!==false ? {
+        source:'magpie',url:magpiePricingSource,model,currency:'USD',rates,region:'Magpie',tier:'Gateway catalog',
+        checked:new Date(snapshot.fetched).toISOString().slice(0,10),retrieved:snapshot.fetched,origin:'live',
+      } : undefined
+    return {officialPrice,channelQuote:undefined,alternatePrice:undefined}
+  }
   const intent=pricingIntent(mode,model,opts)
   const source=intent?.source
   const supportedTier=opts?.tier ?? (usage && usage.billing_service_tier)
@@ -388,12 +528,17 @@ export const getPriceSnapshots = (mode:'official'|'custom'|'unknown',model:strin
   // region, accelerated tier, subscription, audio, or free quota.
   const permittedTier=!supportedTier || ['standard','default','auto'].includes(supportedTier.toLowerCase())
   let officialPrice:PriceSnapshot|undefined
+  let alternatePrice:PriceSnapshot|undefined
   if (source && source!=='openrouter' && intent && permittedTier && usage?.billing_standard_text!==false &&
       intent.region!=='Unverified region' && (!opts?.region || opts.region.toLowerCase()===intent.region.toLowerCase())) {
     const built=bundled[source].find(row=>row.model===intent.model)
-    const fresh=state.cache(source)
+    const key=walletKey(opts)
+    const knownCurrency=opts?.currency??(mode==='official'&&key!==undefined?state.wallet?.(key):undefined)
+    const currency=source==='deepseek'?(knownCurrency??'CNY'):source==='qwen'?'CNY':'USD'
+    const selected=source==='deepseek'&&currency==='USD'?'deepseek-usd':source
+    const fresh=state.cache(selected)
     let remote=fresh?.rows[intent.model]
-    let rates=remote ?? built?.rates
+    let rates=remote ?? (selected==='deepseek-usd'?deepSeekDollarRates[intent.model]:built?.rates)
     let tier='Standard'
     if (source==='gemini') tier='Standard paid text'
     if (source==='qwen') {
@@ -408,18 +553,30 @@ export const getPriceSnapshots = (mode:'official'|'custom'|'unknown',model:strin
         } else tier='Standard · ≤256K input'
       }
     }
-    const isPeak=source==='deepseek' && (peakWindow(start)||peakWindow(finish))
-    if (source==='deepseek') tier=isPeak?'Off-peak to peak':'Off-peak'
+    const window=source==='deepseek'?deepSeekWindow(start,finish):undefined
+    if (window) tier=window
     if (rates) officialPrice={source,model:intent.model,url:pricingLinks[source],
-      currency:source==='deepseek'||source==='qwen'?'CNY':'USD',
-      region:intent.region,tier,rates,context:built?.context,
+      currency,
+      region:intent.region,tier,rates:window==='Peak'?double(rates):rates,context:built?.context,
       checked:remote&&fresh?new Date(fresh.fetched).toISOString().slice(0,10):checked,
       retrieved:remote&&fresh?fresh.fetched:undefined,origin:remote?'live':'builtin',
-      ...(isPeak && {upperRates:double(rates)}),referenceOnly:!intent.direct}
+      ...(window==='Off-peak to peak' && {upperRates:double(rates)}),referenceOnly:!intent.direct || source==='deepseek'&&!knownCurrency,
+      ...(source==='deepseek'&&intent.direct&&!knownCurrency&&{currencyUnverified:true})}
+    if (officialPrice && source==='deepseek' && intent.direct) {
+      if (currency==='USD') officialPrice.url=deepSeekUSD
+      const otherCurrency=currency==='USD'?'CNY':'USD'
+      const other=state.cache(otherCurrency==='USD'?'deepseek-usd':'deepseek')
+      const otherLive=other?.rows[intent.model]
+      const otherRates=otherLive??(otherCurrency==='USD'?deepSeekDollarRates[intent.model]:built?.rates)
+      if (otherRates) alternatePrice={...officialPrice,currency:otherCurrency,rates:window==='Peak'?double(otherRates):otherRates,
+        url:otherCurrency==='USD'?deepSeekUSD:pricingLinks.deepseek,
+        upperRates:window==='Off-peak to peak'?double(otherRates):undefined,origin:otherLive?'live':'builtin',referenceOnly:true,
+        retrieved:otherLive?other?.fetched:undefined,checked:otherLive&&other?new Date(other.fetched).toISOString().slice(0,10):checked}
+    }
   }
   const needQuote=!officialPrice || officialPrice.referenceOnly || (source!==undefined && state.hasFailure(source)) ||
     (source!==undefined && source!=='openrouter' && !state.cache(source)?.rows[intent!.model])
-  const router=needQuote?state.cache('openrouter'):undefined
+  const router=mode==='custom'&&!(intent?.source==='deepseek'&&intent.direct)&&needQuote?state.cache('openrouter'):undefined
   const match=router && routerMatch(router.rows,model,intent)
   const channelQuote:PriceSnapshot|undefined=match&&router?{
     source:'openrouter',model:match[0],url:pricingLinks.openrouter,currency:'USD',region:'OpenRouter',tier:'Public channel quote',
@@ -427,5 +584,5 @@ export const getPriceSnapshots = (mode:'official'|'custom'|'unknown',model:strin
     origin:'live',referenceOnly:true,
   }:undefined
   const substitute=channelQuote && source && ['openai','anthropic','gemini'].includes(source) && state.hasFailure(source)
-  return { officialPrice:substitute?undefined:officialPrice, channelQuote }
+  return { officialPrice:substitute?undefined:officialPrice, channelQuote,alternatePrice }
 }

@@ -111,6 +111,8 @@ export type AssistantMessage = MessageBranch & {
   /** Final per-request usage and applicable rate snapshot for this reply version. */
   billing?: BillingCall[]
   billingEarlierUnknown?: boolean
+  /** Render model output from the protected billing tool as inert text from the first token. */
+  billingReview?: true
   performance?: ReplyPerformance
   imageJob?: ImageJob
   earlierImageJobs?: ImageJob[]

@@ -15,7 +15,8 @@ import { normalizeBillingUsage } from './billingUsage.js'
 import { chatRasterBlob, imageOutputKey, prepareImageTextInputs, prepareVisionInputs, VisionFileError, type VisionInputs } from './visionFiles.js'
 import { fastestTitleEffort, getDefaultBinding, getModelConfig, useModelCatalog, type ModelBinding } from '../models/catalog.js'
 import { acknowledgeNativeChat, createNativeWorkID, isNative, isAndroid, sendNativeMessage, useNativeProvider, type NativeTarget } from '../api/nativeBridge.js'
-import { captureBillingPricing } from './billing.js'
+import { billingTotal, captureBillingPricing, retainTitleBilling, type PricingOptions } from './billing.js'
+import { bookBillingAssistance } from './titleBilling.js'
 import { createReplyPerformance, replyEventText } from './performance.js'
 import { create } from 'zustand'
 import { translate } from '../../i18n/index.js'
@@ -223,7 +224,8 @@ const updateReply = (sessionId: string, reply: AssistantMessage) =>
     ...session,
     messages: session.messages.map((message) =>
       message.id === reply.id
-        ? { ...reply, parentId: message.parentId, selectedChildId: message.selectedChildId }
+        ? { ...reply, parentId: message.parentId, selectedChildId: message.selectedChildId,
+            billing:retainTitleBilling(message.role==='assistant'?message.billing:undefined,reply.billing) }
         : message
     ),
   }))
@@ -802,7 +804,7 @@ const removeSessionData = async (ids: ReadonlySet<string>): Promise<boolean> => 
 
 export const stopReply = (sessionId: string) => getStreamController(sessionId)?.abort()
 
-const runNewTurnTitle = (sessionId: string, question: UserMessage) => {
+const runNewTurnTitle = (sessionId: string, question: UserMessage, replyId:string) => {
   const titleRef = useModelCatalog.getState().titleRef
   const route = titleRef ? getModelConfig(titleRef) : conversationRoute(sessionId)
   const native = useNativeProvider.getState().status
@@ -814,6 +816,9 @@ const runNewTurnTitle = (sessionId: string, question: UserMessage) => {
   const selection = route && target ? { target, kind:route.kind, effort:fastestTitleEffort(route),
     thinkingAdaptive:route.thinkingAdaptive, offWireEffort:route.offWireEffort } : undefined
   const model = target?.modelId ?? native?.model ?? MODEL
+  const mode=route ? (route.kind==='official'?'official':'custom') : native?.mode ?? 'official'
+  const titleStarted=Date.now()
+  const capture=captureBillingPricing(mode,model,titleStarted,chatPriceOptions(route))
   const controller = new AbortController()
   const epoch = historyEpoch
   const jobs = titleJobs.get(sessionId) ?? new Set<AbortController>()
@@ -821,22 +826,37 @@ const runNewTurnTitle = (sessionId: string, question: UserMessage) => {
   titleJobs.set(sessionId,jobs)
   const timeout = window.setTimeout(() => controller.abort(), 20_000)
   // Start after the main stream has been launched. A title never delays an answer.
-  void requestTurnTitle(apiKey ?? '', model, selection, stripImageCommand(question.content), locale, controller.signal).then(title => {
-    if (!title || epoch !== historyEpoch || controller.signal.aborted ||
-        get().importingHistory || deletingSessions.has(sessionId)) return
+  void requestTurnTitle(apiKey ?? '', model, selection, stripImageCommand(question.content), locale, controller.signal).then(result => {
+    if (epoch !== historyEpoch || get().importingHistory || deletingSessions.has(sessionId)) return
+    const title=controller.signal.aborted?'':result.title
+    const call={...capture(result.usage,Date.now(),result.responseModel,result.modelConfirmed),purpose:'title' as const}
     let written = false
+    let recorded = false
     updateSession(sessionId, session => {
       const index = session.messages.findIndex(message => message.id === question.id)
       const turn = session.messages[index]
-      if (turn?.role !== 'user' || turn.turnTitle) return session
+      const replyIndex=session.messages.findIndex(message=>message.id===replyId && message.parentId===question.id)
+      const reply=session.messages[replyIndex]
+      if (turn?.role !== 'user' || reply?.role!=='assistant' || turn.createdAt!==question.createdAt) return session
       const newest = session.messages.findLast(message => message.role === 'user')
       const current = getVisibleMessages(session).findLast(message => message.role === 'user')
       const messages = [...session.messages]
-      messages[index] = {...turn,turnTitle:title}
+      const setTitle=Boolean(title && !turn.turnTitle)
+      if (setTitle) messages[index] = {...turn,turnTitle:title}
+      if (!reply.billing?.some(item=>item.purpose==='title')) {
+        messages[replyIndex]={...reply,billing:[...(reply.billing??[]),call]}
+        recorded=true
+      }
+      else if (!setTitle) return session
       written = true
-      return {...session,messages,...(!session.titleManuallySet && newest?.id === question.id &&
+      return {...session,messages,...(setTitle && !session.titleManuallySet && newest?.id === question.id &&
         current?.id === question.id && {title})}
     })
+    if(recorded){
+      const result=billingTotal([call])
+      bookBillingAssistance({day:new Date(titleStarted).toISOString().slice(0,10),modelLabel:call.model,
+        throughMagpie:route?.kind==='magpie',currencies:result.byCurrency,partial:result.partial})
+    }
     if (written) void persist(sessionId)
   }).catch(() => {}).finally(() => {
     window.clearTimeout(timeout)
@@ -932,7 +952,7 @@ export const sendMessage = (targetSessionId: string | null) => {
   clearSentDraft(targetSessionId)
   const preparedPDFs = new Map(files.flatMap(file=>file.preparedPDF ? [[file.id,file.preparedPDF] as const] : []))
   void streamReply(sessionId, reply, { history, question, preparedPDFs })
-  runNewTurnTitle(sessionId, question)
+  runNewTurnTitle(sessionId, question, reply.id)
   return true
 }
 
@@ -946,6 +966,12 @@ const keepLatestImageBatch = (reply:AssistantMessage):AssistantMessage => {
   if (reply.selectedImageIndices!==undefined) return reply
   const selection=latestBatchSelection(imageBatches(reply))
   return selection ? {...reply,selectedImageIndices:selection} : reply
+}
+
+const chatPriceOptions = (resolved?:ReturnType<typeof conversationRoute>):PricingOptions => {
+  const native=useNativeProvider.getState().status
+  return {base:resolved?.base??native?.base,kind:resolved?.kind,connectionId:resolved?.connectionId??
+    (native?.mode==='official'&&native.officialKeyReady?'deepseek':undefined),epoch:native?.epoch}
 }
 
 const completeImageSelection = (reply:AssistantMessage, selection:CapturedSelection):AssistantMessage => ({
@@ -974,11 +1000,12 @@ const narrateImageResult = async (
   const mode=resolved ? (resolved.kind==='official'?'official':'custom') : native?.mode ?? 'official'
   const effort=reply.effort ?? (resolved && (reply.thinking ? resolved.deepEffort : resolved.ordinaryEffort))
   const target=resolved ? {modelId:resolved.modelId,connectionId:resolved.connectionId,format:resolved.format,epoch:native?.epoch} : undefined
-  const price=captureBillingPricing(mode,model,Date.now(),{base:resolved?.base??native?.base})
+  const price=captureBillingPricing(mode,model,Date.now(),chatPriceOptions(resolved))
   let sample=createReplyPerformance(undefined,{firstTokenMs:reply.performance?.firstTokenMs},true)
   const prev=reply.billing??[]
   let usage:AssistantMessage['usage']
   let responseModel=model
+  let responseModelConfirmed=false
   let publishedAt=0
   const checkpoint = () => {
     updateReply(sessionId,partial)
@@ -1008,7 +1035,7 @@ const narrateImageResult = async (
     for await (const event of events) {
       if(canSelect)captureAppTool(selections,event)
       if(event.type==='message_start'){
-        if(event.message.model) responseModel=event.message.model
+        if(event.message.model) {responseModel=event.message.model;responseModelConfirmed=event.message.modelReported!==false}
         usage=event.message.usage??usage
       }
       if(event.type==='message_delta'&&event.usage)usage=event.usage
@@ -1019,14 +1046,14 @@ const narrateImageResult = async (
         updateReply(sessionId,partial)
       }
     }
-    const finished={...settleReply(partial,'done',Date.now()),chatRecovery:undefined,billing:[...prev,price(usage,Date.now(),responseModel)],
+    const finished={...settleReply(partial,'done',Date.now()),chatRecovery:undefined,billing:[...prev,price(usage,Date.now(),responseModel,responseModelConfirmed)],
       performance:sample.finish(usage,thinking,true,partial.stopReason==='refusal')}
     const selection=canSelect && finished.stopReason==='tool_use' ? getFinalImageCall(selections,candidateCount) : undefined
     if(selection) return completeImageSelection(finished,selection)
     return getReplyText(finished).trim() && finished.stopReason!=='tool_use'
       ? keepLatestImageBatch({...finished,imageSummary:undefined}) : unavailable(finished)
   } catch {
-    return unavailable(settleReply({...partial,...(usage&&{billing:[...prev,price(usage,Date.now(),responseModel)]})},'done',Date.now()))
+    return unavailable(settleReply({...partial,...(usage&&{billing:[...prev,price(usage,Date.now(),responseModel,responseModelConfirmed)]})},'done',Date.now()))
   } finally {
     if(streamFlushes.get(sessionId)===checkpoint)streamFlushes.delete(sessionId)
   }
@@ -1076,7 +1103,7 @@ const appendImageReply = (sessionId:string, jobRequest:ImageJobRequest, caption:
     updateSession(sessionId,current=>({...appendBranch(current,path.at(-1)?.id??null,[question,initial]),updatedAt:now}))
     void persist(sessionId)
     void streamReply(sessionId,initial,{history:path,question,imageEdit:jobRequest,imageParent:parent})
-    runNewTurnTitle(sessionId, question)
+    runNewTurnTitle(sessionId, question, initial.id)
     return true
   }
   const job:ImageJob={request:jobRequest,images:[],state:'pending',traceOrder:initial.blocks.filter(block=>block.type!=='text').length,
@@ -1277,7 +1304,7 @@ export const editMessage = (sessionId: string, messageId: string, content: strin
   }))
   persist(sessionId)
   void streamReply(sessionId, reply, { history: path.slice(0, index), question })
-  runNewTurnTitle(sessionId, question)
+  runNewTurnTitle(sessionId, question, reply.id)
   return true
 }
 
@@ -1686,7 +1713,7 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
     const configured = magpie ? Boolean(gateway) : searchPlan.kind==='deepseek' ? searchPlan.ready : native?.officialKeyReady===true
     const previous = reply.billing ?? []
     const modelID = magpie ? 'Magpie' : DEEPSEEK_SEARCH_MODEL
-    const capture = magpie ? undefined : captureBillingPricing('official', modelID, Date.now())
+    const capture = magpie ? undefined : captureBillingPricing('official', modelID, Date.now(), {connectionId:'deepseek',epoch:useNativeProvider.getState().status?.epoch})
     const trackSearch = (model: string, usage?: AssistantMessage['usage']) => {
       reply = { ...reply, billing: [...previous, {
         ...(capture ? capture(usage, Date.now(), model) : { mode:'custom' as const, model }),
@@ -1797,18 +1824,17 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
           messages=await buildImageNarrationMessages(messages,prepared.question,reply,visual,controller.signal)
         }
         const billingStart = Date.now()
-        const priceReply = captureBillingPricing(mode, model, billingStart, {base:resolved?.base ?? native?.base})
+        const priceReply = captureBillingPricing(mode, model, billingStart, chatPriceOptions(resolved))
         let billingModel = model
+        let billingModelConfirmed = false
         const previousCalls = reply.billing ?? []
         const logBilling = (finalUsage?: AssistantMessage['usage']) => {
           reply = {
             ...reply,
-            billing: [...previousCalls, priceReply(finalUsage, Date.now(), billingModel)],
+            billing: [...previousCalls, {...priceReply(finalUsage, Date.now(), billingModel,billingModelConfirmed)}],
             billingEarlierUnknown: reply.billingEarlierUnknown || Boolean(prepared.prefix && !prepared.prefix.billing),
           }
         }
-        // Record incomplete attempts as unknown, not as zero, even if a request is interrupted.
-        logBilling()
         metricUsage = undefined
         let finalUsage: AssistantMessage['usage']
         const baseSystem = mode === 'custom' ? 'You are the assistant selected by the user in ShuHeng Chat.' : SYSTEM_PROMPT
@@ -1855,6 +1881,8 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
         speechFirstBlock = reply.blocks.length
         streamSpeech = !turnTools.length
         if (!streamSpeech) speech.defer()
+        // Once handed to the transport an interruption is unknown, not zero.
+        logBilling()
         const events = streamMessage(
           useSettings.getState().apiKey ?? '',
           {
@@ -1880,6 +1908,7 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
           receivedContent ||= event.type === 'content_block_start' || event.type === 'tool_stream_progress'
           if (event.type === 'message_start' && typeof event.message.model === 'string' && event.message.model) {
             billingModel = event.message.model
+            billingModelConfirmed = event.message.modelReported!==false
             logBilling(finalUsage)
           }
           if (event.type === 'message_delta' && event.usage) {

@@ -39,14 +39,19 @@ const server = http.createServer((req,res) => {
         const enc=frames=>btoa(String.fromCharCode(...new TextEncoder().encode(frames.map(x=>'data: '+JSON.stringify(x)+'\n\n').join(''))))
         const emit=(req,value,status=200)=>{
           const {id}=req, model=req.target?.modelId??target.modelId
+          const title=req.purpose==='turnTitle'
+          const input=title?7:100, output=title?3:50
+          const sa={input_tokens:input,output_tokens:output,cache_read_input_tokens:0,cache_creation_input_tokens:0}
+          const usageOAI={prompt_tokens:input,completion_tokens:output,prompt_tokens_details:{cached_tokens:0}}
+          const usageResponses={input_tokens:input,output_tokens:output,input_tokens_details:{cached_tokens:0}}
           const frames=req.format==='messages'?[
-            {type:'message_start',message:{id,model}},
+            {type:'message_start',message:{id,model,usage:{...sa,output_tokens:0}}},
             {type:'content_block_start',index:0,content_block:{type:'text',text:''}},
             {type:'content_block_delta',index:0,delta:{type:'text_delta',text:value}},
-            {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'end_turn',title:'不能使用这个标题'}},{type:'message_stop'},
+            {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'end_turn',title:'不能使用这个标题'},usage:sa},{type:'message_stop'},
           ]:req.format==='responses'?[
-            {type:'response.output_text.delta',delta:value},{type:'response.completed',response:{id,status:'completed'}},
-          ]:[{id,model,choices:[{delta:{content:value},finish_reason:'stop'}]}]
+            {type:'response.created',response:{id,model}},{type:'response.output_text.delta',delta:value},{type:'response.completed',response:{id,model,status:'completed',usage:usageResponses}},
+          ]:[{id,model,choices:[{delta:{content:value},finish_reason:'stop'}],usage:usageOAI}]
           window.seekDeckReceive({type:'response',id,status,contentType:status===200?'text/event-stream':'application/json'})
           if(status===200)window.seekDeckReceive({type:'data',id,data:enc(frames)})
           window.seekDeckReceive({type:'end',id})
@@ -110,6 +115,13 @@ const server = http.createServer((req,res) => {
       await row.getByRole('button',{name:current,exact:true}).waitFor()
       await page.evaluate(()=>window.finishTitle(0,'第一轮固定标签'))
       if(phone) await row.getByRole('button',{name:current,exact:true}).click()
+      for (const button of await page.getByRole('button',{name:'本轮 API 用量与费用',exact:true}).all()) {
+        await button.click()
+        const dialog=page.getByRole('dialog',{name:'本轮 API 用量与费用'})
+        await dialog.getByRole('heading',{name:/标题生成/}).waitFor()
+        assert.equal(await dialog.getByRole('heading',{name:/标题生成/}).count(),1)
+        await dialog.getByRole('button',{name:'关闭'}).click()
+      }
       await page.locator('#open-conversation-tree').press('Enter')
       const graph=page.locator('#conversation-details')
       await graph.getByRole('button',{name:/第一轮固定标签/}).waitFor()
@@ -145,6 +157,7 @@ const server = http.createServer((req,res) => {
         if (phone) await page.getByRole('button',{name:'打开边栏',exact:true}).click()
         await page.getByRole('button',{name:'设置',exact:true}).click()
         await page.getByRole(phone?'button':'tab',{name:'对话',exact:true}).click()
+        await page.getByTestId('conversation-model').locator('summary').click()
         const titleModel=page.getByLabel('默认标题生成模型',{exact:true})
         assert.equal(await titleModel.inputValue(),'')
         await titleModel.selectOption({label:'Quick Title'})

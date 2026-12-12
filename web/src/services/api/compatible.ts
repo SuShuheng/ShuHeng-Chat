@@ -117,7 +117,8 @@ export async function* compatibleEvents(
       throw new Error(data.error?.message ?? data.response?.error?.message ?? data.message ?? '服务商返回错误。')
     if (!appeared) {
       appeared = true
-      yield {type:'message_start',message:{id:data.id ?? data.response?.id ?? 'stream',model:data.model ?? data.response?.model ?? model}}
+      const reported=data.model ?? data.response?.model
+      yield {type:'message_start',message:{id:data.id ?? data.response?.id ?? 'stream',model:reported ?? model,...(!reported&&{modelReported:false})}}
     }
     const rawUsage = format === 'responses' ? data.response?.usage : data.usage
     if (rawUsage && typeof rawUsage === 'object') {

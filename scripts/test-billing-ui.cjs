@@ -29,13 +29,14 @@ const server=http.createServer((req,res)=>{
       await installTurnTitleFixture(page)
       await page.addInitScript((router)=>{
         const standard={ready:true, mode:router?'custom':'official', format:'messages',
-          model:router?'openai/gpt-5-mini':'deepseek-flash', epoch:'qa',base:router?'https://openrouter.ai/api/v1':undefined}
+          model:router?'openai/gpt-5-mini':'deepseek-flash', officialKeyReady:!router, epoch:'qa',base:router?'https://openrouter.ai/api/v1':undefined}
         if(router) localStorage.setItem('chat-demo:official-public-price:v1:openrouter',JSON.stringify({
           fetched:Date.now(), rows:{'openai/gpt-5-mini':{cacheMiss:.25,cacheHit:.025,output:2}}
         }))
         if (location.pathname==='/') window.mockResponses=0
         window.webkit={messageHandlers:{seekDeck:{postMessage:async payload=>{
           if(payload.op==='status') return standard
+          if(payload.op==='providerBudget') {window.mockWalletRead=true;return {kind:'deepseek',status:'available',scope:'provider',balances:[{currency:'CNY',total:3}]}}
           if(payload.op==='publicPricing') throw Error('mock feed failed for offline fixture')
           if(payload.op==='location') return {status:'denied'}
           if(payload.op==='request'){
@@ -58,6 +59,7 @@ const server=http.createServer((req,res)=>{
         }}}}
       },Boolean(viewport.router))
       await page.goto(url)
+      if(!viewport.router) await page.waitForFunction(()=>window.mockWalletRead===true)
       const composer=page.locator('textarea:visible').first()
       for(let count=1;count<=(viewport.router?1:2);count++){
         await composer.fill('测试账单 '+count)
@@ -66,15 +68,16 @@ const server=http.createServer((req,res)=>{
         await page.getByRole('button',{name:'本轮 API 用量与费用',exact:true}).nth(count-1).click()
         const dlg=page.getByRole('dialog',{name:'本轮 API 用量与费用'})
         if(viewport.router){
-          await dlg.getByText(/OpenRouter 渠道报价/).waitFor()
+          await dlg.getByText(/OpenRouter 渠道报价/).first().waitFor()
           await dlg.getByText('—',{exact:true}).first().waitFor()
           assert.equal(await dlg.getByText(/模型费用小计/).count(),1)
           if(out) await page.screenshot({path:path.join(out,'Pricing-OpenRouter-reference-mock.png')})
         }else await dlg.getByText(count===1?'¥0.0015':'服务端未返回最终 Token 用量，未知不代表免费。',{exact:true}).first().waitFor()
         if(count===1&&!viewport.router){
-          await dlg.getByText('113 tokens',{exact:true}).waitFor()
+          await dlg.getByText('113 tokens',{exact:true}).first().waitFor()
+          await dlg.getByText('另一币种的官方价格（不计入小计）',{exact:true}).first().waitFor()
           assert.equal(await dlg.getByText('888 tokens',{exact:true}).count(),0)
-          await dlg.getByText('344 tokens',{exact:true}).waitFor()
+          await dlg.getByText('344 tokens',{exact:true}).first().waitFor()
           await dlg.getByText('¥0.0001',{exact:true}).waitFor()
           await dlg.getByText('¥0.0014',{exact:true}).waitFor()
           assert.equal(await dlg.getByText('¥0.001489',{exact:true}).count(),0)

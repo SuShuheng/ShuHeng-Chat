@@ -43,7 +43,7 @@ export function toMdAst(
     ],
     mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
   })
-  if (sources) {
+  if (sources && !disableLink) {
     const sourcesByIndex = new Map(sources.map((source) => [source.index, source]))
     findAndReplace(
       ast,
@@ -66,6 +66,8 @@ export function toMdAst(
     switch (node.type) {
       case 'link':
         return disableLink ? node.children : [node]
+      case 'image':
+        return disableLink ? [text(node.alt || '')] : [node]
       case 'delete': {
         // 解析器保证首尾定界符等长
         const delimiter = raw(node).match(/^~+/)?.[0] ?? ''

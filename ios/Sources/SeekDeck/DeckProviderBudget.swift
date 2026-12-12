@@ -56,6 +56,51 @@ enum DeckProviderBudget {
         } catch { return state(kind, "unavailable", reason: "unavailable") }
     }
 
+    static func magpieBilling(_ connection: ModelConnection, key: String, period: String, offset: Int,
+                              model: String?, using session: URLSession) async -> JSON {
+        typealias Billing = DeckMagpieBillingPayload
+        guard connection.kind == .magpie, connection.id == "magpie", !key.isEmpty,
+              let limitURL = connection.endpoint("magpie/limit") else {
+            return Billing.unavailable("no-key")
+        }
+        var quotas: [JSON] = []
+        do {
+            let lease = try await fetch(limitURL, key: key, timeout: 8, operation: .magpieKeyLimit, using: session)
+            guard lease.code == 200, let limit = lease.content as? JSON else { return Billing.unavailable(billingReason(lease.code)) }
+            quotas = Billing.quotas(limit, model: model)
+            guard Billing.scoped(limit) else { return Billing.unavailable("unscoped", quotas: quotas) }
+            guard let endpoint = connection.endpoint("magpie/usage/requests"),
+                  let identityURL = connection.endpoint("magpie/me"),
+                  var page = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+                return Billing.unavailable("unavailable", quotas: quotas)
+            }
+            let proof = try await fetch(identityURL, key: key, timeout: 8, operation: .magpieBillingRead, using: session)
+            guard proof.code == 200, let identity = proof.content as? JSON, Billing.reviewedGateway(identity) else {
+                return Billing.unavailable(proof.code == 200 || proof.code == 404 ? "unscoped" : billingReason(proof.code), quotas: quotas)
+            }
+            page.queryItems = [URLQueryItem(name: "period", value: period), URLQueryItem(name: "offset", value: String(offset)),
+                               URLQueryItem(name: "limit", value: String(Billing.limit))]
+            guard let url = page.url else { return Billing.unavailable("unavailable", quotas: quotas) }
+            let read = try await fetch(url, key: key, timeout: 12, operation: .magpieBillingRead, using: session)
+            guard read.code == 200, let body = read.content as? JSON else { return Billing.unavailable(billingReason(read.code), quotas: quotas) }
+            // In addition to the server-side hold, verify that policy did not
+            // change while this request was in flight. Never show an unheld page.
+            let checked = try await fetch(limitURL, key: key, timeout: 8, operation: .magpieKeyLimit, using: session)
+            guard checked.code == 200, let checkedLimit = checked.content as? JSON, Billing.scoped(checkedLimit) else {
+                return Billing.unavailable("unscoped", quotas: quotas)
+            }
+            return Billing.page(body, period: period, offset: offset, quotas: Billing.quotas(checkedLimit, model: model))
+        } catch let error as URLError where [.timedOut, .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost].contains(error.code) {
+            return Billing.unavailable("transient", quotas: quotas)
+        } catch { return Billing.unavailable("unavailable", quotas: quotas) }
+    }
+
+    private static func billingReason(_ code: Int) -> String {
+        if [401, 403].contains(code) { return "forbidden" }
+        if [429, 500, 502, 503, 504].contains(code) { return "transient" }
+        return "unavailable"
+    }
+
     private static func fetch(_ url: URL, key: String, timeout: TimeInterval, operation:DeckDiagnostics.Operation, using session: URLSession) async throws -> Result {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "GET"

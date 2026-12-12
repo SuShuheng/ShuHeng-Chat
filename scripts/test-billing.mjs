@@ -3,14 +3,15 @@ import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 
 const file = name => pathToFileURL(join(process.argv[2], 'services', 'chat', name + '.js')).href
-const { amountFor, billingCall, billingTotal, costBreakdown, tokensForBilling } = await import(file('billing'))
+const { amountFor, billingCall, billingTotal, captureBillingPricing, retainTitleBilling, costBreakdown, tokensForBilling } = await import(file('billing'))
 const { normalizeBillingUsage } = await import(file('billingUsage'))
-const { parseOfficialRates, parseRouterRates, getPriceSnapshots, prepareBillingPricing } = await import(file('pricingCatalog'))
+const { parseOfficialRates, parseRouterRates, getPriceSnapshots, prepareBillingPricing, parseMagpieRates, readBillingCurrency } = await import(file('pricingCatalog'))
 const time = h => Date.parse('2026-12-08T' + h + ':00+08:00')
+const CNY={currency:'CNY'}
 const usage = {input_tokens:113,output_tokens:344,cache_read_input_tokens:0,cache_creation_input_tokens:0}
-const quiet = billingCall('official','deepseek-flash',time('12:52'),time('12:52'),usage)
-const peak = billingCall('official','deepseek-v4.1-flash-1017',time('09:01'),time('09:02'),usage)
-const pro = billingCall('official','deepseek-v4-pro',time('18:00'),time('18:01'),{...usage,cache_read_input_tokens:100})
+const quiet = billingCall('official','deepseek-flash',time('12:52'),time('12:52'),usage,CNY)
+const peak = billingCall('official','deepseek-v4.1-flash-1017',time('09:01'),time('09:02'),usage,CNY)
+const pro = billingCall('official','deepseek-v4-pro',time('18:00'),time('18:01'),{...usage,cache_read_input_tokens:100},CNY)
 const openai = billingCall('custom','gpt-5-mini',time('12:52'),time('12:52'),usage,{base:'https://api.openai.com/v1'})
 const anthropicUsage = normalizeBillingUsage('messages',{
    input_tokens:100,output_tokens:200,cache_read_input_tokens:50,cache_creation_input_tokens:100,
@@ -18,7 +19,8 @@ const anthropicUsage = normalizeBillingUsage('messages',{
 })
 const anthropic = billingCall('custom','claude-sonnet-4-6',time('12:52'),time('12:52'),anthropicUsage,{base:'https://api.anthropic.com/v1'})
 assert.equal(quiet.price.upperRates,undefined)
-assert.equal(peak.price.upperRates.output,8)
+assert.equal(peak.price.rates.output,8)
+assert.equal(peak.price.upperRates,undefined)
 assert.equal(billingTotal([quiet]).min,.001489)
 assert.equal(billingTotal([peak]).max,.002978)
 assert.equal(billingTotal([pro]).min,.0051675)
@@ -82,7 +84,7 @@ const prefixedOfficial=prices('  Proxy/Region/DeepSeek-V4.1-Flash-1017  ')
 assert.equal(prefixedOfficial.officialPrice.model,'deepseek-flash')
 assert.equal(prefixedOfficial.officialPrice.referenceOnly,true)
 assert.equal(prefixedOfficial.channelQuote.model,'deepseek/deepseek-v4.1-flash-1017')
-assert.equal(prices('gateway/deepseek-flash','https://api.deepseek.com','official').officialPrice.referenceOnly,false)
+assert.equal(prices('gateway/deepseek-flash','https://api.deepseek.com','official').officialPrice.currencyUnverified,true)
 assert.equal(prices('gateway/gpt-5-mini','https://api.openai.com/v1').channelQuote.model,'openai/gpt-5-mini')
 assert.equal(prices('Gateway/Group/Unlisted-Model').channelQuote.model,'catalog/unlisted-model')
 assert.equal(prices('unlisted-model','https://openrouter.ai/api/v1').channelQuote.model,'catalog/unlisted-model')
@@ -116,3 +118,101 @@ assert.equal(shown.percent(0),'0%')
 assert.equal(createBillingFormat('de-DE').money(.000001,'USD'),'<US$0,0001')
 assert.equal(billingTotal([quiet]).min,.001489)
 console.log('PASS four decimals: rounding, nonzero tiny values, actual zero, percentages, USD/CNY and unchanged stored precision')
+
+const approvedWallet = {kind:'deepseek',status:'available',scope:'provider',balances:[{currency:'USD',total:0}]}
+assert.equal(readBillingCurrency(approvedWallet),'USD')
+assert.equal(readBillingCurrency({...approvedWallet,balances:[{currency:'USD'},{currency:'CNY'}]}),undefined)
+assert.equal(readBillingCurrency({...approvedWallet,stale:true}),undefined)
+assert.equal(readBillingCurrency({...approvedWallet,scope:'gateway-key'}),undefined)
+const holiday=Date.parse('2027-02-05T09:30:00+08:00')
+const holidayCall=billingCall('official','deepseek-flash',holiday,holiday,usage,{currency:'USD'})
+assert.equal(holidayCall.price.currency,'USD')
+assert.equal(holidayCall.price.rates.output,.60)
+assert.equal(holidayCall.price.rates.cacheHit,.003)
+assert.equal(holidayCall.alternatePrice.currency,'CNY')
+assert.equal(billingTotal([holidayCall]).byCurrency.CNY,undefined)
+const acrossWindow=billingCall('official','deepseek-flash',time('11:55'),time('14:05'),usage,CNY)
+assert.deepEqual([acrossWindow.price.rates.output,acrossWindow.price.upperRates.output],[4,8])
+const unknownWallet=billingCall('official','deepseek-flash',holiday,holiday,usage)
+assert.equal(unknownWallet.price.currencyUnverified,true)
+assert.deepEqual(billingTotal([unknownWallet]).byCurrency,{})
+const deepSeekRows=(header,off,peak,hit,miss,output,values)=>[[
+  [header,'deepseek-flash(1)','deepseek-v4-pro'],
+  [hit,off,values[0],values[1]],[peak,values[2],values[3]],
+  [miss,off,values[4],values[5]],[peak,values[6],values[7]],
+  [output,off,values[8],values[9]],[peak,values[10],values[11]],
+]]
+const dollars=deepSeekRows('MODEL','OFF-PEAK','PEAK','1M INPUT TOKENS (CACHE HIT)','1M INPUT TOKENS (CACHE MISS)','1M OUTPUT TOKENS',
+  ['$0.003','$0.022','$0.006','$0.044','$0.15','$0.66','$0.30','$1.32','$0.60','$1.98','$1.20','$3.96'])
+const yuan=deepSeekRows('模型','空闲时段','高峰时段','百万tokens输入（缓存命中）','百万tokens输入（缓存未命中）','百万tokens输出',
+  ['0.02元','0.15元','0.04元','0.30元','1元','4.5元','2元','9.0元','4元','13.5元','8元','27.0元'])
+assert.equal(parseOfficialRates('deepseek','','deepseek-v4-pro',dollars,'USD').cacheMiss,.66)
+assert.equal(parseOfficialRates('deepseek','','deepseek-flash',yuan).cacheHit,.02)
+assert.equal(parseOfficialRates('deepseek','','deepseek-flash',dollars),undefined)
+const changedMarkup=structuredClone(dollars)
+changedMarkup[0][1][0]='UNRECOGNIZED'
+assert.equal(parseOfficialRates('deepseek','','deepseek-flash',changedMarkup,'USD'),undefined)
+const originalClock=Date.now
+const gatewayClock=time('12:52')
+let mockClock=gatewayClock
+Date.now=()=>mockClock
+const gatewayOpts={kind:'magpie',connectionId:'magpie',base:'https://gateway.example/v1',epoch:'a'}
+const gatewayRows=[
+  {id:'relay/Exact-1',gatewayPricing:{prompt:'1e-6',completion:'2e-6',input_cache_read:'0'}},
+  {id:'other/Exact-1',gatewayPricing:{prompt:'3e-6',completion:'4e-6'}},
+  {id:'relay/no-price'},
+  {id:'gateway-group',gatewayPricing:{prompt:'0',completion:'0'}},
+]
+const parsedGateway=parseMagpieRates(gatewayRows)
+assert.equal(parsedGateway['relay/Exact-1'].cacheHit,0)
+assert.equal(parsedGateway['relay/Exact-1'].cacheWrite,undefined)
+assert.equal(parsedGateway['gateway-group'],undefined)
+assert.equal(parseMagpieRates([...gatewayRows,gatewayRows[0]])['relay/Exact-1'],undefined)
+const observed=[]
+window.webkit.messageHandlers.seekDeck.postMessage=async msg=>{
+  observed.push(msg)
+  if(msg.op==='modelConnectionCatalog')return {models:gatewayRows}
+  if(msg.op==='providerBudget')return approvedWallet
+  throw Error('offline')
+}
+const cold=captureBillingPricing('custom','relay/Exact-1',time('12:52'),gatewayOpts)
+prepareBillingPricing('official','deepseek-flash',{connectionId:'deepseek',epoch:'a'})
+await new Promise(resolve=>setTimeout(resolve,30))
+assert.equal(cold(usage).price,undefined)
+const capture=captureBillingPricing('custom','relay/Exact-1',time('12:52'),gatewayOpts)
+const billed=capture(usage,time('12:53'),'relay/Exact-1')
+assert.equal(billed.price.source,'magpie')
+assert.equal(billed.price.rates.cacheMiss,1)
+assert.equal(billed.channelQuote,undefined)
+mockClock=gatewayClock+700_000
+assert.equal(capture(usage,mockClock,'relay/Exact-1').price.rates.cacheMiss,1)
+assert.equal(getPriceSnapshots('custom','relay/Exact-1',mockClock,mockClock,usage,gatewayOpts).officialPrice,undefined)
+mockClock=gatewayClock
+assert.equal(capture(usage,time('12:53'),'relay/Exact-1',false).price,undefined)
+assert.equal(capture(usage,time('12:53'),'other/Exact-1').price.rates.cacheMiss,3)
+assert.equal(capture(usage,time('12:53'),'Relay/Exact-1').price,undefined)
+assert.equal(capture(usage,time('12:53'),'Exact-1').price,undefined)
+assert.equal(capture(usage,time('12:53'),'gateway-group').price,undefined)
+assert.equal(capture(usage,time('12:53'),'rogue/gpt-5-mini').channelQuote,undefined)
+assert.equal(billingTotal([billed]).byCurrency.USD.min,.000801)
+assert.equal(getPriceSnapshots('custom','relay/Exact-1',time('12:52'),time('12:53'),usage,{...gatewayOpts,epoch:'b'}).officialPrice,undefined)
+assert.equal(observed.filter(x=>x.pricingOnly).length,1)
+assert.ok(observed.some(x=>x.op==='providerBudget'&&x.connectionId==='deepseek'))
+const billingAccount=getPriceSnapshots('official','deepseek-flash',time('12:52'),time('12:53'),usage,{connectionId:'deepseek',epoch:'a'})
+assert.equal(billingAccount.officialPrice.currency,'USD')
+assert.equal(billingAccount.officialPrice.currencyUnverified,undefined)
+assert.equal(getPriceSnapshots('official','deepseek-flash',time('12:52'),time('12:53'),usage,{connectionId:'deepseek',epoch:'b'}).officialPrice.currencyUnverified,true)
+Date.now=originalClock
+const {validateBillingHistory}=await import(file('billingHistory'))
+const saved=validateBillingHistory([{...billed,purpose:'prompt-assistance',price:{...billed.price,url:'javascript:alert(1)'}},holidayCall,unknownWallet])
+assert.equal(saved[0].purpose,'prompt-assistance')
+const title={...billed,purpose:'title'}
+assert.deepEqual(retainTitleBilling([title],[quiet]),[quiet,title])
+assert.deepEqual(retainTitleBilling([title],[quiet,title]),[quiet,title])
+assert.deepEqual(retainTitleBilling([quiet],[peak]),[peak])
+assert.equal(validateBillingHistory([title])[0].purpose,'title')
+assert.match(saved[0].price.url,/^https:\/\/usemagpie\.ai/)
+assert.equal(saved[1].alternatePrice.rates.output,4)
+assert.equal(saved[2].price.currencyUnverified,true)
+assert.equal(billingTotal(saved).known,2)
+console.log('PASS unified billing: exact credential-scoped Magpie and no substitution; official CNY/USD and account verification; Beijing peak crossing and holiday; validated historic snapshots')

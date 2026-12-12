@@ -17,6 +17,7 @@ export const Markdown = memo(function Markdown({
   cacheKey,
   className,
   disableLink,
+  allowCodePreview = !disableLink,
   sources,
   slots,
 }: {
@@ -25,6 +26,7 @@ export const Markdown = memo(function Markdown({
   cacheKey: string
   className?: string
   disableLink: boolean
+  allowCodePreview?: boolean
   sources?: Source[]
   slots?: Readonly<Record<string,ReactNode>>
 }) {
@@ -44,7 +46,7 @@ export const Markdown = memo(function Markdown({
       ast={ast}
       slots={slots}
       loading={loading}
-      artifactSource={disableLink?null:throttledMarkdown}
+      artifactSource={allowCodePreview?throttledMarkdown:null}
       live={seen.current.streaming}
       onUpdate={scrollToBottom}
     />

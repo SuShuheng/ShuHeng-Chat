@@ -1,5 +1,5 @@
 import { autofillLocation } from './services/locationAutofill.js'
-import { isNative, initNative, updateNativeDisplayLocale } from './services/api/nativeBridge.js'
+import { isNative, initNative, updateNativeDisplayLocale, useNativeProvider } from './services/api/nativeBridge.js'
 import { refreshSystemLocale, setApiKey, setThinking, useSettings } from './services/settings.js'
 import { useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -16,17 +16,22 @@ setupTheme()
 if (isNative) {
   startPricingRefresh()
   const warmSelectedPrices = () => {
+    const native=useNativeProvider.getState().status
+    if (native?.officialKeyReady) prepareBillingPricing('official','deepseek-flash',{connectionId:'deepseek',epoch:native.epoch})
     const { ready, favorites } = useModelCatalog.getState()
     if (!ready) return
     const current = getDefaultBinding()
     for (const selection of current ? [current, ...favorites] : favorites) {
       const config = getModelConfig(selection)
-      if (config) prepareBillingPricing(config.kind === 'official' ? 'official' : 'custom', config.modelId, {base:config.base})
+      if (config) prepareBillingPricing(config.kind === 'official' ? 'official' : 'custom', config.modelId, {base:config.base,kind:config.kind,connectionId:config.connectionId,epoch:useNativeProvider.getState().status?.epoch})
     }
   }
   useModelCatalog.subscribe((next, previous) => {
     if (next.ready !== previous.ready || next.favorites !== previous.favorites ||
         next.defaultRef !== previous.defaultRef || next.connections !== previous.connections) warmSelectedPrices()
+  })
+  useNativeProvider.subscribe((next,previous)=>{
+    if (next.status?.epoch!==previous.status?.epoch || next.status?.officialKeyReady!==previous.status?.officialKeyReady) warmSelectedPrices()
   })
   warmSelectedPrices()
 }

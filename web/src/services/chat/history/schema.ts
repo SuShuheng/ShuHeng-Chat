@@ -1,3 +1,4 @@
+import { validateBillingHistory } from '../billingHistory.js'
 import { titleText } from '../turnTitleText.js'
 import { validateImageJob } from '../imageJobs.js'
 import { validateReplyPerformance } from '../performance.js'
@@ -249,9 +250,12 @@ const message: Read<ChatMessage> = (value) => {
       'CONTEXT_LENGTH_EXCEEDED',
       'TIMEOUT'
     )(item.status),
-    ...(item.role === 'ASSISTANT' && {shuheng_performance:validateReplyPerformance(item.shuheng_performance),shuheng_image_job:validateImageJob(item.shuheng_image_job),
+    ...(item.role === 'ASSISTANT' && {shuheng_billing:validateBillingHistory(item.shuheng_billing),
+      shuheng_billing_earlier_unknown:item.shuheng_billing_earlier_unknown===true ? true : undefined,
+      shuheng_performance:validateReplyPerformance(item.shuheng_performance),shuheng_image_job:validateImageJob(item.shuheng_image_job),
       shuheng_earlier_image_jobs:Array.isArray(item.shuheng_earlier_image_jobs)?item.shuheng_earlier_image_jobs.slice(0,7)
         .flatMap(job=>{const checked=validateImageJob(job);return checked?[checked]:[]}):undefined,
+      shuheng_billing_review:item.shuheng_billing_review===true ? true : undefined,
       shuheng_image_selection_by_model:item.shuheng_image_selection_by_model===true || undefined,
       shuheng_selected_image_indices:Array.isArray(item.shuheng_selected_image_indices)
         ? [...new Set(item.shuheng_selected_image_indices.filter((i):i is number=>typeof i==='number'&&Number.isSafeInteger(i)&&i>=0&&i<32))].slice(0,32)

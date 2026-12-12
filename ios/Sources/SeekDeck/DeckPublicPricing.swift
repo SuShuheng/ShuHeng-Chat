@@ -14,6 +14,7 @@ enum DeckPublicPricing {
     // are sent. Only these public-document GETs are allowed; redirects are not followed.
     private static let urls = [
         "deepseek": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+        "deepseek-usd": "https://api-docs.deepseek.com/quick_start/pricing/",
         "openai": "https://developers.openai.com/api/docs/pricing.md",
         "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing",
         "gemini": "https://ai.google.dev/gemini-api/docs/pricing.md",

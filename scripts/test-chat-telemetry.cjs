@@ -102,7 +102,7 @@ const server=http.createServer((req,res)=>{
         if(req.format==='messages'){
           send({type:'content_block_stop',index:0},
            {type:'message_delta',delta:{stop_reason:'end_turn',title:'晚餐灵感'},...(n===1?{usage:{
-              input_tokens:30564,cache_read_input_tokens:512,cache_creation_input_tokens:0,output_tokens:56,
+              input_tokens:30500,cache_read_input_tokens:512,cache_creation_input_tokens:64,output_tokens:56,
               output_tokens_details:{reasoning_tokens:0}}}:{})},{type:'message_stop'})
         }else{
           send({id,model,choices:[{delta:{},finish_reason:'stop'}]},...(n===1?[{choices:[],usage:{
@@ -122,7 +122,7 @@ const server=http.createServer((req,res)=>{
    if(cfg.target==='deepseek') await status.getByText(/18[.]42/).waitFor()
    if(cfg.gateway) await status.getByRole('button',{name:/Magpie 网关额度.*29.83.*30.*40,000.*50,000/}).waitFor()
    else if(cfg.target==='magpie') await status.getByText('5h 100% · 7d 74%',{exact:true}).waitFor()
-   if(cfg.target==='custom') assert.equal(await page.evaluate(()=>window.wire.length),0)
+   if(cfg.target==='custom') assert.equal(await page.evaluate(()=>window.wire.filter(([,model])=>model).length),0)
    await composer.fill(cfg.locale==='en-US'?'Suggest a quick dinner.':'晚饭想吃清淡一点，有什么快手做法？')
    await composer.press('Enter')
    const reply = cfg.locale==='en-US'?'Reply performance':cfg.locale==='zh-TW'?'回覆效能':'回复性能'
@@ -139,6 +139,14 @@ const server=http.createServer((req,res)=>{
    const rate=await status.getByRole('button').nth(1).innerText()
    assert.match(rate,cfg.locale==='en-US'?/\d+.*Tokens\/s/:cfg.locale==='zh-TW'?/\d+.*詞元\/秒/:/\d+.*词元\/秒/)
    if(cfg.target!=='custom') assert.match(await status.getByRole('button').nth(0).innerText(),/^3(\.\d)?%$/)
+   const contextLabel=cfg.locale==='en-US'?'Context usage':cfg.locale==='zh-TW'?'上下文用量':'上下文占用'
+   const contextPanel=page.getByRole('dialog',{name:contextLabel,exact:true})
+   const cacheValues=contextPanel.locator('[data-context-cache] dd')
+   await status.getByRole('button').first().click()
+   await contextPanel.waitFor()
+   assert.deepEqual(await cacheValues.allTextContents(),cfg.target==='deepseek'?['512','30,564','1.6%']:['500','2,500','16.7%'])
+   if(out&&cfg.locale==='zh-CN') await page.screenshot({path:path.join(out,'ShuHengChat-'+cfg.name+'-context-cache.png')})
+   await contextPanel.getByRole('button',{name:close,exact:true}).click()
    const icon=questionButton.first()
    const billingLabel=cfg.locale==='en-US'?'API usage and cost':cfg.locale==='zh-TW'?'本輪 API 用量與費用':'本轮 API 用量与费用'
    await page.getByRole('button',{name:billingLabel,exact:true}).first().waitFor()
@@ -188,8 +196,12 @@ const server=http.createServer((req,res)=>{
    await questionButton.nth(1).click()
    await dialog.locator('dd').nth(1).getByText('—',{exact:true}).waitFor()
    assert.notEqual(await dialog.locator('dd').nth(0).innerText(),'—')
+   await dialog.getByRole('button',{name:close,exact:true}).click()
+   await status.getByRole('button').first().click()
+   await contextPanel.waitFor()
+   assert.deepEqual(await cacheValues.allTextContents(),['—','—','—'],'do not show older cache data if the latest request omitted usage')
    assert.deepEqual(errors,[])
-   const calls=await page.evaluate(()=>window.wire)
+   const calls=await page.evaluate(()=>window.wire.filter(([,model])=>model))
    assert(calls.every(([provider,model,keys])=>provider===cfg.target&&Boolean(model)&&JSON.stringify(keys)===JSON.stringify(['connectionId','modelId','op'])))
    console.log('PASS '+cfg.name+': live SSE timing, branch average, usage, quota and missing data')
    await page.close()
