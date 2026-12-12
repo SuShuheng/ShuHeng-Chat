@@ -23,6 +23,9 @@ const server=http.createServer((req,res)=>{
   for(const cfg of [
     {name:'iPhone',width:390,height:844,locale:'zh-CN',dark:false,target:'deepseek',inset:34},
     {name:'iPad',width:1180,height:820,locale:'zh-CN',dark:true,target:'magpie',inset:20},
+    {name:'iPhone-Magpie',width:390,height:844,locale:'zh-CN',dark:false,target:'magpie',gateway:true,inset:34},
+    {name:'iPad-Magpie',width:1180,height:820,locale:'zh-CN',dark:true,target:'magpie',gateway:true,inset:20},
+    {name:'Android-Magpie',width:393,height:852,locale:'zh-CN',dark:false,target:'magpie',gateway:true},
     {name:'iPhone-en',width:320,height:740,locale:'en-US',dark:false,target:'custom'},
     {name:'iPhone-zh-TW',width:390,height:844,locale:'zh-TW',dark:true,target:'deepseek'},
     {name:'iPhone-landscape',width:844,height:390,locale:'zh-CN',dark:false,target:'deepseek',inset:21},
@@ -33,7 +36,7 @@ const server=http.createServer((req,res)=>{
    page.on('pageerror',e=>errors.push(e.message))
    await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
    await installTurnTitleFixture(page, '晚餐灵感')
-   await page.addInitScript(({target,locale})=>{
+   await page.addInitScript(({target,locale,gateway})=>{
     localStorage.setItem('chat-demo:locale',locale)
     const bound={connectionId:target,modelId:target==='deepseek'?'deepseek-flash':target==='magpie'?'openai/gpt-demo':'test/demo'}
     localStorage.setItem('chat-demo:model-catalog-v1',JSON.stringify({defaultRef:bound,favorites:[bound],manual:{},efforts:{},
@@ -49,6 +52,14 @@ const server=http.createServer((req,res)=>{
       ]}
       if(req.op==='providerBudget'){
         window.wire.push([req.connectionId,req.modelId,Object.keys(req).sort()])
+        if(gateway) {
+          if(window.failQuota) return {kind:'magpie',status:'unavailable',reason:window.failQuota}
+          return {kind:'magpie',status:'available',scope:'gateway-key',checkedAt:Date.now(),quotas:[
+            {label:'month',unit:'USD',limit:30,remaining:29.83,usedPercent:0.567,resetAt:Date.now()+86400000},
+            {label:'days',windowDays:3,unit:'tokens',limit:50000,remaining:40000,usedPercent:20},
+            {label:'week',unit:'tokens',limit:100000,remaining:90000,usedPercent:10},
+          ]}
+        }
         return req.connectionId==='deepseek' ?
           {kind:'deepseek',status:'available',checkedAt:Date.now(),balances:[{currency:'CNY',total:18.42,granted:0,toppedUp:18.42}]} :
           {kind:'magpie',status:'available',scope:'provider',checkedAt:Date.now(),quotas:[
@@ -109,7 +120,8 @@ const server=http.createServer((req,res)=>{
    const composer=page.locator('textarea:visible').first()
    await status.waitFor()
    if(cfg.target==='deepseek') await status.getByText(/18[.]42/).waitFor()
-   if(cfg.target==='magpie') await status.getByText('5h 100% · 7d 74%',{exact:true}).waitFor()
+   if(cfg.gateway) await status.getByRole('button',{name:/Magpie 网关额度.*29.83.*30.*40,000.*50,000/}).waitFor()
+   else if(cfg.target==='magpie') await status.getByText('5h 100% · 7d 74%',{exact:true}).waitFor()
    if(cfg.target==='custom') assert.equal(await page.evaluate(()=>window.wire.length),0)
    await composer.fill(cfg.locale==='en-US'?'Suggest a quick dinner.':'晚饭想吃清淡一点，有什么快手做法？')
    await composer.press('Enter')
@@ -128,8 +140,8 @@ const server=http.createServer((req,res)=>{
    assert.match(rate,cfg.locale==='en-US'?/\d+.*Tokens\/s/:cfg.locale==='zh-TW'?/\d+.*詞元\/秒/:/\d+.*词元\/秒/)
    if(cfg.target!=='custom') assert.match(await status.getByRole('button').nth(0).innerText(),/^3(\.\d)?%$/)
    const icon=questionButton.first()
-   const billingLabel=cfg.locale==='en-US'?'Cost':cfg.locale==='zh-TW'?'費用':'费用'
-   assert(await icon.evaluate((el,label)=>el.parentElement.parentElement.textContent!==undefined&&Boolean(el.parentElement.parentElement.querySelector('button[aria-label="'+label+'"]')),billingLabel))
+   const billingLabel=cfg.locale==='en-US'?'API usage and cost':cfg.locale==='zh-TW'?'本輪 API 用量與費用':'本轮 API 用量与费用'
+   await page.getByRole('button',{name:billingLabel,exact:true}).first().waitFor()
    if(out&&cfg.locale==='zh-CN') await page.screenshot({path:path.join(out,'ShuHengChat-'+cfg.name+'-status.png')})
    await icon.click()
    const dialog=page.getByRole('dialog',{name:reply})
@@ -145,10 +157,23 @@ const server=http.createServer((req,res)=>{
    await status.getByRole('button').nth(2).click()
    const wallet=page.getByRole('dialog')
    if(cfg.target==='custom') await wallet.getByText('This provider does not support budget lookup here.').waitFor()
-   if(cfg.target==='magpie'){
+   if(cfg.gateway){
+     await wallet.getByText(/剩余.*29.83.*30/).waitFor()
+     await wallet.getByText('每 3 天',{exact:true}).waitFor()
+     await wallet.getByText('每周',{exact:true}).waitFor()
+     if(out) await page.screenshot({path:path.join(out,'ShuHengChat-'+cfg.name+'-gateway-budget.png')})
+     await page.waitForFunction(()=>window.wire.length>=2)
+     await page.evaluate(()=>window.failQuota="transient")
+     await wallet.getByRole('button',{name:'刷新额度'}).click()
+     await wallet.getByText(/上次可用数据/).waitFor()
+     await wallet.getByText(/剩余.*29.83.*30/).waitFor()
+     await page.evaluate(()=>window.failQuota="unavailable")
+     await wallet.getByRole('button',{name:'刷新额度'}).click()
+     await wallet.getByText(/剩余.*29.83.*30/).waitFor({state:'hidden'})
+   } else if(cfg.target==='magpie'){
      await wallet.getByText('剩余 74%',{exact:true}).waitFor()
      await wallet.getByRole('button',{name:'刷新额度'}).click()
-     await page.waitForFunction(()=>window.wire.length===2)
+     await page.waitForFunction(()=>window.wire.length>=2)
      if(out) await page.screenshot({path:path.join(out,'ShuHengChat-'+cfg.name+'-provider-budget.png')})
    }
    if(cfg.target==='deepseek'){

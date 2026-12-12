@@ -47,7 +47,7 @@ export const SessionView = ({
           <div className={styles.inputContainer}>
             <OfficialKeyHint />
             <ChatInput sessionId={session.id} />
-            <ChatStatus key={session.id} session={session} />
+            <ChatStatus key={session.id} session={session} streaming={streaming} />
           </div>
         }
       />

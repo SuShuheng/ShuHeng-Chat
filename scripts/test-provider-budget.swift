@@ -44,9 +44,38 @@ import Foundation
         let limits = limited["quotas"] as! [[String:Any]]
         assert(limits.count == 4 && limits[0]["unit"] as? String == "tokens" && limits[0]["usedPercent"] as? Double == 38)
         assert(limits[1]["unit"] as? String == "USD" && limits[1]["usedPercent"] as? Double == 25)
-        assert(limits[2]["label"] as? String == "7d" && limits[3]["resetAt"] == nil && limits[3]["usedPercent"] == nil)
+        assert(limits[2]["label"] as? String == "week" && limits[3]["resetAt"] == nil && limits[3]["usedPercent"] == nil)
         assert(DeckBudgetPayload.magpieKeyLimit(["limited":false]) == nil)
         assert(DeckBudgetPayload.deepSeek(["balance_infos":[["currency":"USD","total_balance":true]]]) == nil)
+        let scoped = try parse("""
+        {"limited":true,"limits":[{"period":"day","costLimit":1,"costLeft":0.5,"models":["openai/*"]},
+        {"period":"days","days":4,"tokenLimit":1000,"tokensLeft":500,"models":["anthropic/test"]}]}
+        """) as! [String: Any]
+        assert(!DeckBudgetPayload.canShowUpstream(scoped, modelID:"openai/test"))
+        assert(DeckBudgetPayload.canShowUpstream(scoped, modelID:"deepseek/test"))
+        assert(!DeckBudgetPayload.canShowUpstream(scoped, modelID:"group/fallback"))
+        assert(DeckBudgetPayload.magpieKeyLimit(scoped, modelID:"group/fallback") == nil)
+        let modelLimit = DeckBudgetPayload.magpieKeyLimit(scoped, modelID:"anthropic/test")!["quotas"] as! [[String:Any]]
+        assert(modelLimit.count == 1 && modelLimit[0]["label"] as? String == "days" && modelLimit[0]["windowDays"] as? Double == 4)
+        assert(DeckBudgetPayload.canShowUpstream(["limited":false], modelID:"openai/test"))
+        assert(!DeckBudgetPayload.canShowUpstream(["limited":0], modelID:"openai/test"))
+        let issued = try parse("""
+        {"limited":false,"issuerLimits":[{"period":"month","costLimit":30,"costLeft":29.83}]}
+        """) as! [String:Any]
+        assert(!DeckBudgetPayload.canShowUpstream(issued, modelID:"codex/test"))
+        assert((DeckBudgetPayload.magpieKeyLimit(issued,modelID:"codex/test")?["quotas"] as? [[String:Any]])?.count == 1)
+        assert(!DeckBudgetPayload.canShowUpstream(["limited":false,"held":0], modelID:"openai/test"))
+        for invalidScope: Any in [["openai/*\\n"],["openai/*",""],NSNull()] {
+            let invalid: [String:Any] = ["limited":true,"limits":[["period":"day","costLimit":5,"models":invalidScope]]]
+            assert(DeckBudgetPayload.magpieKeyLimit(invalid, modelID:"openai/test") == nil)
+            assert(!DeckBudgetPayload.canShowUpstream(invalid, modelID:"openai/test"))
+        }
+        let row: [String:Any] = ["period":"day","costLimit":9,"costLeft":2,"models":["openai/*"]]
+        for size in [21,256,257] {
+            let many: [String:Any] = ["limited":true,"limits":Array(repeating:row,count:size)]
+            assert(DeckBudgetPayload.canShowUpstream(many,modelID:"deepseek/test") == (size <= 256))
+            assert((DeckBudgetPayload.magpieKeyLimit(many,modelID:"openai/test") != nil) == (size <= 256))
+        }
         print("PASS DeepSeek balances & Magpie provider/key quota payloads, including private-field omission and no fabricated usage")
     }
 }

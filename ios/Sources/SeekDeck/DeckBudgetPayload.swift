@@ -127,23 +127,66 @@ enum DeckBudgetPayload {
         return data
     }
 
-    static func magpieKeyLimit(_ payload: Any) -> JSON? {
-        guard let body = payload as? JSON, body["limited"] as? Bool == true else { return nil }
+    private static func explicitModel(_ id: String?) -> String? {
+        guard let id, id.contains("/"), !id.hasPrefix("group/"), !id.hasPrefix("auto/") else { return nil }
+        return id
+    }
+    private static func matches(_ row: JSON, _ modelID: String?) -> Bool {
+        guard let raw = row["models"] else { return true }
+        guard let patterns = raw as? [String], patterns.allSatisfy(validPattern) else { return false }
+        if patterns.isEmpty { return true }
+        guard let id = explicitModel(modelID) else { return false }
+        return patterns.contains { $0 == id || ($0.hasSuffix("/*") && id.hasPrefix(String($0.dropLast()))) }
+    }
+    private static func validPattern(_ pattern: String) -> Bool {
+        pattern.range(of: #"\A[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.:@+-]+|\*)\z"#, options: .regularExpression) != nil
+    }
+    static func canShowUpstream(_ body: JSON, modelID: String?) -> Bool {
+        if let flag = body["held"] {
+            guard let held = flag as? NSNumber, CFGetTypeID(held) == CFBooleanGetTypeID(), !held.boolValue else { return false }
+        }
+        if let issuer = body["issuerLimits"], !(issuer is NSNull),
+           (issuer as? [JSON])?.isEmpty != true { return false }
+        guard let mode = body["limited"] as? NSNumber, CFGetTypeID(mode) == CFBooleanGetTypeID() else { return false }
+        if !mode.boolValue { return true }
+        guard explicitModel(modelID) != nil, let list = body["limits"] as? [JSON], !list.isEmpty, list.count <= 256 else { return false }
+        return list.allSatisfy { row in
+            guard let names = row["models"] as? [String], !names.isEmpty, names.allSatisfy(validPattern) else { return false }
+            return !matches(row, modelID)
+        }
+    }
+    static func magpieKeyLimit(_ payload: Any, modelID: String? = nil) -> JSON? {
+        guard let body = payload as? JSON,
+              let mode = body["limited"] as? NSNumber, CFGetTypeID(mode) == CFBooleanGetTypeID() else { return nil }
         let list = body["limits"] as? [JSON] ?? []
-        let limits = list.isEmpty ? (body["limit"] as? JSON).map { [$0] } ?? [] : list
-        let quotas: [JSON] = limits.prefix(20).flatMap { limit -> [JSON] in
+        if let raw = body["limits"], !(raw is NSNull), (raw as? [JSON]) == nil { return nil }
+        let limits = !mode.boolValue ? [] : list.isEmpty ? (body["limit"] as? JSON).map { [$0] } ?? [] : list
+        let issuer = body["issuerLimits"] as? [JSON] ?? []
+        if let raw = body["issuerLimits"], !(raw is NSNull), (raw as? [JSON]) == nil { return nil }
+        let rows = limits + issuer
+        guard rows.count <= 256, rows.allSatisfy({ row in
+            guard let raw = row["models"] else { return true }
+            return (raw as? [String])?.allSatisfy(validPattern) == true
+        }) else { return nil }
+        let quotas: [JSON] = rows.filter { matches($0, modelID) }.flatMap { limit -> [JSON] in
             let period = (limit["period"] as? String)?.lowercased() ?? ""
             let hours = unsigned(limit["hours"]) ?? unsigned(limit["days"]).map { $0 * 24 }
             let label: String
             if period == "account" { label = quotaLabel(limit["accountWindow"] as? String ?? "") ?? "account" }
-            else if ["week", "weekly"].contains(period) || hours == 168 { label = "7d" }
+            else if ["day", "daily"].contains(period) { label = "day" }
+            else if ["week", "weekly"].contains(period) { label = "week" }
+            else if period == "hours", hours != nil { label = "hours" }
+            else if period == "days", unsigned(limit["days"]) != nil { label = "days" }
+            else if hours == 168 { label = "7d" }
             else if hours == 5 { label = "5h" }
             else if ["month", "monthly"].contains(period) { label = "month" }
             else if ["lifetime", "total", "alltime"].contains(period) { label = "lifetime" }
             else { label = "period" }
             var common: JSON = ["label": label]
-            if (limit["resetUnknown"] as? Bool) != true, let reset = timestamp(limit["reset"]) { common["resetAt"] = reset }
+            let resetUnknown = (limit["resetUnknown"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
+            if !resetUnknown, let reset = timestamp(limit["reset"]) { common["resetAt"] = reset }
             if let hours, hours > 0, hours <= 87600 { common["windowHours"] = hours }
+            if let days = unsigned(limit["days"]), days > 0, days <= 3650 { common["windowDays"] = days }
             return [("tokenLimit", "tokensLeft", "tokens"), ("costLimit", "costLeft", "USD")].compactMap { cap, left, unit in
                 guard let max = unsigned(limit[cap]), max > 0 else { return nil }
                 var item = common

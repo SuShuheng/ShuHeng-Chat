@@ -37,22 +37,22 @@ enum DeckProviderBudget {
                   let limitURL = connection.endpoint("magpie/limit") else {
                 return state(kind, "unavailable", reason: "unavailable")
             }
-            let response = try await fetch(quotasURL, key: key, timeout: 16, operation:.magpieQuotas, using: session)
-            if response.code == 200 {
-                if let upstream = DeckBudgetPayload.magpie(response.content, modelID: modelID) { return upstream }
-                // No matching card. A documented key-level allowance is still useful, but is never presented as the model provider's.
-            } else if response.code == 403, errorCode(response.content) == "gateway_key_held" {
-                // A held key can see its own allowance, not other accounts' quota cards.
-            } else if response.code == 401 || response.code == 403 {
-                return state(kind, "unavailable", reason: "forbidden")
+            let limit = try await fetch(limitURL, key: key, timeout: 8, operation: .magpieKeyLimit, using: session)
+            if limit.code == 200, let body = limit.content as? JSON {
+                if let result = DeckBudgetPayload.magpieKeyLimit(body, modelID: modelID) { return result }
+                guard DeckBudgetPayload.canShowUpstream(body, modelID: modelID) else {
+                    return state(kind, "unavailable", reason: "unavailable")
+                }
             } else {
+                return state(kind, "unavailable", reason: [401, 403].contains(limit.code) ? "forbidden" : [500, 502, 503, 504].contains(limit.code) ? "transient" : "unavailable")
+            }
+            guard let response = try? await fetch(quotasURL, key: key, timeout: 10, operation: .magpieQuotas, using: session) else {
                 return state(kind, "unavailable", reason: "unavailable")
             }
-            let limit = try await fetch(limitURL, key: key, timeout: 8, operation:.magpieKeyLimit, using: session)
-            if limit.code == 200, let result = DeckBudgetPayload.magpieKeyLimit(limit.content) { return result }
-            return limit.code == 401 || limit.code == 403
-                ? state(kind, "unavailable", reason: "forbidden")
-                : state(kind, "unavailable", reason: limit.code == 200 ? "not-supported" : "unavailable")
+            if response.code == 200, let upstream = DeckBudgetPayload.magpie(response.content, modelID: modelID) { return upstream }
+            return state(kind, "unavailable", reason: [401, 403].contains(response.code) ? "forbidden" : "unavailable")
+        } catch let error as URLError where [.timedOut, .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost].contains(error.code) {
+            return state(kind, "unavailable", reason: "transient")
         } catch { return state(kind, "unavailable", reason: "unavailable") }
     }
 
@@ -79,8 +79,4 @@ enum DeckProviderBudget {
         return Result(code: http.statusCode, content: payload)
     }
 
-    private static func errorCode(_ value: Any) -> String? {
-        guard let data = value as? JSON else { return nil }
-        return (data["code"] as? String) ?? ((data["error"] as? JSON)?["code"] as? String) ?? (data["error"] as? String)
-    }
 }

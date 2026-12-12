@@ -7,13 +7,14 @@ export type ProviderBalance = {
   toppedUp?: number
 }
 export type ProviderQuota = {
-  label: '5h' | '7d' | 'month' | 'period' | 'account' | 'lifetime'
+  label: '5h' | '7d' | 'month' | 'period' | 'account' | 'lifetime' | 'day' | 'week' | 'days' | 'hours'
   usedPercent?: number
   resetAt?: number
   remaining?: number
   limit?: number
   unit?: 'tokens' | 'USD'
   windowHours?: number
+  windowDays?: number
 }
 export type ProviderBudget = {
   kind: 'deepseek' | 'magpie' | 'unsupported'
@@ -24,7 +25,7 @@ export type ProviderBudget = {
   stale?: boolean
   balances?: ProviderBalance[]
   quotas?: ProviderQuota[]
-  reason?: 'no-key' | 'not-supported' | 'forbidden' | 'unavailable'
+  reason?: 'no-key' | 'not-supported' | 'forbidden' | 'transient' | 'unavailable'
 }
 const unsupported: ProviderBudget = { kind: 'unsupported', status: 'unsupported', reason: 'not-supported' }
 const pending = new Map<string, Promise<ProviderBudget>>()
