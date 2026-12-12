@@ -6,7 +6,7 @@ import { ChatInput } from '../chatInput/ChatInput.js'
 import { ChatStatus } from '../telemetry/ChatStatus.js'
 import { OfficialKeyHint } from '../settings/OfficialKeyHint.js'
 import { MessageList } from '../messages/MessageList.js'
-import { DetailsToggle } from '../details/ConversationDetails.js'
+import { AutoReadButton } from './AutoReadButton.js'
 import { CreateBranchButton } from './CreateBranchButton.js'
 import { MobileHeader } from './MobileHeader.js'
 import styles from './SessionView.module.css'
@@ -16,30 +16,26 @@ export const SessionView = ({
   session,
   streaming,
   siderCollapsed,
-  detailsOpen,
-  onToggleDetails,
 }: {
   session: Session
   streaming: boolean
   siderCollapsed: boolean
-  detailsOpen: boolean
-  onToggleDetails: () => void
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
   const title = session.title || t('untitledChat')
-  const details = <DetailsToggle narrow={isMobile} open={detailsOpen} onClick={onToggleDetails} />
+  const speech = <AutoReadButton narrow={isMobile} />
   const branch = <CreateBranchButton key={session.id} sessionId={session.id} narrow={isMobile} />
   return (
     <div className={styles.view}>
       {isMobile ? (
-        <MobileHeader title={title} details={details} branch={branch} />
+        <MobileHeader title={title} details={speech} branch={branch} />
       ) : (
         <div className={styles.header}>
           <div className={clsx(styles.title, siderCollapsed && styles.withCollapsedSider)}>
             {title}
           </div>
-          <div className={styles.headerActions}>{details}{branch}</div>
+          <div className={styles.headerActions}>{speech}{branch}</div>
         </div>
       )}
       <MessageList

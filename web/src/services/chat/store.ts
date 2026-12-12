@@ -1,3 +1,6 @@
+import { createAutoReadTurn } from '../speech/autoRead.js'
+import { stopReadAloud } from '../speech/readAloud.js'
+import { showToast } from '../../components/base/toastState.js'
 import {createToolBudget,SEARCH_TOOL,SEARCH_TOOL_NAME,useToolLimit} from './toolLoop.js'
 import { requestTurnTitle } from './turnTitle.js'
 import { diagnosticFeature, trackDiagnostic } from "../diagnosticActions.js"
@@ -115,6 +118,10 @@ export const useChatStore = create<ChatState>(() => ({
   activeId: null,
   streaming: {},
 }))
+useChatStore.subscribe((next,previous)=>{
+  if(next.activeId!==previous.activeId)stopReadAloud()
+})
+
 
 const { getState: get, setState: set } = useChatStore
 const activeSessionKey = 'chat-demo:last-open-session'
@@ -1557,6 +1564,8 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
   const controller = new AbortController()
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   let reply = initial
+  const speech = createAutoReadTurn(initial.id, controller.signal,
+    () => get().activeId === sessionId, () => showToast({key:'ttsFailed'}))
   const resolved = conversationRoute(sessionId)
   const native = useNativeProvider.getState().status
   const target: NativeTarget | undefined = resolved ? {
@@ -1659,6 +1668,8 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
   if(recordedEffort!==reply.effort)reply={...reply,effort:recordedEffort}
   if (resolved && !request.prefix) reply = { ...reply, model, effort }
   let frame = 0
+  let streamSpeech = false
+  let speechFirstBlock = initial.blocks.length
   let lastSave=0
   const flush = () => {
     cancelAnimationFrame(frame)
@@ -1666,6 +1677,7 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
     const firstSample = metric.finish(undefined,false,false,reply.stopReason==='refusal')
     reply = { ...reply, performance:firstSample }
     updateReply(sessionId, reply)
+    if (streamSpeech) speech.offer(reply,false,speechFirstBlock)
     if(Date.now()-lastSave>1800){lastSave=Date.now();void persist(sessionId)}
   }
   const runSearch = async (query:string) => {
@@ -1835,6 +1847,14 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
         const previousToken = metric.firstToken()
         metric = createReplyPerformance(performance.now(),
           {...initial.performance,firstTokenMs:previousToken},hadEarlierText)
+        const turnTools = [...(mode === 'official' && model === MODEL && !agentSearch && !allowImageTool ? serverTools(Boolean(!isNative && initial.search)) : []),
+              ...(allowThisImageCall ? [IMAGE_TOOL] : []), ...(allowThisSearchCall ? [SEARCH_TOOL] : []),
+              ...(allowImageSelection ? [SELECT_IMAGES_TOOL] : [])]
+        // A provider may emit text before its tool request. With tools available,
+        // that provisional prose is never read before the terminal phase is known.
+        speechFirstBlock = reply.blocks.length
+        streamSpeech = !turnTools.length
+        if (!streamSpeech) speech.defer()
         const events = streamMessage(
           useSettings.getState().apiKey ?? '',
           {
@@ -1846,9 +1866,7 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
             thinking: { type: wireThinking ? 'enabled' : 'disabled' },
             ...(effort && effort !== 'off' && mode === 'official' && {output_config:{effort}}),
             safety_check: SAFETY_CHECK,
-            tools: [...(mode === 'official' && model === MODEL && !agentSearch && !allowImageTool ? serverTools(Boolean(!isNative && initial.search)) : []),
-              ...(allowThisImageCall ? [IMAGE_TOOL] : []), ...(allowThisSearchCall ? [SEARCH_TOOL] : []),
-              ...(allowImageSelection ? [SELECT_IMAGES_TOOL] : [])],
+            tools: turnTools,
           },
           controller.signal,
           searchSources,
@@ -1942,6 +1960,8 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
           }
           if(useDirectNarration){
             narratedDirectly=true
+            speech.defer()
+            speechFirstBlock=reply.blocks.filter(block=>block.type!=='text').length
             reply=await narrateImageResult(sessionId,{...reply,performance:metric.finish(metricUsage,wireThinking,metricCompleted)},
               prepared.question,messages,controller.signal,id=>narrationIDs.push(id))
             break
@@ -1975,6 +1995,7 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
           !receivedContent &&
           reuploadInvalidatedFiles(sessionId, request, error)
         ) {
+          speech.defer()
           await waitForRetry(attempt, controller.signal)
           if (controller.signal.aborted) {
             reply = settleReply(reply, 'stopped', Date.now())
@@ -2011,6 +2032,7 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
     cancelAnimationFrame(frame)
     reply = keepLatestImageBatch({ ...reply, chatRecovery:undefined, performance:narratedDirectly?reply.performance:metric.finish(metricUsage,wireThinking || (mode !== 'official' && effort === undefined),metricCompleted,reply.stopReason==='refusal') })
     updateReply(sessionId, reply)
+    speech.offer(reply,true,speechFirstBlock)
     set((state) => ({
       streaming: Object.fromEntries(
         Object.entries(state.streaming).filter(([id]) => id !== sessionId)

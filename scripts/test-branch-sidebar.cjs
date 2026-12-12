@@ -35,7 +35,7 @@ const server = http.createServer((req,res) => {
       await page.goto(url)
       await page.evaluate(async () => {
         const db = await new Promise((resolve,reject)=>{
-          const request=indexedDB.open('chat-demo',11)
+          const request=indexedDB.open('chat-demo',12)
           request.onupgradeneeded=()=>{
             for(const collection of ['sessions','files','sessionsStaging','filesStaging','sessionSummaries']) {
               if(!request.result.objectStoreNames.contains(collection)){
@@ -128,7 +128,7 @@ const server = http.createServer((req,res) => {
       assert.deepEqual(await list(),[['parent',0],['other',0]])
       const disk=await page.evaluate(async()=>{
         const db=await new Promise((resolve,reject)=>{
-          const r=indexedDB.open('chat-demo',11)
+          const r=indexedDB.open('chat-demo',12)
           r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)
         })
         const tx=db.transaction(['sessions','sessionSummaries','files'],'readonly')

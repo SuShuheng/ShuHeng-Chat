@@ -35,7 +35,7 @@ const server = http.createServer((req,res) => {
       await page.goto(url)
       await page.evaluate(async () => {
         const db = await new Promise((resolve,reject)=>{
-          const request=indexedDB.open('chat-demo',11)
+          const request=indexedDB.open('chat-demo',12)
           request.onupgradeneeded=()=>{
             for(const collection of ['sessions','files','sessionsStaging','filesStaging','sessionSummaries']) {
               if(!request.result.objectStoreNames.contains(collection)){
@@ -73,9 +73,10 @@ const server = http.createServer((req,res) => {
       await open()
       await row('parent').getByRole('button',{name:'主线对话',exact:true}).click()
       const branchButton=page.getByRole('button',{name:'新建分支',exact:true})
-      const graph=page.locator('#conversation-details-toggle')
+      const graph=page.locator('#open-conversation-tree')
       await branchButton.waitFor()
       assert.equal(await graph.count(),1)
+      assert.equal(await page.locator('#conversation-details-toggle').count(),0,'no visible legacy tree button')
       assert.equal(await graph.getAttribute('aria-expanded'),'false')
       assert.equal(await branchButton.evaluate(el=>Boolean(el.closest('[role=dialog]'))),false)
       const box=await branchButton.boundingBox()

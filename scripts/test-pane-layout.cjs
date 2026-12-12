@@ -34,7 +34,7 @@ const server = http.createServer((req,res) => {
     await page.goto(url)
     await page.evaluate(async()=>{
       const db = await new Promise((resolve,reject)=>{
-        const request=indexedDB.open('chat-demo',11)
+        const request=indexedDB.open('chat-demo',12)
         request.onupgradeneeded=()=>{
           for (const name of ['sessions','files','sessionsStaging','filesStaging','sessionSummaries']) {
             if (!request.result.objectStoreNames.contains(name)) {
@@ -61,7 +61,7 @@ const server = http.createServer((req,res) => {
     await page.reload()
     const current=page.locator('[data-session-id="pane-fixture"]')
     await current.click()
-    await page.getByRole('button',{name:'对话分支',exact:true}).click()
+    await page.locator('#open-conversation-tree').press('Enter')
     await page.locator('[data-layout-pane="right"] [data-branch-node]').waitFor()
     const dims=()=>page.evaluate(()=>{
       const width=(name)=>document.querySelector('[data-layout-pane="'+name+'"]')?.getBoundingClientRect().width??0
@@ -116,7 +116,7 @@ const server = http.createServer((req,res) => {
     await page.setViewportSize({width:1180,height:820})
     await page.waitForFunction(()=>document.querySelector('[data-pane-frame]').clientWidth===1180)
     assert.equal((await dims()).right,0,'a closed portrait pane does not reopen on rotation')
-    await page.getByRole('button',{name:'对话分支',exact:true}).click()
+    await page.locator('#open-conversation-tree').press('Enter')
     await right.waitFor()
     await assertSafe()
     assert.deepEqual(errors,[])

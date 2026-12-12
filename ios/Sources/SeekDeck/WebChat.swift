@@ -16,6 +16,8 @@ struct WebChat: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        // TTS starts on the first confirmed prose rather than on a direct tap.
+        config.mediaTypesRequiringUserActionForPlayback = .video
         config.websiteDataStore = .default()
         config.setURLSchemeHandler(context.coordinator.assets, forURLScheme: scheme)
         config.userContentController.addScriptMessageHandler(context.coordinator,

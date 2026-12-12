@@ -1,0 +1,21 @@
+#chat-auto-read[data-auto-read-state="playing"] {
+  color: #4186ee;
+  background: rgb(65 134 238 / 15%);
+  animation: auto-read-blue-glow 1600ms ease-in-out infinite alternate;
+}
+#chat-auto-read[data-auto-read-state="playing"] svg {
+  animation: auto-read-speaker 640ms ease-in-out infinite alternate;
+}
+@keyframes auto-read-blue-glow {
+  0% { background: rgb(65 134 238 / 9%); box-shadow: 0 0 3px rgb(65 134 238 / 16%); }
+  100% { background: rgb(65 134 238 / 20%); box-shadow: 0 0 11px rgb(65 134 238 / 37%); }
+}
+@keyframes auto-read-speaker {
+  0%, 50% { transform: rotate(0); }
+  75% { transform: rotate(-6deg); }
+  100% { transform: rotate(5deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #chat-auto-read[data-auto-read-state="playing"],
+  #chat-auto-read[data-auto-read-state="playing"] svg { animation: none; }
+}

@@ -4,7 +4,6 @@ import { createSessionBranch, loadSessionFamily, selectSession, selectSessionMes
 import type { Session } from '../../services/chat/types.js'
 import { closeCodePreview, selectCodePane, useCodePreview } from '../../services/chat/codePreview.js'
 import { CodePreviewContent } from '../code/CodePreviewContent.js'
-import { IconButton } from '../base/IconButton.js'
 import { requestSessionDeletion } from '../session/SessionDeletionDialog.js'
 import { useDetailsLabels } from './detailsLabels.js'
 import { buildConversationGraph, type GraphNode } from './conversationGraph.js'
@@ -139,8 +138,8 @@ export const ConversationDetails = ({
           closeCodePreview()
           document.getElementById('right-tab-tree')?.focus()
         }}><XIcon /></button> : null}
-      {narrow ? <button type="button" className={styles.closePane} aria-label={labels.closePane} title={labels.closePane}
-        onClick={onClose}><XIcon /></button> : null}
+      <button type="button" className={styles.closePane} aria-label={labels.closePane} title={labels.closePane}
+        onClick={onClose}><XIcon /></button>
     </header>
     <div id="right-content-tree" className={styles.tabContent} role="tabpanel" aria-labelledby="right-tab-tree" hidden={showPreview}>
       {inFamily && graph && graph.drawNodes.length > 0 && (
@@ -227,19 +226,4 @@ const PaneGrip = ({panelRef,onClose}: {panelRef:RefObject<HTMLElement>;onClose: 
     }}
     onPointerCancel={()=>{if(drag.current){drag.current=null;reset()}}}
     onLostPointerCapture={()=>{if(drag.current){drag.current=null;reset()}}}><span /></div>
-}
-
-const BranchIcon = () => (
-  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-    <circle cx="5" cy="4" r="1.8" /><circle cx="5" cy="16" r="1.8" /><circle cx="15" cy="8" r="1.8" />
-    <path d="M5 6v8m1 0c5 0 9-2.5 9-4.2" />
-  </svg>
-)
-
-export const DetailsToggle = ({ open, onClick, narrow }: { open: boolean; onClick: () => void; narrow?: boolean }) => {
-  const labels = useDetailsLabels()
-  return <IconButton
-    id="conversation-details-toggle" size={narrow ? 'xl' : 'm'} tone="primary" icon={<BranchIcon />}
-    aria-label={labels.title} aria-expanded={open} aria-controls={open ? DETAILS_PANEL_ID : undefined}
-    onClick={onClick} />
 }

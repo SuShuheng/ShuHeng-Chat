@@ -108,7 +108,7 @@ const server = http.createServer((req,res) => {
     assert.deepEqual(wire[1].target,{connectionId:'magpie',modelId:'openai/fixture'})
     assert.equal(wire[1].body.reasoning_effort,'xhigh')
     assert.equal(wire[1].body.stream_options.include_usage,true)
-    await page.getByRole('button',{name:'对话分支',exact:true}).click()
+    await page.locator('#open-conversation-tree').press('Enter')
     await page.waitForFunction(()=>document.querySelectorAll('#conversation-details [data-branch-node]').length===1)
     await send('发送新的问答轮次',3)
     await page.waitForFunction(()=>document.querySelectorAll('#conversation-details [data-branch-node]').length===2)

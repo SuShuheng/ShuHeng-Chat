@@ -50,7 +50,7 @@ const server = http.createServer((req,res) => {
       await page.goto(url)
       await page.evaluate(async()=>{
         const db=await new Promise((resolve,reject)=>{
-          const request=indexedDB.open('chat-demo',11)
+          const request=indexedDB.open('chat-demo',12)
           request.onupgradeneeded=()=>{
             for(const name of ['sessions','sessionSummaries','files','sessionsStaging','filesStaging']){
               if(request.result.objectStoreNames.contains(name))continue
@@ -79,7 +79,7 @@ const server = http.createServer((req,res) => {
       await page.reload()
       if(device.id==='iPhone') await page.getByRole('button',{name:'打开边栏',exact:true}).click()
       await page.locator('[data-session-id="rotation-fixture"]').click()
-      const toggle=page.getByRole('button',{name:'对话分支',exact:true})
+      const toggle=page.locator('#open-conversation-tree')
       const panel=page.locator('#conversation-details')
       const tree=panel.getByRole('tab',{name:'分支图',exact:true})
       const preview=panel.getByRole('tab',{name:'代码预览',exact:true})
@@ -101,7 +101,7 @@ const server = http.createServer((req,res) => {
       assert.equal(await tree.count(),1)
       assert.equal((await panel.boundingBox()).width,device.width)
       const fullY=await tree.boundingBox()
-      const chatHeader=await page.locator('#conversation-details-toggle').boundingBox()
+      const chatHeader=await page.locator('button[aria-label="新建分支"]').boundingBox()
       assert(Math.abs(fullY.y+fullY.height/2-(chatHeader.y+chatHeader.height/2))<=2,JSON.stringify({fullY,chatHeader}))
       await content.getByRole('button',{name:'源码',exact:true}).click()
       await page.getByTestId('code-preview-source').waitFor()
@@ -125,7 +125,7 @@ const server = http.createServer((req,res) => {
       await page.setViewportSize({width:device.width,height:device.height})
       await fullscreen.waitFor({state:'hidden'})
       assert.equal(await page.getByTestId('code-preview-source').count(),1,'retained while full pane is closed')
-      await toggle.click()
+      await toggle.press('Enter')
       await fullscreen.waitFor()
       assert.equal(await content.getAttribute('data-rotation-probe'),'same-instance')
       assert.match(await page.getByTestId('code-preview-source').textContent(),/First artifact/)

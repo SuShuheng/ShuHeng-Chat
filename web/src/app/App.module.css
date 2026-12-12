@@ -113,3 +113,61 @@
   --desktop-details-width: 100%;
 }
 .fullscreenRight[hidden], .rightPane[hidden] { display: none; }
+
+/* Keep a focus-only/SR alternative without a persistent chat header button. */
+.treeKeyboardShortcut {
+  position: absolute;
+  top: calc(var(--app-safe-top) + 60px);
+  right: calc(var(--app-safe-right) + 12px);
+  z-index: 2;
+  border: 1px solid var(--dsw-alias-brand-primary);
+  border-radius: 8px;
+  min-height: 36px;
+  padding: 4px 12px;
+  font: inherit;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+}
+.treeKeyboardShortcut:not(:focus-visible) {
+  width: 1px; height: 1px; min-height: 0; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  pointer-events: none;
+}
+.main:focus { outline: none; }
+
+/* No mobile toolbar button. Fine pointers get a quiet, discoverable edge handle. */
+@media (any-hover: hover) and (any-pointer: fine) {
+  .treeKeyboardShortcut[aria-expanded='false']:not(:focus-visible) {
+    top: 50%;
+    right: calc(var(--app-safe-right) + 2px);
+    transform: translateY(-50%);
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 48px;
+    border: none;
+    border-radius: 9px 0 0 9px;
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-secondary);
+    opacity: 0.72;
+    clip-path: none;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+  .treeKeyboardShortcut[aria-expanded='false']:not(:focus-visible):hover { opacity: 1; }
+  .treeKeyboardShortcut:not(:focus-visible) > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .treeKeyboardShortcut[aria-expanded='false']:not(:focus-visible)::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(135deg);
+  }
+}

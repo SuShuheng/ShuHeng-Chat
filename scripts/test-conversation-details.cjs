@@ -37,7 +37,7 @@ const server = http.createServer((req,res) => {
       await page.goto(url)
       await page.evaluate(async () => {
         const db = await new Promise((resolve,reject) => {
-          const request = indexedDB.open('chat-demo',11)
+          const request = indexedDB.open('chat-demo',12)
           request.onupgradeneeded = () => {
             for (const store of ['sessions','files','sessionsStaging','filesStaging','sessionSummaries']) {
               if (!request.result.objectStoreNames.contains(store)) {
@@ -76,10 +76,10 @@ const server = http.createServer((req,res) => {
       await page.reload()
       if(!wide) await page.getByRole('button',{name:'打开边栏',exact:true}).click()
       await page.locator('[data-session-id="a"]').click()
-      const toggle=page.getByRole('button',{name:'对话分支',exact:true})
+      const toggle=page.locator('#open-conversation-tree')
       const panel=page.locator('#conversation-details')
       assert.equal(await panel.count(),0)
-      await toggle.click()
+      await toggle.press('Enter')
       const paths=panel.locator('[data-branch-node]')
       const alternate=panel.locator('[data-branch-node][aria-label="分支历史示例"]').nth(1)
       const branchQuestion=panel.locator('[data-branch-node][aria-label*="这条是分支独有的提问"]')
@@ -138,7 +138,7 @@ const server = http.createServer((req,res) => {
       assert.equal(await menu.count(),0,'pinch must not show actions')
       await page.keyboard.press('Escape')
       await panel.waitFor({state:'detached',timeout:3000})
-      await toggle.click()
+      await toggle.press('Enter')
       await alternate.waitFor({timeout:4000})
       const updated=await point(alternate)
       await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{id:0,...updated}]})
@@ -156,7 +156,7 @@ const server = http.createServer((req,res) => {
       await menu.getByRole('menuitem',{name:'查看分支对话'}).click()
       await page.locator('[data-conversation-message="a-alt"]').waitFor({timeout:4000})
       assert.equal(await page.locator('[data-conversation-message="a-r"]').count(),0)
-      if(!wide) await toggle.click()
+      if(!wide) await toggle.press('Enter')
       await alternate.waitFor({timeout:4000})
       await alternate.focus()
       await page.keyboard.press('Shift+F10')
@@ -165,7 +165,7 @@ const server = http.createServer((req,res) => {
       await page.waitForFunction(()=>[...document.querySelectorAll('[data-session-id]')].some(el=>!['a','b','c'].includes(el.dataset.sessionId)))
       // Reopen the graph on an explicitly selected branch and delete by long-press menu.
       if(!wide) await page.locator('[data-mobile-drawer-mask="left"]').click({position:{x:page.viewportSize().width-4,y:400}})
-      if(!await panel.isVisible()) await toggle.click()
+      if(!await panel.isVisible()) await toggle.press('Enter')
       const ownedNodes=panel.locator('[data-branch-node]')
       await ownedNodes.first().waitFor()
       let found = false

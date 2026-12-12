@@ -12,8 +12,10 @@ import {
 } from '../services/chat/store.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
-import { useCodePreview } from '../services/chat/codePreview.js'
-import { ConversationDetails } from '../components/details/ConversationDetails.js'
+import { selectCodePane, useCodePreview } from '../services/chat/codePreview.js'
+import { ConversationDetails, DETAILS_PANEL_ID } from '../components/details/ConversationDetails.js'
+import { useDetailsLabels } from '../components/details/detailsLabels.js'
+import { useRightEdgeSwipe } from '../components/details/useRightEdgeSwipe.js'
 import { resetMobileDetails, setDetailsOpen, useDetailsState } from '../components/details/detailsState.js'
 import { SessionView } from '../components/session/SessionView.js'
 import { SessionDeletionDialog } from '../components/session/SessionDeletionDialog.js'
@@ -27,7 +29,6 @@ import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
 import { onUploadNotice } from '../services/attachments.js'
 import { Button } from '../components/base/Button.js'
-import { stopReadAloud } from '../services/speech/readAloud.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import { closeMobileSider, useMobileSider } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
@@ -37,6 +38,7 @@ import styles from './App.module.css'
 
 export const App = () => {
   const t = useTranslate()
+  const detailsLabels = useDetailsLabels()
   const isMobile = useIsMobile()
   const fullscreenDetails = useFullscreenDetails()
   const locale = useSettings((state) => state.locale)
@@ -107,11 +109,18 @@ export const App = () => {
     }
   }, [activeId, fullscreenDetails])
 
+  const treeButtonRef = useRef<HTMLButtonElement>(null)
+  const keyboardTreeTrigger = useRef(false)
   const closeDetails = useCallback(() => {
     if (!activeId) return
+    const focusWasInDetails = document.getElementById(DETAILS_PANEL_ID)?.contains(document.activeElement)
     setDetailsOpen(activeId, fullscreenDetails, false)
-    if (fullscreenDetails) requestAnimationFrame(() => document.getElementById('conversation-details-toggle')?.focus())
-  }, [activeId, fullscreenDetails])
+    if (fullscreenDetails || focusWasInDetails) requestAnimationFrame(() => {
+      if (keyboardTreeTrigger.current) treeButtonRef.current?.focus({preventScroll:true})
+      else frameRef.current?.querySelector<HTMLElement>('[data-layout-pane="chat"]')?.focus({preventScroll:true})
+      keyboardTreeTrigger.current = false
+    })
+  }, [activeId, fullscreenDetails, frameRef])
   const openDetails = useCallback(() => {
     const id = useChatStore.getState().activeId
     if (!id) return
@@ -120,10 +129,15 @@ export const App = () => {
     if (!fullscreenDetails) resetMobileDetails()
     setDetailsOpen(id, fullscreenDetails, true)
   }, [fullscreenDetails])
-  const toggleDetails = () => {
-    if (showDetails) closeDetails()
-    else openDetails()
-  }
+  const openTree = useCallback(() => {
+    selectCodePane('tree')
+    openDetails()
+  }, [openDetails])
+  const openTreeFromEdge = useCallback(() => {
+    keyboardTreeTrigger.current = false
+    openTree()
+  }, [openTree])
+  useRightEdgeSwipe(frameRef, session?.id, !detailsOpen && !searchEntry && !leftDrawerOpen, openTreeFromEdge)
   const consumedPreview = useRef(0)
   useLayoutEffect(() => {
     const apply = (signal: number) => {
@@ -153,8 +167,6 @@ export const App = () => {
 
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])
-  // 切换会话时停止朗读
-  useEffect(stopReadAloud, [activeId])
   // 移动端选中会话、切换布局后收起抽屉
   useEffect(closeMobileSider, [activeId, isMobile])
 
@@ -175,7 +187,15 @@ export const App = () => {
             {divider('left')}
           </div>
         ) : null}
-        <main className={styles.main} data-layout-pane="chat">
+        <main className={styles.main} data-layout-pane="chat" tabIndex={-1}>
+          {session ? <button ref={treeButtonRef} type="button" id="open-conversation-tree"
+            className={styles.treeKeyboardShortcut} aria-controls={showDetails ? DETAILS_PANEL_ID : undefined}
+            aria-expanded={showDetails} title={detailsLabels.title}
+            onClick={() => {
+              if (showDetails) { closeDetails(); return }
+              keyboardTreeTrigger.current = true
+              openTree()
+            }}><span>{detailsLabels.title}</span></button> : null}
           {saveError ? (
             <div className={styles.saveError} role="alert">
               <span>{t('sessionSaveFailed')}</span>
@@ -222,8 +242,6 @@ export const App = () => {
                 session={session}
                 streaming={streaming}
                 siderCollapsed={siderCollapsed}
-                detailsOpen={showDetails}
-                onToggleDetails={toggleDetails}
               />
             ) : (
               <Welcome />

@@ -30,6 +30,7 @@ import { hasImageCommand, stripImageCommand, IMAGE_COMMAND } from '../../service
 import { ImageCommandPill } from './ImageCommandPill.js'
 import { documentAccept, documentExtension, MINERU_MAX_BYTES, MINERU_SOURCE_LIMIT, useDocumentParsing } from '../../services/chat/documentParsing.js'
 import { isVisionImage, VISION_ACCEPT, VISION_MAX_FILE_MB, VISION_MAX_PAGES } from '../../services/chat/visionFiles.js'
+import { primeAutomaticReplyAudio } from '../../services/speech/autoRead.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { IconButton } from '../base/IconButton.js'
 import { Tooltip } from '../base/Tooltip.js'
@@ -225,8 +226,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       return
     }
     if (!registry && !ensureApiKey()) return
-    if (!sendMessage(sessionId)) return
     stopReadAloud()
+    if (!sendMessage(sessionId)) return
+    primeAutomaticReplyAudio()
     if (isMobile) {
       textareaRef.current?.blur()
     } else {

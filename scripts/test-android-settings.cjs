@@ -47,6 +47,7 @@ const server=http.createServer((req,res)=>{
           if(m.op==='status') return {ready:true,registry:true,officialKeyReady:true,epoch:'qa',mode:'official',format:'messages',model:'deepseek-flash'}
           if(m.op==='modelConnections')return {connections,legacy:{connectionId:'deepseek',modelId:'deepseek-flash'}}
           if(m.op==='location')return {status:'denied'}
+          if(m.op==='chatSyncConfig')return {}
           return null
         }}}}
       },f)
@@ -63,6 +64,24 @@ const server=http.createServer((req,res)=>{
         assert.equal(await dlg.locator('[data-section]').count(),0)
         assert.equal(await dlg.locator('[data-settings-category-back]').count(),1)
       }
+      const sections=['model','effort','interaction','advanced'].map(key=>dlg.getByTestId('conversation-'+key))
+      for (const section of sections) assert.equal(await section.getAttribute('open'),null)
+      const order=await dlg.locator('details[data-testid^="conversation-"]').evaluateAll(nodes=>nodes.map(n=>n.dataset.testid))
+      assert.deepEqual(order,['conversation-model','conversation-effort','conversation-interaction','conversation-advanced'])
+      if(f.name==='iphone'||f.name==='ipad') await page.screenshot({path:path.join(out,f.name+'-conversation-folded.png')})
+      await sections[2].locator('summary').click()
+      const speech=dlg.getByRole('switch',{name:'自动朗读回复'})
+      assert.equal(await speech.isChecked(),false)
+      await speech.click()
+      const consent=page.getByRole('dialog',{name:'开启自动朗读？'})
+      await consent.getByRole('button',{name:'开启朗读'}).click()
+      assert.equal(await speech.isChecked(),true)
+      if(f.name==='iphone'||f.name==='ipad') await page.screenshot({path:path.join(out,f.name+'-conversation-interaction.png')})
+      await speech.uncheck()
+      await sections[2].locator('summary').click()
+      await sections[0].locator('summary').click()
+      await sections[1].locator('summary').click()
+      if(f.name==='iphone'||f.name==='ipad') await page.screenshot({path:path.join(out,f.name+'-conversation-expanded.png')})
       const trigger=dlg.getByLabel('默认对话模型',{exact:true})
       assert.equal(await trigger.evaluate(n=>n.tagName),android?'BUTTON':'SELECT')
       if(android){
@@ -76,10 +95,10 @@ const server=http.createServer((req,res)=>{
         await page.keyboard.press('ArrowDown')
         await page.keyboard.press('Enter')
         assert.match(await trigger.innerText(),/示例模型 B/)
-        assert.equal(await popup.count(),0)
+        await popup.waitFor({state:'detached'})
         await trigger.click()
         assert.equal(await page.evaluate(()=>document.dispatchEvent(new Event('seekdeck:android-back',{cancelable:true}))),false)
-        assert.equal(await popup.count(),0)
+        await popup.waitFor({state:'detached'})
         assert.equal(await dlg.count(),1)
         // Check every Android category for native select leaks.
         for(const category of ['general','data','provider','search','documents','image','about','developer']){
