@@ -1,22 +1,13 @@
 import { SettingsDisclosure } from './SettingsDisclosure.js'
 import { useEffect, useRef, useState } from 'react'
-import { isAndroid, downloadNativeUpdate, sendNativeMessage, type UpdateProgress } from '../../services/api/nativeBridge.js'
-import { observeUpdateReceipt, useAppUpdateWatch } from '../../services/appUpdateWatch.js'
+import { isAndroid, type UpdateProgress } from '../../services/api/nativeBridge.js'
+import { checkAppUpdate, runAppUpdate, useAppUpdateTransfer, type UpdateResult, type UpdateError } from '../../services/appUpdateActions.js'
+import { useAppUpdateWatch } from '../../services/appUpdateWatch.js'
 import { useSettings } from '../../services/settings.js'
 import { Button } from '../base/Button.js'
 import styles from './Settings.module.css'
 
 const formatVersion = (version?: string, build?: string) => version ? build ? version + ' (Build ' + build + ')' : version : ''
-
-type Result = {
-  state: 'unavailable' | 'busy' | 'available' | 'latest' | 'incompatible' | 'error'
-  current?: string
-  currentBuild?: string
-  version?: string
-  build?: string
-  minOS?: string
-  notes?: string
-}
 
 const translations = {
   'zh-CN': {
@@ -72,6 +63,7 @@ export function AppUpdateSetting({ direct = false }: { direct?: boolean } = {}) 
   }
   const t = isAndroid ? {...base,...android} : base
   const local = useAppUpdateWatch()
+  const transferBusy = useAppUpdateTransfer(state => state.busy)
   const mounted = useRef(false)
   const running = useRef(false)
   const [checking, setChecking] = useState(false)
@@ -83,8 +75,8 @@ export function AppUpdateSetting({ direct = false }: { direct?: boolean } = {}) 
     const timer=window.setTimeout(()=>setStalled(true),1800)
     return ()=>window.clearTimeout(timer)
   },[downloading,progress])
-  const [result, setResult] = useState<Result>()
-  const [downloadStatus, setDownloadStatus] = useState<'integrity' | 'active' | 'failed'>()
+  const [result, setResult] = useState<UpdateResult>()
+  const [downloadStatus, setDownloadStatus] = useState<UpdateError>()
 
   async function check() {
     if (running.current) return
@@ -92,8 +84,8 @@ export function AppUpdateSetting({ direct = false }: { direct?: boolean } = {}) 
     setChecking(true)
     setDownloadStatus(undefined)
     try {
-      const next = await sendNativeMessage({ op: 'appUpdateCheck' }) as Result
-      if (mounted.current) setResult(next?.state ? next : { state: 'error' })
+      const next = await checkAppUpdate()
+      if (mounted.current) setResult(next)
     } catch {
       if (mounted.current) setResult({ state: 'error' })
     } finally {
@@ -110,7 +102,7 @@ export function AppUpdateSetting({ direct = false }: { direct?: boolean } = {}) 
     setStalled(false)
     setDownloadStatus(undefined)
     try {
-      const ok = await downloadNativeUpdate(result.version,result.build,sample=>{
+      const error = await runAppUpdate({version:result.version,build:result.build},sample=>{
         if (!mounted.current) return
         setStalled(false)
         setProgress(previous=>{
@@ -118,11 +110,7 @@ export function AppUpdateSetting({ direct = false }: { direct?: boolean } = {}) 
           return sample
         })
       })
-      if (!observeUpdateReceipt(ok) && mounted.current) setDownloadStatus('failed')
-    } catch (error) {
-      const detail = String(error)
-      if (mounted.current) setDownloadStatus(detail.includes('update-integrity') ? 'integrity'
-        : detail.includes('update-active-work') ? 'active' : 'failed')
+      if (error && mounted.current) setDownloadStatus(error)
     } finally {
       running.current = false
       if (mounted.current) setDownloading(false)
@@ -183,7 +171,7 @@ export function AppUpdateSetting({ direct = false }: { direct?: boolean } = {}) 
         <>
           {result.notes && <p className={styles.description}>{result.notes}</p>}
           <p className={styles.description}>{t.help}</p>
-          {!downloading && <Button size="m" variant="outlined" disabled={installing} onClick={() => void download()}>{t.download}</Button>}
+          {!downloading && <Button size="m" variant="outlined" disabled={installing || transferBusy} onClick={() => void download()}>{t.download}</Button>}
           {downloadStatus && <div className={styles.description} aria-live="polite">{t[downloadStatus]}</div>}
         </>
       )}

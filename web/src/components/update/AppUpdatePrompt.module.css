@@ -1,0 +1,31 @@
+.dialog {
+  box-sizing: border-box;
+  width: min(420px, calc(100vw - 36px));
+  max-height: calc(100dvh - max(32px, var(--app-safe-top, 0px)) - max(20px, var(--app-safe-bottom, 0px)));
+  padding: 23px;
+  border: 1px solid var(--dsw-alias-border-inverted);
+  border-radius: 22px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 16px 48px #0003;
+  overflow: auto;
+}
+.dialog::backdrop { background: #0006; }
+:global([data-ds-dark-theme]) .dialog::backdrop { background: #0009; }
+.title { margin: 0; font-size: 1.125rem; line-height: 1.45; }
+.version { margin: 6px 0 14px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
+.notes {
+  max-height: min(28dvh, 210px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-base);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: .875rem;
+  line-height: 1.48;
+}
+.description { color: var(--dsw-alias-label-secondary); font-size: .8125rem; line-height: 1.45; }
+.progress { width: 100%; height: 8px; accent-color: var(--dsw-alias-button-primary-fill); }
+.footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 14px; }

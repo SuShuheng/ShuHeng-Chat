@@ -22,6 +22,7 @@ import { SessionView } from '../components/session/SessionView.js'
 import { SessionDeletionDialog } from '../components/session/SessionDeletionDialog.js'
 import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
+import { AppUpdatePrompt } from '../components/update/AppUpdatePrompt.js'
 import { startAppUpdateWatch } from '../services/appUpdateWatch.js'
 import { isAndroid, isNative } from '../services/api/nativeBridge.js'
 import { ensureApiKey } from '../components/settings/settingsDialogState.js'
@@ -276,6 +277,7 @@ export const App = () => {
       </div>
       <SettingsDialog />
       <SessionDeletionDialog />
+      <AppUpdatePrompt ready={ready && androidChatSettled} />
       <Toast />
     </>
   )
