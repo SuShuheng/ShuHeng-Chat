@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
-const [assets, executablePath] = process.argv.slice(2)
+const [assets, executablePath, shots] = process.argv.slice(2)
 const root = path.resolve(assets)
 const mime = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.png':'image/png', '.svg':'image/svg+xml', '.woff2':'font/woff2', '.ttf':'font/ttf' }
 const server = http.createServer((req,res) => {
@@ -21,17 +21,22 @@ const server = http.createServer((req,res) => {
   let browser
   try {
     browser = await chromium.launch({executablePath,headless:true})
-    for (const mobile of [true,false]) {
+    if (shots) fs.mkdirSync(shots, {recursive:true})
+    for (const [mobile, android] of [[true,false],[false,false],[true,true],[false,true]]) {
       const page = await browser.newPage({viewport:mobile ? {width:390,height:844}:{width:1080,height:760},
         locale:'zh-CN',isMobile:mobile,hasTouch:mobile})
       const errors=[]
       page.on('pageerror', e=>errors.push(e.message))
       await page.route('**/*', route=>route.request().url().startsWith(url+'/')?route.continue():route.abort())
-      await page.addInitScript(() => {
+      await page.addInitScript(({android, mobile}) => {
+        if (android) {
+          window.seekDeckAndroid = true
+          window.seekDeckAndroidSmallestWidth = mobile ? 390 : 800
+        }
         window.webkit={messageHandlers:{seekDeck:{postMessage:async msg=>msg.op==='status'
           ? {ready:true,mode:'official',format:'messages',model:'deepseek-flash',epoch:'mock',officialKeyReady:true}
           : {status:'denied'}}}}
-      })
+      }, {android, mobile})
       await page.goto(url)
       await page.evaluate(async () => {
         const db = await new Promise((resolve,reject)=>{
@@ -72,19 +77,68 @@ const server = http.createServer((req,res) => {
       await page.reload()
       await open()
       await row('parent').getByRole('button',{name:'主线对话',exact:true}).click()
-      const branchButton=page.getByRole('button',{name:'新建分支',exact:true})
+      const branchButton=page.getByRole('button',{name:android?'分支':'新建分支',exact:true})
       const graph=page.locator('#open-conversation-tree')
+      const pane=page.locator('#conversation-details')
+      const mode=android?(mobile?'Android-phone':'Android-tablet'):(mobile?'iPhone':'iPad')
       await branchButton.waitFor()
-      assert.equal(await graph.count(),1)
+      assert.equal(await graph.count(),android?0:1)
       assert.equal(await page.locator('#conversation-details-toggle').count(),0,'no visible legacy tree button')
-      assert.equal(await graph.getAttribute('aria-expanded'),'false')
+      if (!android) assert.equal(await graph.getAttribute('aria-expanded'),'false')
       assert.equal(await branchButton.evaluate(el=>Boolean(el.closest('[role=dialog]'))),false)
       const box=await branchButton.boundingBox()
       assert(box && box.x > (mobile ? 200 : 850) && box.y < 100)
-      await branchButton.evaluate(el=>{el.click();el.click()})
+      if (android) {
+        const menu=page.getByRole('menu',{name:'分支',exact:true})
+        const view=menu.getByRole('menuitem',{name:'查看树状图'})
+        const create=menu.getByRole('menuitem',{name:'新建分支'})
+        // The app must not take the Android edge gesture, even when the OS lets it through.
+        const cancelled=await page.evaluate(()=>{
+          const el=document.querySelector('[data-layout-pane="chat"]')
+          const start=innerWidth-3
+          const t=x=>new Touch({identifier:91,target:el,clientX:x,clientY:210})
+          el.dispatchEvent(new TouchEvent('touchstart',{touches:[t(start)],bubbles:true,cancelable:true}))
+          el.dispatchEvent(new TouchEvent('touchmove',{touches:[t(start-90)],bubbles:true,cancelable:true}))
+          const ended=el.dispatchEvent(new TouchEvent('touchend',{changedTouches:[t(start-90)],bubbles:true,cancelable:true}))
+          return !ended
+        })
+        assert.equal(cancelled,false)
+        assert.equal(await pane.count(),0)
+        await branchButton.click()
+        assert.equal(await branchButton.getAttribute('aria-expanded'),'true')
+        assert.deepEqual(await menu.getByRole('menuitem').allTextContents(),['查看树状图','新建分支'])
+        await view.focus()
+        await page.keyboard.press('ArrowDown')
+        assert.equal(await create.evaluate(el=>el===document.activeElement),true)
+        await page.keyboard.press('Escape')
+        await menu.waitFor({state:'hidden'})
+        assert.equal(await branchButton.evaluate(el=>el===document.activeElement),true)
+        await branchButton.click()
+        const handled=await page.evaluate(()=>!document.dispatchEvent(new Event('seekdeck:android-back',{cancelable:true})))
+        assert.equal(handled,true)
+        await menu.waitFor({state:'hidden'})
+        await branchButton.click()
+        await page.getByRole('main').getByText('已保存的源会话回答').click({position:{x:3,y:3}})
+        await menu.waitFor({state:'hidden'})
+        await branchButton.click()
+        if(shots)await page.screenshot({path:path.join(shots,mode+'-branch-menu.png'),animations:'disabled'})
+        await view.click()
+        await menu.waitFor({state:'hidden'})
+        await pane.waitFor()
+        assert.equal(await pane.getByRole('tab',{name:'分支图'}).getAttribute('aria-selected'),'true')
+        if(shots)await page.screenshot({path:path.join(shots,mode+'-branch-tree.png'),animations:'disabled'})
+        await pane.getByRole('button',{name:'关闭右侧面板'}).click()
+        await pane.waitFor({state:'hidden'})
+        await page.waitForFunction(()=>document.activeElement?.id==='conversation-branch-menu')
+        await branchButton.click()
+        await create.evaluate(el=>{el.click();el.click()})
+      } else {
+        await branchButton.evaluate(el=>{el.click();el.click()})
+      }
       await page.getByRole('main').getByText('主线对话 · 分支',{exact:true}).waitFor()
       await page.getByText('已保存的源会话回答',{exact:true}).waitFor()
-      assert.equal(await graph.getAttribute('aria-expanded'),'false')
+      if (!android) assert.equal(await graph.getAttribute('aria-expanded'),'false')
+      if (shots && !android) await page.screenshot({path:path.join(shots,mode+'-branch-unchanged.png'),animations:'disabled'})
       await open()
       const active=page.locator('[data-session-id] button[aria-current=page]')
       assert.equal(await active.innerText(),'主线对话 · 分支')
@@ -92,7 +146,7 @@ const server = http.createServer((req,res) => {
       const newIds=(await list()).filter(([id])=>!['parent','child-a','child-b','grandchild','other'].includes(id))
       assert.equal(newIds.length,1)
       assert.deepEqual(errors,[])
-      console.log('PASS conversation-header branch action, separate graph, inherited context and duplicate guard: '+(mobile?'iPhone':'iPad'))
+      console.log('PASS conversation-header branch action, separate graph, inherited context and duplicate guard: '+mode)
       await page.close()
     }
   } finally {if(browser)await browser.close();server.close()}

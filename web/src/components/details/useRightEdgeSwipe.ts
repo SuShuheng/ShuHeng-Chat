@@ -14,7 +14,7 @@ const blocked = () =>
 
 const ignore = 'input, textarea, select, [contenteditable]:not([contenteditable=false]), pre, canvas, iframe, [data-right-pane-grip]'
 
-/** The outer Android system Back region may intercept; the usable band also extends inside it. */
+/** In-app touch opening; Android uses its visible branch menu instead. */
 export function useRightEdgeSwipe(
   frameRef: RefObject<HTMLDivElement>,
   sessionId: string | undefined,

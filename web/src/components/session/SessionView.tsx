@@ -16,16 +16,18 @@ export const SessionView = ({
   session,
   streaming,
   siderCollapsed,
+  onViewTree,
 }: {
   session: Session
   streaming: boolean
   siderCollapsed: boolean
+  onViewTree: () => void
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
   const title = session.title || t('untitledChat')
   const speech = <AutoReadButton narrow={isMobile} />
-  const branch = <CreateBranchButton key={session.id} sessionId={session.id} narrow={isMobile} />
+  const branch = <CreateBranchButton key={session.id} sessionId={session.id} narrow={isMobile} onViewTree={onViewTree} />
   return (
     <div className={styles.view}>
       {isMobile ? (

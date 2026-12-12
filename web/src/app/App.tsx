@@ -17,12 +17,13 @@ import { ConversationDetails, DETAILS_PANEL_ID } from '../components/details/Con
 import { useDetailsLabels } from '../components/details/detailsLabels.js'
 import { useRightEdgeSwipe } from '../components/details/useRightEdgeSwipe.js'
 import { resetMobileDetails, setDetailsOpen, useDetailsState } from '../components/details/detailsState.js'
+import { ANDROID_BRANCH_BUTTON_ID } from '../components/session/CreateBranchButton.js'
 import { SessionView } from '../components/session/SessionView.js'
 import { SessionDeletionDialog } from '../components/session/SessionDeletionDialog.js'
 import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
 import { startAppUpdateWatch } from '../services/appUpdateWatch.js'
-import { isNative } from '../services/api/nativeBridge.js'
+import { isAndroid, isNative } from '../services/api/nativeBridge.js'
 import { ensureApiKey } from '../components/settings/settingsDialogState.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
 import { Toast } from '../components/base/Toast.js'
@@ -116,7 +117,10 @@ export const App = () => {
     const focusWasInDetails = document.getElementById(DETAILS_PANEL_ID)?.contains(document.activeElement)
     setDetailsOpen(activeId, fullscreenDetails, false)
     if (fullscreenDetails || focusWasInDetails) requestAnimationFrame(() => {
-      if (keyboardTreeTrigger.current) treeButtonRef.current?.focus({preventScroll:true})
+      if (keyboardTreeTrigger.current) {
+        const trigger = isAndroid ? document.getElementById(ANDROID_BRANCH_BUTTON_ID) : treeButtonRef.current
+        trigger?.focus({preventScroll:true})
+      }
       else frameRef.current?.querySelector<HTMLElement>('[data-layout-pane="chat"]')?.focus({preventScroll:true})
       keyboardTreeTrigger.current = false
     })
@@ -137,7 +141,11 @@ export const App = () => {
     keyboardTreeTrigger.current = false
     openTree()
   }, [openTree])
-  useRightEdgeSwipe(frameRef, session?.id, !detailsOpen && !searchEntry && !leftDrawerOpen, openTreeFromEdge)
+  const openTreeFromButton = useCallback(() => {
+    keyboardTreeTrigger.current = true
+    openTree()
+  }, [openTree])
+  useRightEdgeSwipe(frameRef, session?.id, !isAndroid && !detailsOpen && !searchEntry && !leftDrawerOpen, openTreeFromEdge)
   const consumedPreview = useRef(0)
   useLayoutEffect(() => {
     const apply = (signal: number) => {
@@ -188,13 +196,12 @@ export const App = () => {
           </div>
         ) : null}
         <main className={styles.main} data-layout-pane="chat" tabIndex={-1}>
-          {session ? <button ref={treeButtonRef} type="button" id="open-conversation-tree"
+          {session && !isAndroid ? <button ref={treeButtonRef} type="button" id="open-conversation-tree"
             className={styles.treeKeyboardShortcut} aria-controls={showDetails ? DETAILS_PANEL_ID : undefined}
             aria-expanded={showDetails} title={detailsLabels.title}
             onClick={() => {
               if (showDetails) { closeDetails(); return }
-              keyboardTreeTrigger.current = true
-              openTree()
+              openTreeFromButton()
             }}><span>{detailsLabels.title}</span></button> : null}
           {saveError ? (
             <div className={styles.saveError} role="alert">
@@ -242,6 +249,7 @@ export const App = () => {
                 session={session}
                 streaming={streaming}
                 siderCollapsed={siderCollapsed}
+                onViewTree={openTreeFromButton}
               />
             ) : (
               <Welcome />
