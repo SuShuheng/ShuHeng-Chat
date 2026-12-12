@@ -1,3 +1,5 @@
+import { SettingsSelect } from './SettingsSelect.js'
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {useTranslate,type TranslationKey} from '../../i18n/index.js'
 import {hasChatSync,requestChatSync,saveSyncPrefs,syncConnection,useChatSync,validateSyncConnection,changeSyncEndpoint,revealSyncSecret,type SyncConnection} from '../../services/chat/sync/runtime.js'
@@ -149,8 +151,7 @@ export const ChatSyncSettings=()=>{
     finally{setWorking(false)}
   }
   if(!hasChatSync)return null
-  return <details className={styles.advanced} data-dav-advanced>
-    <summary>{t('davAdvanced')}</summary>
+  return <SettingsDisclosure heading={t('davAdvanced')} data-dav-advanced>
     <section className={styles.content} aria-label={t('davTitle')}>
       <label className={styles.line}><strong>{t('davTitle')}</strong>
         <SettingsSwitch aria-label={t('davTitle')} checked={on} disabled={!ready||working}
@@ -172,10 +173,10 @@ export const ChatSyncSettings=()=>{
             spellCheck={false} placeholder={t('davDirectoryExample')}
             onChange={e=>fieldChange('directory',e.target.value)}
             onBlur={e=>void saveField('directory',e.currentTarget.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.blur()}}}/></label>
-          <details className={styles.help}><summary>{t('davFieldHelp')}</summary>
+          <SettingsDisclosure heading={t('davFieldHelp')}>
             {configured&&<p>{t('davAutoSaveHelp')}</p>}
             <p>{t('davDirectoryHint')}</p><p>{t('davAddressHint')}</p>
-          </details>
+          </SettingsDisclosure>
           <label>{t('davUsername')}<input value={user} maxLength={256} autoComplete="username"
             readOnly={configured} onChange={e=>edit({user:e.target.value})}/></label>
           <label>{t('davPassword')}<SettingsSecret aria-label={t('davPassword')} value={password} maxLength={4096} autoComplete="off"
@@ -203,14 +204,14 @@ export const ChatSyncSettings=()=>{
           {s.last&&<p>{t('davLast',{time:new Date(s.last).toLocaleString()})}</p>}
         </>}
         <label className={styles.line}>{t('davInterval')}
-          <select value={s.interval} onChange={e=>saveSyncPrefs({interval:Number(e.target.value) as Interval})}>
+          <SettingsSelect aria-label={t('davInterval')} value={s.interval} onValueChange={picked=>saveSyncPrefs({interval:Number(picked) as Interval})}>
             {intervalSeconds.map(n=><option key={n} value={n}>{n<60?t('davSeconds',{n}):t('davMinutes',{n:n/60})}</option>)}
-          </select>
+          </SettingsSelect>
         </label>
         <label className={styles.line}>{t('davSidebar')}<SettingsSwitch checked={s.show}
           onChange={e=>saveSyncPrefs({show:e.target.checked})}/></label>
         {(issue||s.error)&&<p role="alert" className={styles.error}>{t(issue==='dav-offline'?'davTestOffline':problems[issue||s.error||'']??'davUnavailable')}</p>}
       </>}
     </section>
-  </details>
+  </SettingsDisclosure>
 }

@@ -106,6 +106,7 @@ const fixtures = [
         if(fixture.phone) await page.getByRole('button',{name:'打开边栏'}).click()
         await page.getByRole('button',{name:'设置',exact:true}).click()
         await page.getByRole(fixture.phone?'button':'tab',{name:'文档解析',exact:true}).click()
+        await page.getByTestId('document-parsing-group').locator(':scope > summary').click()
         return page.getByTestId('document-parsing-settings').getByRole('switch')
       }
       await page.goto(url)

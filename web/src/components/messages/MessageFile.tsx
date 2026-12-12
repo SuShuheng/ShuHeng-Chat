@@ -28,9 +28,11 @@ const useUploadState = (file: FileAttachment) =>
  */
 export const MessageFile = ({
   file,
+  sessionId,
   onRetry,
 }: {
   file: FileAttachment
+  sessionId: string
   /** 本条消息补传失败且可重试时提供 */
   onRetry: (() => void) | null
 }) => {
@@ -122,7 +124,7 @@ export const MessageFile = ({
           aria-label={file.name} title={file.name} onClick={() => setViewing(true)}>
           {preview}
         </button>
-        {viewing ? <AttachmentImageViewer key={url} file={file} url={url} onClose={() => {
+        {viewing ? <AttachmentImageViewer key={url} file={file} url={url} sessionId={sessionId} onClose={() => {
           setViewing(false)
           requestAnimationFrame(() => trigger.current?.focus())
         }}/>: null}

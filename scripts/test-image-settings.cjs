@@ -65,8 +65,8 @@ const sizes = [
         const categories=modal.getByRole(phone?'navigation':'tablist',{name:'设置',exact:true})
         const category=(name)=>categories.getByRole(phone?'button':'tab',{name,exact:true})
         const general=modal.getByRole('radiogroup')
-        const image=modal.getByRole('region',{name:'生图',exact:true})
-        assert.equal(await general.count(),phone?0:1,'iPhone chooser should not mount General; iPad should')
+        const image=modal.getByTestId('image-generation-group')
+        assert.equal(await general.count(),0,'General option groups begin folded')
         assert.equal(await image.count(),0)
         assert.equal(await modal.getByTestId('app-update').count(),0,'General no longer contains App Update')
         assert.equal(await categories.evaluate(node=>getComputedStyle(node.parentElement).flexDirection),phone?'column':'row')
@@ -83,6 +83,7 @@ const sizes = [
           assert.equal(await category('对话').evaluate(node=>node===document.activeElement),true)
         } else assert.equal(await category('对话').getAttribute('aria-selected'),'true')
         await category('生图').click()
+        await image.locator(':scope > summary').click()
         if(out && !fs.existsSync(path.join(out,'ImageSettings-'+label+'.png'))) {
           await page.screenshot({path:path.join(out,'ImageSettings-'+label+'.png')})
         }

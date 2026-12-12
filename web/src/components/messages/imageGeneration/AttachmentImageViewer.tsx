@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { isNative, sendNativeMessage } from '../../../services/api/nativeBridge.js'
+import { quoteChatImage } from '../../../services/chat/quoteImage.js'
+import { useTranslate } from '../../../i18n/index.js'
 import { loadFile } from '../../../services/chat/db.js'
 import { getFileViewType } from '../../../services/attachments.js'
 import type { FileAttachment } from '../../../services/chat/types.js'
@@ -18,10 +20,10 @@ const readDataURL = (blob: Blob) => new Promise<string>((resolve, reject) => {
   reader.readAsDataURL(blob)
 })
 
-export function AttachmentImageViewer({ file, url, onClose }: {
-  file: FileAttachment; url: string; onClose: () => void
+export function AttachmentImageViewer({ file, url, sessionId, onClose }: {
+  file: FileAttachment; url: string; sessionId: string; onClose: () => void
 }) {
-  const t = useImageLabels(), l = useViewerLabels()
+  const t = useImageLabels(), l = useViewerLabels(), translate = useTranslate()
   const dialog = useRef<HTMLDialogElement>(null)
   const {pointerProps,imageProps,view,zoom,reset} = useImageViewport(() => {})
   const [busy,setBusy] = useState(false)
@@ -89,6 +91,19 @@ export function AttachmentImageViewer({ file, url, onClose }: {
         </div>
       </header>
       <div className={styles.pager} data-image-viewer-zoom role="group" aria-label={l.zoom}>
+        {isNative&&type!=='image/svg+xml'&&<button className={styles.share} type="button" disabled={busy}
+          onClick={async()=>{
+            setBusy(true); setStatus(undefined); setError(undefined)
+            try {
+              const result=await quoteChatImage(sessionId,async()=>{
+                const original=await loadFile(file.id)
+                if (!original) return undefined
+                return original.type ? original : original.slice(0,original.size,file.mimeType||type)
+              })
+              if ('error' in result) setError(translate(result.error.key,result.error.params))
+              else if (result.added) onClose()
+            } finally {setBusy(false)}
+          }}>{l.quote}</button>}
         <button className={styles.circle} type="button" aria-label={t.zoomOut} disabled={view.scale<=1} onClick={()=>zoom(1/1.35)}><ImageGlyph name="minus"/></button>
         <button className={styles.circle} type="button" aria-label={t.reset} disabled={view.scale<=1} onClick={reset}><ImageGlyph name="reset"/></button>
         <button className={styles.circle} type="button" aria-label={t.zoomIn} disabled={view.scale>=6} onClick={()=>zoom(1.35)}><ImageGlyph name="plus"/></button>

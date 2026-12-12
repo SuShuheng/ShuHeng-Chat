@@ -58,7 +58,10 @@ const server = http.createServer((req,res) => {
       if(phone) await page.getByRole('button',{name:'打开边栏'}).click()
       await page.getByRole('button',{name:'设置',exact:true}).click()
       const cell = page.getByTestId('app-update')
-      const viewAbout = () => page.getByRole(phone?'button':'tab',{name:'关于应用',exact:true}).click()
+      const viewAbout = async () => {
+        await page.getByRole(phone?'button':'tab',{name:'关于应用',exact:true}).click()
+        await cell.locator('summary').click()
+      }
       assert.equal(await cell.count(),0,'App Update is absent from initial chooser or General')
       await viewAbout()
       await cell.getByText('发现新版本 0.1.7 (Build 10)').waitFor()

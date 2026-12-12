@@ -100,12 +100,41 @@ const server=http.createServer((req,res)=>{
         assert.equal(await page.evaluate(()=>document.dispatchEvent(new Event('seekdeck:android-back',{cancelable:true}))),false)
         await popup.waitFor({state:'detached'})
         assert.equal(await dlg.count(),1)
-        // Check every Android category for native select leaks.
-        for(const category of ['general','data','provider','search','documents','image','about','developer']){
-          if(f.compact)await dlg.locator('[data-settings-category-back]').click()
-          await dlg.locator('[data-section="'+category+'"]').click()
-          assert.equal(await dlg.locator('select').count(),0,category)
+      }
+      const groups={
+        general:['general-appearance','general-voice-location'],
+        data:['data-chat-history','data-cleanup'],
+        provider:['model-providers-group'],
+        search:['search-routing-group'],
+        documents:['document-parsing-group'],
+        image:['image-generation-group'],
+        about:['app-update'],
+        developer:['developer-mode-group'],
+      }
+      for(const [category,ids] of Object.entries(groups)){
+        if(f.compact)await dlg.locator('[data-settings-category-back]').click()
+        await dlg.locator('[data-section="'+category+'"]').click()
+        for(const id of ids){
+          const fold=dlg.getByTestId(id)
+          await fold.waitFor()
+          assert.equal(await fold.evaluate(n=>n.tagName),'DETAILS',category)
+          assert.notEqual(await fold.getAttribute('data-settings-disclosure'),null,category)
+          const body=fold.locator(':scope > .settings-disclosure-body')
+          const summary=fold.locator(':scope > summary')
+          const opened=await fold.evaluate(n=>n.open)
+          assert.equal(opened,false,category+' starts folded')
+          assert.equal(await body.isVisible(),opened,category)
+          await summary.focus()
+          await page.keyboard.press('Enter')
+          assert.equal(await body.isVisible(),!opened,category)
+          await summary.click()
+          assert.equal(await body.isVisible(),opened,category)
         }
+        if(android)assert.equal(await dlg.locator('select').count(),0,category)
+        if(category==='general'&&(f.name==='iphone'||f.name==='ipad'))
+          await page.screenshot({path:path.join(out,f.name+'-general-folds.png')})
+        if(category==='data'&&(f.name==='iphone'||f.name==='ipad'))
+          await page.screenshot({path:path.join(out,f.name+'-data-folds.png')})
       }
       if(f.compact){
         await dlg.locator('[data-settings-category-back]').click()

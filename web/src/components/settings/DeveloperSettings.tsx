@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import {SettingsSwitch} from './SettingsControls.js'
 import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
@@ -58,7 +59,7 @@ export const DeveloperSettings = () => {
   }
   const entries=[...snapshot.entries].reverse().filter(entry=>!onlyErrors||isError(entry))
   return <section className={styles.section} data-testid="developer-settings">
-    <h2>{t('developerTab')}</h2>
+    <SettingsDisclosure heading={t('developerMode')} data-testid="developer-mode-group">
     <label className={styles.connectionCard}>
       <span className={styles.modelIdentity}>
         <strong>{t('developerMode')}</strong>
@@ -68,11 +69,12 @@ export const DeveloperSettings = () => {
         aria-describedby="developer-retention" checked={snapshot.enabled} disabled={!ready||busy}
         onChange={e=>void action('diagnosticSetEnabled',e.currentTarget.checked)} />
     </label>
-    {failed&&<p className={styles.detail} role="alert">{t('developerLogError')}</p>}
     {failed&&!ready&&<Button variant="outlined" size="m" disabled={busy} onClick={()=>void action('refresh')}>{t('developerRefresh')}</Button>}
-    {snapshot.enabled&&<section className={logStyles.panel} aria-label={t('developerLogs')}>
-      <div className={logStyles.header}><h3>{t('developerLogs')}</h3><span>{snapshot.entries.length} / 300</span></div>
-      <p className={styles.detail}>{t('developerPrivacy')}</p>
+    </SettingsDisclosure>
+    {failed&&<p className={styles.detail} role="alert">{t('developerLogError')}</p>}
+    {snapshot.enabled&&<SettingsDisclosure heading={t('developerLogs')} detail={snapshot.entries.length+' / 300'} data-testid="developer-log-group">
+      <section className={logStyles.panel} aria-label={t('developerLogs')}>
+    <p className={styles.detail}>{t('developerPrivacy')}</p>
       <div className={logStyles.actions}>
         <label className={logStyles.filter}><SettingsSwitch checked={onlyErrors} onChange={e=>setOnlyErrors(e.currentTarget.checked)} />{t('developerErrorsOnly')}</label>
         <Button variant="outlined" size="m" disabled={busy} onClick={()=>void action('refresh')}>{t('developerRefresh')}</Button>
@@ -90,6 +92,7 @@ export const DeveloperSettings = () => {
           <div><strong>{entry.area}.{entry.event}</strong> {summary(entry)&&<code>{summary(entry)}</code>}</div>
         </li>)}
       </ol> : <p className={styles.detail}>{t('developerLogsEmpty')}</p>}
-    </section>}
+    </section>
+    </SettingsDisclosure>}
   </section>
 }

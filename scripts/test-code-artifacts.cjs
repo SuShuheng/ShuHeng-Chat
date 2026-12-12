@@ -107,6 +107,36 @@ const server = http.createServer((req,res) => {
     await drawing.getByRole('button',{name:'分享',exact:true}).click()
     await page.getByRole('menuitem',{name:'复制图像',exact:true}).click()
     await page.waitForFunction(()=>window.ops.some(x=>x.op==='codeArtifactCopyImage'))
+    const beforeQuote=await page.evaluate(()=>window.bridgeRequests.length)
+    await drawing.getByRole('button',{name:'分享',exact:true}).click()
+    await page.getByRole('menuitem',{name:'引用到下一轮',exact:true}).click()
+    const quoted=page.locator('[title="image-reference.png"]')
+    await quoted.getByRole('img',{name:'image-reference.png'}).waitFor()
+    assert.equal(await page.evaluate(()=>window.bridgeRequests.length),beforeQuote,'reference stages a draft without sending')
+    await quoted.getByRole('button',{name:'删除',exact:true}).click()
+    await quoted.waitFor({state:'detached'})
+    const sourceRow=await page.locator('[data-session-id]').first().getAttribute('data-session-id')
+    assert(sourceRow)
+    await page.evaluate(()=>{
+      const real=HTMLCanvasElement.prototype.toBlob
+      HTMLCanvasElement.prototype.toBlob=function(...args){
+        HTMLCanvasElement.prototype.toBlob=real
+        window.finishDelayedSvgQuote=()=>real.apply(this,args)
+      }
+    })
+    await drawing.getByRole('button',{name:'分享',exact:true}).click()
+    await page.getByRole('menuitem',{name:'引用到下一轮',exact:true}).click()
+    await page.waitForFunction(()=>window.finishDelayedSvgQuote)
+    await page.getByRole('button',{name:'开启新对话',exact:true}).click()
+    await drawing.waitFor({state:'detached'})
+    await page.locator('[data-session-id='+JSON.stringify(sourceRow)+']').click()
+    await drawing.waitFor()
+    await composer.fill('新草稿不应自动附带旧图片')
+    await page.evaluate(()=>window.finishDelayedSvgQuote())
+    await page.waitForTimeout(300)
+    assert.equal(await quoted.count(),0,'stale A to B to A conversion does not change the new draft')
+    await composer.fill('')
+
     await drawing.getByRole('button',{name:'源码',exact:true}).click()
     await drawing.getByText(/<foreignObject/, {exact:false}).first().waitFor()
     const python=page.locator('.md-code-block').filter({hasText:'python'}).first()

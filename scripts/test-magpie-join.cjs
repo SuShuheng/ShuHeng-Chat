@@ -55,6 +55,7 @@ const fixtures = [
       if(options.isMobile) await page.getByRole('button',{name:'打开边栏'}).click()
       await page.getByRole('button',{name:'设置',exact:true}).click()
       await page.getByRole('tab',{name:'模型',exact:true}).click()
+      await page.getByTestId('model-providers-group').locator(':scope > summary').click()
       await page.getByRole('button',{name:/Magpie API/}).click()
       await page.getByText('通过 Join 登录',{exact:true}).click()
       const base=page.getByLabel('Magpie 服务域名或 IP:端口',{exact:true})

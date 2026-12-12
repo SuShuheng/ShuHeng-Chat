@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import { SettingsSelect } from './SettingsSelect.js'
 import { useState, useSyncExternalStore } from 'react'
 import { useAutoReadConsent } from '../session/AutoReadConsent.js'
@@ -16,15 +17,14 @@ function ConversationInteractionSettings() {
   const t = useModelText()
   const { request, permissionDialog } = useAutoReadConsent()
   const autoRead = useSyncExternalStore(subscribeAutoReadEnabled, readAutoReadEnabled)
-  return <details className={ui.details} data-testid="conversation-interaction">
-    <summary>{t('interactionSection')}</summary>
+  return <SettingsDisclosure heading={t('interactionSection')} data-testid="conversation-interaction">
     <label className={ui.row}>
       {t('autoReadReplies')}
       <SettingsSwitch checked={autoRead} onChange={event => request(event.currentTarget.checked)} />
     </label>
     <p className={ui.detail}>{t('autoReadRepliesHint')}</p>
     {permissionDialog}
-  </details>
+  </SettingsDisclosure>
 }
 
 export const ConversationSettings = ({ showModels }: { showModels: () => void }) => {
@@ -59,8 +59,7 @@ export const ConversationSettings = ({ showModels }: { showModels: () => void })
   }
   return <section className={ui.section}>
     <h2>{t('conversation')}</h2>
-    <details className={ui.details} data-testid="conversation-model">
-      <summary>{t('modelSection')}</summary>
+    <SettingsDisclosure heading={t('modelSection')} data-testid="conversation-model">
       <label className={ui.field}>
         {t('modelDefault')}
         <SettingsSelect aria-label={t('modelDefault')} value={selected} onValueChange={picked => {
@@ -102,9 +101,8 @@ export const ConversationSettings = ({ showModels }: { showModels: () => void })
       <p className={ui.detail}>{t('titleModelNote')}</p>
       {!state.favorites.length ? <div className={ui.row}><span>{t('modelFavoriteFirst')}</span>
         <Button size="m" variant="outlined" onClick={showModels}>{t('models')}</Button></div> : null}
-    </details>
-    <details className={ui.details} data-testid="conversation-effort">
-      <summary>{t('effortSection')}</summary>
+    </SettingsDisclosure>
+    <SettingsDisclosure heading={t('effortSection')} data-testid="conversation-effort">
       {selection && config ? <>
         {state.favorites.some(item => !sameBinding(item, binding)) ? <label className={ui.field}>
           {t('effortModel')}
@@ -137,7 +135,7 @@ export const ConversationSettings = ({ showModels }: { showModels: () => void })
         {model?.efforts === undefined ? <p className={ui.detail}>{t('effortUnknown')}</p> : null}
         {config.canDisableThinking ? <p className={ui.detail}>{t('closeThinking')}</p> : null}
       </> : <p className={ui.detail}>{t('modelFavoriteFirst')}</p>}
-    </details>
+    </SettingsDisclosure>
     <ConversationInteractionSettings />
     <ConversationAdvancedSettings />
   </section>

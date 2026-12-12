@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import {SettingsSecret} from './SettingsControls.js'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
@@ -190,8 +191,7 @@ const OfficialKeySetup = () => {
     return () => { live = false }
   }, [])
   return (
-    <details className={ui.account}>
-      <summary>{t('providerKeySetup')}</summary>
+    <SettingsDisclosure heading={t('providerKeySetup')}>
       <label className={ui.field}>
         {t('providerKeyDevice')}
         <input type="text" placeholder={fallback} maxLength={32} value={device}
@@ -210,6 +210,6 @@ const OfficialKeySetup = () => {
       <a className={ui.link} href="https://platform.deepseek.com/api_keys" rel="noreferrer">{t('providerKeyLink')}</a>
       <p className={styles.description}>{t('providerKeySetupDetails')}</p>
       <p className={styles.description}>{t('providerKeySetupScope')}</p>
-    </details>
+    </SettingsDisclosure>
   )
 }

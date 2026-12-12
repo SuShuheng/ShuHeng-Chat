@@ -1,6 +1,9 @@
+import { useTranslate } from '../../../i18n/index.js'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { isNative, sendNativeMessage } from '../../../services/api/nativeBridge.js'
 import type { ImageJob } from '../../../services/chat/imageJobs.js'
+import { quoteChatImage } from '../../../services/chat/quoteImage.js'
+import { chatRasterBlob } from '../../../services/chat/visionFiles.js'
 import { editImageInChat, retryImageJob } from '../../../services/chat/store.js'
 import { ImageMaskEditor } from './ImageMaskEditor.js'
 import { ImageGlyph } from './ImageGlyph.js'
@@ -18,7 +21,9 @@ const imageData = /^data:image\/(png|jpeg|webp);base64,/iu
 
 export function ImageReply({ sessionId, job, busy, presentationOnly=false }: { sessionId: string; job: ImageJob; busy: boolean; presentationOnly?:boolean }) {
   const t = useImageLabels()
+  const translate = useTranslate()
   const l = useViewerLabels()
+  const [quoting,setQuoting] = useState(false)
   const reason = job.error === 'image-auth' || job.error === 'image-not-configured' ? t.auth :
     job.error === 'image-quota' ? t.quota : job.error === 'image-model' ? t.model :
     job.error === 'image-rate' ? t.rate :
@@ -257,6 +262,14 @@ export function ImageReply({ sessionId, job, busy, presentationOnly=false }: { s
               <button type="button" onClick={()=>void shareFile(selected)}>{l.shareImage}</button>
               {!presentationOnly&&<button type="button" onClick={()=>setMenu('prompt')}>{l.sharePrompt}</button>}
             </>:<>
+              {isNative&&<button type="button" disabled={quoting} onClick={async()=>{
+                setQuoting(true)
+                try {
+                  const result=await quoteChatImage(sessionId,async()=>chatRasterBlob(selected.dataUrl,18))
+                  if ('error' in result) setToast({text:translate(result.error.key,result.error.params),error:true})
+                  else if (result.added) close()
+                } finally {setQuoting(false)}
+              }}>{l.quote}</button>}
               <small>{l.zoom}</small>
               <div className={styles.zoomRow}>
                 <button type="button" aria-label={t.zoomOut} disabled={view.scale<=1} onClick={()=>zoom(1/1.35)}><ImageGlyph name="minus"/></button>

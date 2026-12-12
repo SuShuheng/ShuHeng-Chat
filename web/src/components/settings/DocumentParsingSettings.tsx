@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import {revealSettingSecret} from '../../services/api/nativeBridge.js'
 import {SettingsSwitch,SettingsSecret} from './SettingsControls.js'
 import { SettingsSelect } from './SettingsSelect.js'
@@ -31,7 +32,7 @@ export const DocumentParsingSettings = () => {
     finally{setBusy(false)}
   }
   return <section className={styles.section} data-testid="document-parsing-settings">
-    <h2>{t('settingsDocumentParsing')}</h2>
+    <SettingsDisclosure heading={t('settingsDocumentParsing')} data-testid="document-parsing-group">
     <label className={styles.connectionCard}>
       <span className={styles.modelIdentity}>
         <strong>{t('documentEnable')}</strong>
@@ -62,5 +63,6 @@ export const DocumentParsingSettings = () => {
     </div>}
     <p className={styles.detail} id="mineru-privacy">{t('documentPrivacy')}</p>
     <p className={styles.detail}>{t(mode==='light'?'documentOutput':'documentPrecisionOutput')}</p>
+    </SettingsDisclosure>
   </section>
 }

@@ -1,4 +1,4 @@
-import {useEffect,useState,type InputHTMLAttributes} from 'react'
+import {useEffect,useRef,useState,type InputHTMLAttributes} from 'react'
 import {useTranslate} from '../../i18n/index.js'
 import styles from './SettingsControls.module.css'
 
@@ -11,6 +11,7 @@ type SecretProps=Omit<InputHTMLAttributes<HTMLInputElement>,'type'|'className'> 
 }
 export function SettingsSecret({saved,loadSecret,value,...props}:SecretProps){
   const t=useTranslate()
+  const root=useRef<HTMLSpanElement>(null)
   const [visible,setVisible]=useState(false)
   const [revealed,setRevealed]=useState('')
   const [failure,setFailure]=useState(false)
@@ -25,11 +26,15 @@ export function SettingsSecret({saved,loadSecret,value,...props}:SecretProps){
     const hide=()=>{setVisible(false);setRevealed('');setFailure(false)}
     const onVisibility=()=>{if(document.hidden)hide()}
     document.addEventListener('visibilitychange',onVisibility)
+    const onCollapse=(event:Event)=>{
+      if(event.target instanceof HTMLDetailsElement&&!event.target.open&&root.current&&event.target.contains(root.current))hide()
+    }
+    document.addEventListener('toggle',onCollapse,true)
     window.addEventListener('blur',hide)
-    return ()=>{document.removeEventListener('visibilitychange',onVisibility);window.removeEventListener('blur',hide)}
+    return ()=>{document.removeEventListener('visibilitychange',onVisibility);document.removeEventListener('toggle',onCollapse,true);window.removeEventListener('blur',hide)}
   },[])
   const savedValue=Boolean(saved&&loadSecret&&!value)
-  return <span className={styles.secret}>
+  return <span ref={root} className={styles.secret}>
     <input {...props} value={savedValue&&visible&&props.readOnly?revealed:value} readOnly={props.readOnly}
       placeholder={savedValue?(visible?((!props.readOnly&&revealed)||(failure?t('settingsSecretUnavailable'):'…')):'••••••••••••'):props.placeholder}
       onChange={e=>{setRevealed('');setFailure(false);props.onChange?.(e)}}

@@ -63,7 +63,7 @@ const server=http.createServer((req,res)=>{
         await composer.fill('测试账单 '+count)
         await composer.press('Enter')
         await page.getByText('示例账单 '+count,{exact:true}).waitFor()
-        await page.getByRole('button',{name:'费用',exact:true}).nth(count-1).click()
+        await page.getByRole('button',{name:'本轮 API 用量与费用',exact:true}).nth(count-1).click()
         const dlg=page.getByRole('dialog',{name:'本轮 API 用量与费用'})
         if(viewport.router){
           await dlg.getByText(/OpenRouter 渠道报价/).waitFor()

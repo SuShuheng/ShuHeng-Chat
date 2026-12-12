@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import {SettingsSwitch} from './SettingsControls.js'
 import {ChatSyncSettings} from './ChatSyncSettings.js'
 import { SettingsSelect } from './SettingsSelect.js'
@@ -179,23 +180,33 @@ const SettingsContent = ({
         {section && <div key={section} role={isPhoneDevice ? undefined : 'tabpanel'} className={styles.content}>
           {section === 'general' ? (
             <>
-              <ThemeSetting />
-              <TextSizeSetting />
-              <LocaleSetting />
-              <TtsVoiceSetting />
-              <LocationSetting />
+              <SettingsDisclosure heading={tm('appearanceSection')} data-testid="general-appearance">
+                <ThemeSetting />
+                <TextSizeSetting />
+                <LocaleSetting />
+              </SettingsDisclosure>
+              <SettingsDisclosure heading={tm('deviceSection')} data-testid="general-voice-location">
+                <TtsVoiceSetting />
+                <LocationSetting />
+              </SettingsDisclosure>
             </>
           ) : section === 'provider' ? <ModelSettings focusOfficialKey={initialSection === 'provider'} /> :
             section === 'conversation' ? <ConversationSettings showModels={() => openCategory('provider')} /> :
               section === 'search' ? <WebSearchSettings showModels={() => openCategory('provider')} /> :
               section === 'documents' ? <DocumentParsingSettings /> :
               section === 'developer' ? <DeveloperSettings /> :
-              section === 'image' ? <ImageGenerationSettings /> : section === 'about' ? <AppUpdateSetting /> : (
+              section === 'image' ? <ImageGenerationSettings /> : section === 'about' ? <AppUpdateSetting direct={initialSection==='about'} /> : (
             <>
-              <ApiKeyField editor={apiKeyEditor} />
-              <ImportHistory historyImport={historyImport} disabled={historyBusy} />
-              <ExportHistory disabled={historyBusy} />
+              {!isNative && <SettingsDisclosure heading={tm('dataAccessSection')} open={initialSection==='data'} data-testid="data-access-key">
+                <ApiKeyField editor={apiKeyEditor} />
+                {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
+              </SettingsDisclosure>}
+              <SettingsDisclosure heading={tm('historySection')} data-testid="data-chat-history">
+                <ImportHistory historyImport={historyImport} disabled={historyBusy} />
+                <ExportHistory disabled={historyBusy} />
+              </SettingsDisclosure>
               <ChatSyncSettings />
+              <SettingsDisclosure heading={tm('cleanupSection')} data-testid="data-cleanup">
               <SettingCell
                 label={t('deleteAllSessions')}
                 status={null}
@@ -211,7 +222,7 @@ const SettingsContent = ({
                   </Button>
                 }
               />
-              {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
+              </SettingsDisclosure>
             </>
           )}
         </div>}

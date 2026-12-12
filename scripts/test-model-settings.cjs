@@ -69,10 +69,21 @@ const fixtures = [
       const mobileSidebar = page.getByRole('button',{name:'打开边栏'})
       if (fixture.isMobile) await mobileSidebar.click()
       await page.getByRole('button',{name:'设置',exact:true}).click()
-      const modelTab=page.getByRole('tab',{name:'模型',exact:true})
-      const conversationTab=page.getByRole('tab',{name:'对话',exact:true})
+      const category=async which=>{
+        const back=page.locator('[data-settings-category-back]')
+        if(await back.isVisible())await back.click()
+        await page.locator('[data-section="'+which+'"]').click()
+        if(which==='provider')await page.getByTestId('model-providers-group').locator(':scope > summary').click()
+        if(which==='conversation'){
+          await page.getByTestId('conversation-model').locator(':scope > summary').click()
+          await page.getByTestId('conversation-effort').locator(':scope > summary').click()
+        }
+      }
+      const modelTab={click:()=>category('provider')}
+      const conversationTab={click:()=>category('conversation')}
       await modelTab.click()
       await page.getByRole('button',{name:/Magpie API/}).click()
+      await page.getByTestId('model-directory-group').locator(':scope > summary').click()
       assert.equal(await page.getByLabel('接口地址（Base URL）').isVisible(),false)
       await page.getByRole('button',{name:'同步模型'}).click()
       await page.getByText('模型目录已同步').waitFor()
@@ -81,6 +92,7 @@ const fixtures = [
       assert.equal(await defaults.locator('option').filter({hasText:'GPT-5'}).count(),0)
       await modelTab.click()
       await page.getByRole('button',{name:/Magpie API/}).click()
+      await page.getByTestId('model-directory-group').locator(':scope > summary').click()
       await page.getByRole('listitem').filter({hasText:'GPT-5'}).getByRole('button',{name:'加入常用'}).click()
       await page.getByRole('listitem').filter({hasText:'Claude Opus'}).getByRole('button',{name:'加入常用'}).click()
       await conversationTab.click()
@@ -102,6 +114,7 @@ const fixtures = [
       await modelTab.click()
       if (out) await page.screenshot({path:path.join(out,'ShuHengChat-Models-'+name+'.png')})
       await page.getByRole('button',{name:/Magpie API/}).click()
+      await page.getByTestId('model-directory-group').locator(':scope > summary').click()
       if (out) await page.screenshot({path:path.join(out,'ShuHengChat-Magpie-'+name+'.png')})
       await page.getByRole('listitem').filter({hasText:'GPT-5'}).getByRole('button',{name:'移出常用'}).click()
       await page.getByText(/选择另一个默认模型/).waitFor()
@@ -144,6 +157,7 @@ const fixtures = [
       assert.equal(saved['["magpie","anthropic/claude-opus"]'],undefined)
       await modelTab.click()
       await page.getByRole('button',{name:/Magpie API/}).click()
+      await page.getByTestId('model-directory-group').locator(':scope > summary').click()
       await page.getByText('高级设置',{exact:true}).click()
       const protocol=page.getByLabel('接口协议',{exact:true})
       assert.equal(await protocol.isEnabled(),true)
@@ -169,6 +183,7 @@ const fixtures = [
       assert.equal(await page.evaluate(()=>JSON.stringify(localStorage).includes('123456')),false)
       await page.getByRole('button',{name:/全部连接/}).click()
       await page.getByRole('button',{name:/自定义服务商/}).click()
+      await page.getByTestId('model-directory-group').locator(':scope > summary').click()
       await page.getByRole('button',{name:'同步模型'}).click()
       await page.getByText(/未验证：服务未返回/).waitFor()
       await page.getByLabel('手动添加 Model ID').fill('manual-fixture')

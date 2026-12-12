@@ -1,9 +1,12 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import { useEffect, useRef, useState } from 'react'
 import { isAndroid, downloadNativeUpdate, sendNativeMessage, type UpdateProgress } from '../../services/api/nativeBridge.js'
 import { observeUpdateReceipt, useAppUpdateWatch } from '../../services/appUpdateWatch.js'
 import { useSettings } from '../../services/settings.js'
 import { Button } from '../base/Button.js'
 import styles from './Settings.module.css'
+
+const formatVersion = (version?: string, build?: string) => version ? build ? version + ' (Build ' + build + ')' : version : ''
 
 type Result = {
   state: 'unavailable' | 'busy' | 'available' | 'latest' | 'incompatible' | 'error'
@@ -51,7 +54,7 @@ const translations = {
   },
 } as const
 
-export function AppUpdateSetting() {
+export function AppUpdateSetting({ direct = false }: { direct?: boolean } = {}) {
   const locale = useSettings(s => s.locale)
   const base = translations[locale]
   const android = locale==='en-US' ? {
@@ -144,17 +147,16 @@ export function AppUpdateSetting() {
   const installedBuild = local.currentBuild ?? result?.currentBuild
   const alreadyInstalled = installedVersion === result?.version && installedBuild === result?.build
   const info = checking ? t.checking : result?.state === 'available'
-    ? alreadyInstalled ? t.latest : t.found + ' ' + result.version
+    ? alreadyInstalled ? t.latest : t.found + ' ' + formatVersion(result.version, result.build)
     : result?.state === 'incompatible' ? t.incompatible + ' ' + result.minOS
     : result ? t[result.state] : ''
 
   return (
-    <section className={styles.cell} aria-label={t.title} data-testid="app-update">
+    <SettingsDisclosure heading={t.title} open={direct} detail={formatVersion(installedVersion, installedBuild) || undefined} data-testid="app-update">
       <div className={styles.row}>
-        <div className={styles.text}>
-          <div className={styles.label}>{t.title}</div>
+        <div style={{ flex: 1, minWidth: 0 }}>
           {installedVersion && <div className={styles.description} data-testid="installed-app-version">
-            {t.current} {installedVersion}
+            {t.current} {formatVersion(installedVersion, installedBuild)}
           </div>}
         </div>
           {downloading ? <div className={styles.updateProgress} data-testid="update-download-progress">
@@ -185,6 +187,6 @@ export function AppUpdateSetting() {
           {downloadStatus && <div className={styles.description} aria-live="polite">{t[downloadStatus]}</div>}
         </>
       )}
-    </section>
+    </SettingsDisclosure>
   )
 }

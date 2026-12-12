@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import {SettingsSwitch} from './SettingsControls.js'
 import { SettingsSelect } from './SettingsSelect.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -16,8 +17,7 @@ export function ConversationAdvancedSettings() {
     locale==='zh-TW'?'每次傳送訊息重新計算，網路搜尋與圖片工具共用上限。':'每次发送消息重新计算，网络搜索与图片工具共用上限。'
   const display = useSettings(state => state.thinkingDisplay)
   return (
-    <details className={ui.details} data-testid="conversation-advanced">
-      <summary>{t('conversationAdvancedHeading')}</summary>
+    <SettingsDisclosure heading={t('conversationAdvancedHeading')} data-testid="conversation-advanced">
       <label className={ui.field}>
         {toolLabel}
         <SettingsSelect aria-label={toolLabel} value={limit} onValueChange={picked =>setToolLimit(Number(picked))}>
@@ -47,6 +47,6 @@ export function ConversationAdvancedSettings() {
           onChange={event=>setCodeAutoOpen(event.currentTarget.checked)} />
       </label>
       <p className={ui.detail}>{t('codePreviewPrivacy')}</p>
-    </details>
+    </SettingsDisclosure>
   )
 }

@@ -9,7 +9,7 @@ import styles from './MessageBilling.module.css'
 
 const strings = {
   'zh-CN': {
-    button: '费用', title: '本轮 API 用量与费用', estimate: '模型费用估算',
+    title: '本轮 API 用量与费用', estimate: '模型费用估算',
     official: 'DeepSeek 官方 API · 按量计费', custom: '第三方服务商 · 请以其账单为准',
     unavailable: '暂无可确认的用量或费用', missingUsage: '服务端未返回最终 Token 用量，未知不代表免费。',
     history: '这条历史回复没有可核实的计费记录，无法还原费用。',
@@ -23,7 +23,7 @@ const strings = {
     context: '最近一次请求占 100 万 Token 上下文的约',
   },
   'zh-TW': {
-    button: '費用', title: '本輪 API 用量與費用', estimate: '模型費用估算',
+    title: '本輪 API 用量與費用', estimate: '模型費用估算',
     official: 'DeepSeek 官方 API · 按量計費', custom: '第三方服務商 · 請以其帳單為準',
     unavailable: '暫無可確認的用量或費用', missingUsage: '服務端未返回最終 Token 用量，未知不代表免費。',
     history: '這條歷史回復沒有可核實的計費記錄，無法還原費用。',
@@ -37,7 +37,7 @@ const strings = {
     context: '最近一次請求佔 100 萬 Token 上下文的約',
   },
   'en-US': {
-    button: 'Cost', title: 'API usage and cost', estimate: 'Estimated model cost',
+    title: 'API usage and cost', estimate: 'Estimated model cost',
     official: 'Official DeepSeek API · pay per use', custom: 'Third-party provider · check its bill',
     unavailable: 'No confirmed usage or cost', missingUsage: 'No final token usage returned. Unknown does not mean free.',
     history: 'This older reply has no verifiable billing record.',
@@ -131,7 +131,7 @@ export const MessageBilling = ({ message }: { message: AssistantMessage }) => {
     </>
   }
   return <>
-    <IconButton icon={icon} size="xs" tooltip={t.button} tooltipPlacement="bottom" aria-haspopup="dialog" onClick={()=>setOpen(true)} />
+    <IconButton icon={icon} size="xs" tooltip={t.title} tooltipPlacement="bottom" aria-haspopup="dialog" onClick={()=>setOpen(true)} />
     {open&&<Modal title={t.title} className={styles.panel} mainClassName={styles.body} closable onClose={()=>setOpen(false)}>
       <div className={styles.total}>
         <span>{d.estimate}</span>

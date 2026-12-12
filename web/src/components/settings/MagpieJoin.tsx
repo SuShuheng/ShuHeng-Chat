@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import {SettingsSecret} from './SettingsControls.js'
 import { SettingsSelect } from './SettingsSelect.js'
 import { useEffect, useRef, useState } from 'react'
@@ -104,11 +105,10 @@ export const MagpieJoin = ({ original, onSaved }: { original?: Connection; onSav
     } catch (error) { failure(error) }
     finally { busy.current = false; setWaiting(false) }
   }
-  return <details className={ui.card} open={open} onToggle={event => {
+  return <SettingsDisclosure heading={original?.hasKey ? t.rejoin : t.join} open={open} onToggle={event => {
     setOpen(event.currentTarget.open)
     if (!event.currentTarget.open) { setPassword(''); setStatus(undefined) }
   }}>
-    <summary>{original?.hasKey ? t.rejoin : t.join}</summary>
     <form className={ui.section} onSubmit={event => { event.preventDefault(); void submit() }}>
       <p className={ui.detail}>{t.info}</p>
       <label className={ui.field}>{t.transport}
@@ -139,5 +139,5 @@ export const MagpieJoin = ({ original, onSaved }: { original?: Connection; onSav
       </div>
       {status ? <p role={status === 'done' ? 'status' : 'alert'} className={ui.detail}>{t[status]}</p> : null}
     </form>
-  </details>
+  </SettingsDisclosure>
 }

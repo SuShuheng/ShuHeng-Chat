@@ -1,6 +1,9 @@
 import {useEffect,useState,type ReactNode} from 'react'
 import {createPortal} from 'react-dom'
 import {useTranslate,type TranslationKey} from '../../i18n/index.js'
+import {isNative} from '../../services/api/nativeBridge.js'
+import {quoteChatImage} from '../../services/chat/quoteImage.js'
+import {useChatStore} from '../../services/chat/store.js'
 import {copyText} from '../../utils/clipboard.js'
 import {showToast} from '../base/toastState.js'
 import {useAnchoredPosition,useDismiss} from '../base/anchored.js'
@@ -36,6 +39,15 @@ export const CodeShare=({code,language,svg,disabled=false}:{
     {label:'codeShareSVG',activate:()=>void run('codeShareFailed',()=>shareCode(svg,'svg',true))},
     {label:'codeSharePNG',activate:()=>void run('codeShareFailed',async()=>exportCodePNG(await svgToPNG(svg),false))},
   )
+  if(svg && isNative)actions.push({label:'codeQuoteImage',activate:()=>{
+    const sessionId=useChatStore.getState().activeId
+    close()
+    if(!sessionId)return
+    void quoteChatImage(sessionId,()=>svgToPNG(svg)).then(result=>{
+      if('error' in result)showToast({...result.error,type:'error'})
+      else if(result.added)showToast({key:'codeImageQuoted'})
+    })
+  }})
   return <span className={styles.shareAnchor} ref={anchorRef}>
     <button className={styles.action} type="button" aria-haspopup="menu" aria-expanded={open}
       disabled={disabled} onClick={()=>setOpen(!open)}>

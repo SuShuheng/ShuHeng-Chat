@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import {revealSettingSecret} from '../../services/api/nativeBridge.js'
 import {SettingsSecret} from './SettingsControls.js'
 import { SettingsSelect } from './SettingsSelect.js'
@@ -31,6 +32,7 @@ export const ModelSettings = ({ focusOfficialKey = false }: { focusOfficialKey?:
   const t = useModelText()
   const tr = useTranslate()
   const state = useModelCatalog()
+  const [providersOpen, setProvidersOpen] = useState(false)
   const [group, setGroup] = useState<Group | undefined>(focusOfficialKey ? 'official' : undefined)
   const [selection, setSelection] = useState('')
   const [adding, setAdding] = useState(false)
@@ -43,7 +45,8 @@ export const ModelSettings = ({ focusOfficialKey = false }: { focusOfficialKey?:
   const count = (items: Connection[]) => items.reduce((n, c) => n + listConnectionModels(state, c.id).length, 0)
   return <section className={ui.section}>
     <h2>{t('models')}</h2>
-    {!group ? <>
+    {!group ? <SettingsDisclosure heading={t('providersSection')} data-testid="model-providers-group" open={providersOpen}
+      onToggle={event => setProvidersOpen(event.currentTarget.open)}>
       <p className={ui.detail}>{t('listGuide')}</p>
       {groups.map(kind => {
         const entries = state.connections.filter(item => item.kind === kind)
@@ -54,9 +57,9 @@ export const ModelSettings = ({ focusOfficialKey = false }: { focusOfficialKey?:
           <span className={ui.badge}>{configured ? t('configured') : t('notConfigured')} · {count(entries)} {t('models')} ›</span>
         </button>
       })}
-    </> : <>
+    </SettingsDisclosure> : <>
       <div className={ui.row}>
-        <Button variant="outlined" size="m" onClick={() => { setGroup(undefined); setSelection(''); setAdding(false) }}>‹ {t('back')}</Button>
+        <Button variant="outlined" size="m" onClick={() => { setProvidersOpen(true); setGroup(undefined); setSelection(''); setAdding(false) }}>‹ {t('back')}</Button>
         <h3>{groupName(group)}</h3>
       </div>
       {connections.length > 1 ? <label className={ui.field}>{t('providerName')}
@@ -65,17 +68,22 @@ export const ModelSettings = ({ focusOfficialKey = false }: { focusOfficialKey?:
           {connections.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
         </SettingsSelect>
       </label> : null}
-      {group === 'official' ? <>
+      {group === 'official' ? <SettingsDisclosure heading={t('connectionSection')} data-testid="model-official-connection" open={focusOfficialKey || !current?.hasKey}>
         <p className={ui.detail}>{t('officialNote')}</p>
         {current ? <OfficialKeyEditor draft={{ mode:'official', officialModel:'deepseek-flash', customModel:'', base:'', format:'messages', hasKey:current.hasKey }}
           onSaved={() => void startModelCatalog(true)} /> : null}
-      </> : <>
+      </SettingsDisclosure> : <>
         {group === 'custom' && current && !adding ? <Button size="m" variant="outlined" onClick={() => setAdding(true)}>{t('addConnection')}</Button> : null}
         {group === 'magpie' ? <MagpieJoin original={current} onSaved={id => {
           setSelection(id); setAdding(false); setJoinRevision(n => n + 1)
         }} /> : null}
-        <ConnectionEditor key={adding ? 'new' : (current?.id ?? group) + ':' + joinRevision} kind={group} original={adding ? undefined : current}
-          onSaved={id => { setSelection(id); setAdding(false) }} />
+        {group === 'magpie' ?
+          <ConnectionEditor key={(current?.id ?? group) + ':' + joinRevision} kind={group} original={current}
+            onSaved={id => { setSelection(id); setAdding(false) }} /> :
+          <SettingsDisclosure key={adding?'new':current?.id} heading={t('connectionSection')} data-testid="model-custom-connection" open={adding || !current}>
+            <ConnectionEditor key={adding ? 'new' : (current?.id ?? group)} kind={group} original={adding ? undefined : current}
+              onSaved={id => { setSelection(id); setAdding(false) }} />
+          </SettingsDisclosure>}
       </>}
       {current && !adding && (group === 'official' || current.base) ? <Directory key={current.id} connection={current} /> : null}
     </>}
@@ -129,9 +137,8 @@ const ConnectionEditor = ({ kind, original, onSaved }: {
     </label>
   </>
   return <form className={ui.card} onSubmit={event => { event.preventDefault(); void save() }}>
-    {kind === 'magpie' ? <details className={ui.details} open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
-      <summary>{t('advanced')}</summary>{inputs}
-    </details> : inputs}
+    {kind === 'magpie' ? <SettingsDisclosure heading={t('advanced')} open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>{inputs}
+    </SettingsDisclosure> : inputs}
     <label className={ui.field}>{t('key')}
       <SettingsSecret autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={8192}
         saved={original?.hasKey&&!moved} loadSecret={revealKey}
@@ -178,8 +185,7 @@ const Directory = ({ connection }: { connection: Connection }) => {
     catch { setResult('failed') }
     finally { setBusy(false) }
   }
-  return <section className={ui.card}>
-    <div className={ui.row}><h3>{t('directory')}</h3><span className={ui.badge}>{all.length}</span></div>
+  return <SettingsDisclosure heading={t('directory')} detail={String(all.length)} data-testid="model-directory-group">
     <div className={ui.row}>
       <Button size="m" variant="outlined" disabled={busy || (connection.kind === 'official' && !connection.hasKey)} onClick={() => void check('test')}>{t('test')}</Button>
       <Button size="m" variant="outlined" disabled={busy || (connection.kind === 'official' && !connection.hasKey)} onClick={() => void check('sync')}>{t('sync')}</Button>
@@ -234,5 +240,5 @@ const Directory = ({ connection }: { connection: Connection }) => {
       <Button size="m" variant="outlined" autoFocus onClick={() => setProbe(undefined)}>{t('cancel')}</Button>
       <Button size="m" onClick={() => void sendProbe()}>{t('sendProbe')}</Button>
     </div>}><p>{t('confirmNote')}</p><code>{probe}</code></Modal> : null}
-  </section>
+  </SettingsDisclosure>
 }

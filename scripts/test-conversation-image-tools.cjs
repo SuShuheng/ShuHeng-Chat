@@ -135,7 +135,7 @@ const server = http.createServer((req,res) => {
    if(visionHistory) assert(JSON.stringify(route.body).includes('QUJDRA=='))
    else assert(!JSON.stringify(route.body).includes('QUJDRA=='))
    assert.deepEqual(await page.evaluate(()=>window.images.map(x=>[x.model,x.n,x.size,x.source])),[['codex/gpt-image-2',2,'1:1',undefined]])
-   await page.getByRole('button',{name:'费用',exact:true}).last().click()
+   await page.getByRole('button',{name:'本轮 API 用量与费用',exact:true}).last().click()
    const bill=page.getByRole('dialog',{name:'本轮 API 用量与费用'})
    await bill.getByText('图片生成 · codex/gpt-image-2',{exact:true}).waitFor()
    await bill.getByRole('button',{name:'关闭',exact:true}).click()

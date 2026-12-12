@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import { SettingsSelect } from './SettingsSelect.js'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { useModelCatalog } from '../../services/models/catalog.js'
@@ -24,7 +25,7 @@ export const WebSearchSettings = ({showModels}:{showModels:()=>void})=>{
   const unavailable=mode==='deepseek'&&!official || mode==='magpie'&&
     (gatewayId ? !magpie.some(c=>c.id===gatewayId&&c.hasKey) : !magpie.some(c=>c.hasKey))
   return <section className={styles.section} data-testid="web-search-settings">
-    <h2>{t('settingsWebSearch')}</h2>
+    <SettingsDisclosure heading={t('settingsSearchSource')} data-testid="search-routing-group">
     <p className={styles.detail}>{t('settingsSearchIntro')}</p>
     <div role="radiogroup" aria-label={t('settingsSearchSource')} className={styles.section}>
       {searchModes.map(value=><label key={value} className={styles.connectionCard}>
@@ -49,5 +50,6 @@ export const WebSearchSettings = ({showModels}:{showModels:()=>void})=>{
       <Button variant="outlined" size="m" onClick={showModels}>{tm('models')}</Button>
     </div>}
     <p className={styles.detail}>{t('settingsSearchPrivacy')}</p>
+    </SettingsDisclosure>
   </section>
 }

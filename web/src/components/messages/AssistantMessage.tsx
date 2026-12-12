@@ -14,10 +14,7 @@ import { IconButton } from '../base/IconButton.js'
 import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
-import { ReadAloudButton } from './ReadAloudButton.js'
-import { CopyButton } from './CopyButton.js'
-import { MessageBilling } from './MessageBilling.js'
-import { ReplyPerformance } from '../telemetry/ReplyPerformance.js'
+import { ReplyActions } from './ReplyActions.js'
 import { deliveredImageSlots, TurnTrace } from './TurnTrace.js'
 import { useReplyView } from './useReplyView.js'
 import {
@@ -32,7 +29,6 @@ const TOP_UP_URL = 'https://platform.deepseek.com/top_up'
 export const AssistantMessage = memo(function AssistantMessage({
   sessionId,
   message,
-  isLast,
   streaming,
   busy,
   versions,
@@ -61,7 +57,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)
     .join('\n\n')
-  const copyText = responseText || notice?.text
   const waiting = !imageJob && streaming && view.steps.length === 0 && !view.answer && !message.thinking
   const summaryEntry = `${message.id}-summary`
   return (
@@ -154,26 +149,17 @@ export const AssistantMessage = memo(function AssistantMessage({
       {streaming ? null : (
         <div className={styles.bottom}>
           <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
-          {!imageJob && <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
-            {copyText ? <CopyButton text={copyText} /> : null}
-            {responseText && !refused ? (
-              <ReadAloudButton messageId={message.id} text={responseText} />
-            ) : null}
-            {recoveryAction && <IconButton
-              icon={<IconRefreshOutline16 />}
-              tooltip={t(recoveryAction)}
-              tooltipPlacement="bottom"
-              disabled={busy || refused}
-              onClick={() => {
-                stopReadAloud()
-                regenerateReply(sessionId, message.id)
-              }}
-            />}
-          </div>}
-          <div className={styles.messageMetrics}>
-            <MessageBilling key={message.id} message={message} />
-            {answer && !refused && <ReplyPerformance key={message.id} message={message} />}
-          </div>
+          <ReplyActions message={message} text={responseText} refused={refused} />
+          {!imageJob && recoveryAction ? <IconButton
+            icon={<IconRefreshOutline16 />}
+            tooltip={t(recoveryAction)}
+            tooltipPlacement="bottom"
+            disabled={busy || refused}
+            onClick={() => {
+              stopReadAloud()
+              regenerateReply(sessionId, message.id)
+            }}
+          /> : null}
         </div>
       )}
     </div>

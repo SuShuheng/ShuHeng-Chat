@@ -55,6 +55,7 @@ const server = http.createServer((req,res) => {
         if(phone)await page.getByRole('button',{name:'打开边栏'}).click()
         await page.getByRole('button',{name:'设置',exact:true}).click()
         await page.getByRole(phone?'button':'tab',{name:'开发者',exact:true}).click()
+        await page.getByTestId('developer-mode-group').locator('summary').click()
         return page.getByTestId('developer-settings')
       }
       const panel=await settings()
@@ -63,6 +64,7 @@ const server = http.createServer((req,res) => {
       assert.equal(await toggle.isChecked(),false)
       assert.equal(await logs.count(),0)
       await toggle.check()
+      await page.getByTestId('developer-log-group').locator('summary').click()
       await logs.waitFor()
       assert(await panel.getByRole('button',{name:'导出 .log'}).isDisabled())
       await page.evaluate(()=>{
@@ -83,6 +85,7 @@ const server = http.createServer((req,res) => {
       await page.reload()
       if (android) await page.waitForFunction(() => window.seekDeckAndroidChatReady === true)
       await settings()
+      await page.getByTestId('developer-log-group').locator('summary').click()
       await logs.getByText(/HTTP 403/).waitFor()
       await panel.getByRole('button',{name:'清除日志',exact:true}).click()
       await panel.getByRole('button',{name:'确认清除'}).click()

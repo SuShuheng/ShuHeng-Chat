@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from './SettingsDisclosure.js'
 import { SettingsSelect } from './SettingsSelect.js'
 import { useState } from 'react'
 import { Button } from '../base/Button.js'
@@ -42,11 +43,7 @@ export const ImageGenerationSettings = () => {
     }
   }
 
-  return <section className={ui.card} aria-label={t('heading')}>
-    <div className={ui.row}>
-      <h3>{t('heading')}</h3>
-      <span className={ui.badge}>Magpie</span>
-    </div>
+  return <SettingsDisclosure heading={t('heading')} detail="Magpie" data-testid="image-generation-group">
     <p className={ui.detail}>{t('description')}</p>
     <label className={ui.field}>{t('model')}
       <SettingsSelect aria-label={t('model')} value={model} onValueChange={picked => {
@@ -66,8 +63,7 @@ export const ImageGenerationSettings = () => {
       </Button>
       {status && status !== 'invalidID' ? <span role="status" className={ui.detail}>{t(status)}</span> : null}
     </div>
-    <details className={ui.details} open={opened} onToggle={event => setOpened(event.currentTarget.open)}>
-      <summary>{t('manual')}</summary>
+    <SettingsDisclosure heading={t('manual')} open={opened} onToggle={event => setOpened(event.currentTarget.open)}>
       <form onSubmit={event => {
         event.preventDefault()
         if (setImageModel(manual)) { setStatus('saved'); setManual(''); setOpened(false) }
@@ -83,7 +79,7 @@ export const ImageGenerationSettings = () => {
           <Button size="m" type="submit" disabled={!manual.trim()}>{t('apply')}</Button>
         </div>
       </form>
-    </details>
+    </SettingsDisclosure>
     <label className={ui.field}>{t('resolution')}
       <SettingsSelect aria-label={t('resolution')} value={size ?? ''} onValueChange={picked => setImageResolution(picked)}>
         <option value="">{t('auto')}</option>
@@ -98,5 +94,5 @@ export const ImageGenerationSettings = () => {
       <span className={ui.badge}>{t('modelDefault')}</span>
     </div>
     <p className={ui.detail}>{t('noThinkingOptions')}</p>
-  </section>
+  </SettingsDisclosure>
 }
