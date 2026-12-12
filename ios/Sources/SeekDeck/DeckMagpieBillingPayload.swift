@@ -34,9 +34,11 @@ enum DeckMagpieBillingPayload {
         guard let version = body["version"] as? String,
               version.range(of: "^v?0[.]1[.][0-9]{4}$", options: .regularExpression) != nil,
               let build = Int(version.suffix(4)), (5988...6343).contains(build),
-              boolean(body["readOnly"]) != nil,
-              body["usage"] is JSON, body["limits"] is [Any] else { return false }
+              ownSummaryShape(body) else { return false }
         return true
+    }
+    private static func ownSummaryShape(_ body: JSON) -> Bool {
+        boolean(body["readOnly"]) != nil && body["usage"] is JSON && body["limits"] is [Any]
     }
     static func scoped(_ body: JSON) -> Bool {
         // The upstream ledger forces CallerKey to its authenticated ID when held.
@@ -59,8 +61,34 @@ enum DeckMagpieBillingPayload {
         return Array((DeckBudgetPayload.magpieKeyLimit(own, modelID: model)?["quotas"] as? [JSON] ?? []).prefix(16))
     }
 
+
+    // Wire names for Magpie's window selector and authenticated /me summary.
+    static func gatewayPeriod(_ period: String) -> String {
+        period == "7d" ? "week" : period == "30d" ? "month" : period
+    }
+    // /v1/magpie/me scopes usage by the authenticated caller key, even when
+    // that key can access a wider request ledger. Never synthesize dated rows.
+    static func summary(_ body: JSON, period: String, quotas: [JSON]) -> JSON {
+        guard ownSummaryShape(body), let usage = body["usage"] as? JSON,
+              let window = usage[gatewayPeriod(period)] as? JSON,
+              let calls = integer(window["calls"], min: 0, max: 1_000_000_000) else {
+            return unavailable("unscoped")
+        }
+        var result: JSON = ["calls": calls]
+        for (src, dst) in [("input","input"),("output","output"),("cache_read","cacheRead"),("cache_write","cacheWrite")] {
+            if let value = integer(window[src], min: 0, max: 2_000_000_000_000_000) { result[dst] = value }
+        }
+        if let unpriced = integer(window["unpriced"], min: 0, max: calls) {
+            result["unpriced"] = unpriced
+            if (unpriced < calls || calls == 0), let cost = numeric(window["cost"]), (0...1_000_000_000).contains(cost) {
+                result["costUsd"] = cost
+            }
+        }
+        return ["status":"available","rows":[JSON](),"quotas":quotas,"hasMore":false,"summary":result]
+    }
+
     static func page(_ body: JSON, period: String, offset: Int, quotas: [JSON]) -> JSON {
-        guard body["period"] as? String == period,
+        guard body["period"] as? String == gatewayPeriod(period),
               let total = integer(body["total"], min: 0, max: 1_000_000_000),
               integer(body["offset"], min: 0, max: maxOffset) == min(offset, total) else {
             return unavailable("unavailable", quotas: quotas)

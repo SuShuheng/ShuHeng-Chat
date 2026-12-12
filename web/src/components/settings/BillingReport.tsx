@@ -3,6 +3,7 @@ import {billingModel, billingMetricKeys, magpieTotalTokens, summarizeMagpieToken
 import {aggregateBilling, groupBillingRows, knownCost, type BillingPage} from '../../services/models/magpieBilling.js'
 import {useBillingAssistance} from '../../services/chat/titleBilling.js'
 import {BillingBars, BillingTrend} from './BillingCharts.js'
+import {BillingStacked,billingPalette} from './BillingStacked.js'
 import type {BillingCopy} from './BillingSettings.js'
 
 type Measure = 'calls' | 'total' | 'costUsd' | 'input' | 'output'
@@ -22,8 +23,9 @@ export function BillingReport({c,locale,period,page,offset,gatewayPageSize,busy,
   const rowsTop=useRef<HTMLElement>(null)
   const [model,setModel]=useState('')
   const [day,setDay]=useState('')
-  const [measure,setMeasure]=useState<Measure>('costUsd')
-  const [trendStyle,setTrendStyle]=useState<'line'|'bars'>('line')
+  const [measure,setMeasure]=useState<Measure>('total')
+  const [trendStyle,setTrendStyle]=useState<'line'|'bars'>('bars')
+  const [segment,setSegment]=useState('')
   const [requestPage,setRequestPage]=useState(0)
   const [modelPage,setModelPage]=useState(0)
   const [assistPage,setAssistPage]=useState(0)
@@ -54,7 +56,7 @@ export function BillingReport({c,locale,period,page,offset,gatewayPageSize,busy,
   const rows=(model?relevant.filter(row=>row.model===model):relevant).slice().sort((a,b)=>b.day.localeCompare(a.day))
   const choices=[...new Set(page.rows.map(row=>row.model))].sort()
   const hasPartial=offset>0||page.hasMore||page.dropped
-  const chooseModel=(value:string)=>{setModel(value);setRequestPage(0)}
+  const chooseModel=(value:string)=>{setModel(value);setSegment('');setRequestPage(0)}
   const days=[...groupBillingRows(modelRows,row=>row.day)].sort(([a],[b])=>a.localeCompare(b))
   const models=[...groupBillingRows(relevant,row=>row.model)].map(([key,items])=>({key,items,cost:knownCost(items)}))
     .sort((a,b)=>(b.cost.value??-1)-(a.cost.value??-1)||a.key.localeCompare(b.key))
@@ -64,13 +66,29 @@ export function BillingReport({c,locale,period,page,offset,gatewayPageSize,busy,
     return measure==='total'?magpieTotalTokens(sums):sums[measure]
   }
   const metricLabel=measure==='calls'?c.apiCalls:measure==='total'?c.totalTokens:c.metrics[measure]
+  const stackDays=days.map(([day,items])=>({day,
+    parts:[...groupBillingRows(items,row=>row.model)].sort(([a],[b])=>a.localeCompare(b)).map(([model,part])=>{
+      const sums=aggregateBilling(part)
+      return {model,amount:reportValue(part),tokens:magpieTotalTokens(sums),usd:sums.costUsd,calls:part.length}
+    }),
+  }))
+  const palette=billingPalette(choices)
   const graph=days.map(([label,items])=>({label,count:items.length,amount:reportValue(items)}))
   const modelBars=models.map(entry=>({label:entry.key,count:entry.items.length,amount:reportValue(entry.items)}))
     .sort((a,b)=>(b.amount??-1)-(a.amount??-1)||a.label.localeCompare(b.label))
     .slice(0,6)
-  const chooseDay=(value:string)=>{setDay(value===day?'':value);setRequestPage(0);setModelPage(0)}
-  const totals=knownCost(rows)
-  const tokens=summarizeMagpieTokens(rows)
+  const chooseDay=(value:string)=>{setDay(value===day?'':value);setSegment('');setRequestPage(0);setModelPage(0)}
+  const chooseSegment=(value:string,model:string)=>{setDay(value);setSegment(model);setRequestPage(0);setModelPage(0)}
+  const segmentRequests=(value:string,model:string)=>{
+    chooseSegment(value,model)
+    setModel(model)
+    rowsTop.current?.focus({preventScroll:true})
+    rowsTop.current?.scrollIntoView({block:'start'})
+  }
+  const ownSummary=page.summary
+  const totals=ownSummary ? {value:ownSummary.costUsd,count:ownSummary.unpriced===undefined?undefined:ownSummary.calls-ownSummary.unpriced} : knownCost(rows)
+  const tokens=ownSummary ? {value:magpieTotalTokens(ownSummary),count:0} : summarizeMagpieTokens(rows)
+  const calls=ownSummary?.calls??rows.length
   const currentRequestPage=Math.min(requestPage,Math.max(0,Math.ceil(rows.length/20)-1))
   const currentModelPage=Math.min(modelPage,Math.max(0,Math.ceil(models.length/10)-1))
   const currentAssistPage=Math.min(assistPage,Math.max(0,Math.ceil(assistance.length/10)-1))
@@ -99,14 +117,19 @@ export function BillingReport({c,locale,period,page,offset,gatewayPageSize,busy,
           <p className="bill-kicker">MAGPIE / {c.periods[period]}</p>
           <div className="bill-kpis">
             <div><span>{c.known}</span><strong>{cost(totals.value)}</strong>
-              {totals.count<rows.length&&<small>{c.priced.replace('{n}',number.format(totals.count))}</small>}</div>
+              {totals.count!==undefined&&totals.count<calls&&<small>{c.priced.replace('{n}',number.format(totals.count))}</small>}</div>
             <div><span>{c.totalTokens}</span><strong>{fmt('total',tokens.value)}</strong>
-              {tokens.count<rows.length&&<small>{c.tokenCoverage.replace('{n}',number.format(tokens.count)).replace('{total}',number.format(rows.length))}</small>}</div>
-            <div><span>{c.apiCalls}</span><strong>{number.format(rows.length)}</strong></div>
+              {!ownSummary&&tokens.count<calls&&<small>{c.tokenCoverage.replace('{n}',number.format(tokens.count)).replace('{total}',number.format(rows.length))}</small>}</div>
+            <div><span>{c.apiCalls}</span><strong>{number.format(calls)}</strong></div>
           </div>
-          <p>{model||day?c.filteredCount.replace('{n}',number.format(rows.length))+' · ':''}{c.count.replace('{n}',number.format(page.rows.length))}{hasPartial?' · '+c.partial:''}</p>
+          <p>{ownSummary?c.keySummary:<>{model||day?c.filteredCount.replace('{n}',number.format(rows.length))+' · ':''}{c.count.replace('{n}',number.format(page.rows.length))}{hasPartial?' · '+c.partial:''}</>}</p>
           <p>{c.onDevice}</p>
         </section>
+        {ownSummary?<section className="bill-panel" aria-label={c.keySummary}>
+          <h2>{c.keySummary}</h2>
+          <p>{c.summaryOnly}</p>
+          {details(ownSummary)}
+        </section>:<>
         <div className="bill-controls">
           <label>{c.modelFilter}<select value={model} onChange={e=>chooseModel(e.target.value)}>
             <option value="">{c.allModels}</option>
@@ -126,15 +149,19 @@ export function BillingReport({c,locale,period,page,offset,gatewayPageSize,busy,
               <button type="button" aria-pressed={trendStyle==='line'} onClick={()=>setTrendStyle('line')}>{c.lineChart}</button>
               <button type="button" aria-pressed={trendStyle==='bars'} onClick={()=>setTrendStyle('bars')}>{c.barChart}</button>
             </div>
-            {!graph.length?<p className="bill-note">{c.noMatches}</p>:
+            {!graph.length?<p className="bill-note">{c.noMatches}</p>:trendStyle==='bars'?
+              <BillingStacked days={stackDays} selectedDay={day} selectedModel={segment} pagePartial={hasPartial} c={c}
+                color={name=>palette.get(name)??'#4c8df5'} modelName={modelName}
+                amount={value=>fmt(measure,value)} tokens={withTokenUnit} cost={cost} count={value=>number.format(value)}
+                percent={value=>percent.format(value)} choose={chooseSegment} viewRequests={segmentRequests}/>:
               <BillingTrend points={graph} selected={day} format={value=>fmt(measure,value)}
-                onSelect={chooseDay} chartLabel={c.byDay} filterLabel={c.focusDay} peakLabel={c.peak} styleMode={trendStyle}/>}
+                onSelect={chooseDay} chartLabel={c.byDay} filterLabel={c.focusDay} peakLabel={c.peak}/>}
           </section>
           <section className="bill-panel">
             <div className="bill-section-head"><h2>{c.modelRanking}</h2><span className="bill-chip">{metricLabel}</span></div>
             {!modelBars.length?<p className="bill-note">{c.noMatches}</p>:
               <BillingBars entries={modelBars} selected={model} format={value=>fmt(measure,value)}
-                onSelect={chooseModel} name={modelName}/>}
+                onSelect={chooseModel} name={modelName} color={name=>palette.get(name)??'#4c8df5'}/>}
             {measure==='total'&&<p className="bill-note">{c.tokenNote}</p>}
             {models.length>6&&<p className="bill-note">{c.topModels}</p>}
           </section>
@@ -169,6 +196,7 @@ export function BillingReport({c,locale,period,page,offset,gatewayPageSize,busy,
           {pager(c.records,currentRequestPage,rows.length,20,index=>{setRequestPage(index);rowsTop.current?.scrollIntoView({block:'start'})})}
         </section>
         </>}
+        </>}
         <details className="bill-panel bill-assistance" open={page.status!=='available'?true:undefined}>
           <summary><strong>{c.assistCosts}</strong></summary>
           <p className="bill-note">{c.assistCostsNote}</p>
@@ -186,7 +214,7 @@ export function BillingReport({c,locale,period,page,offset,gatewayPageSize,busy,
         </details>
       </main>
     </div>
-    {page.status==='available'&&<footer className="bill-report-footer">
+    {page.status==='available'&&!ownSummary&&<footer className="bill-report-footer">
       <div className="bill-container bill-pager" role="group" aria-label={c.pages}>
         <button type="button" disabled={busy||offset===0} onClick={()=>onPage(offset-gatewayPageSize)}>{c.previous}</button>
         <span aria-live="polite">{c.gatewayWindow.replace('{n}',number.format(offset/gatewayPageSize+1))}</span>

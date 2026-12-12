@@ -35,8 +35,11 @@ final class MagpieBilling {
         String version = (String)raw;
         if (!version.matches("v?0[.]1[.][0-9]{4}")) return false;
         int build = Integer.parseInt(version.substring(version.length()-4));
-        return build >= 5988 && build <= 6343 && body.opt("readOnly") instanceof Boolean
-            && body.optJSONObject("usage") != null && body.optJSONArray("limits") != null;
+        return build >= 5988 && build <= 6343 && ownSummaryShape(body);
+    }
+    private static boolean ownSummaryShape(JSONObject body) {
+        return body.opt("readOnly") instanceof Boolean && body.optJSONObject("usage") != null
+            && body.optJSONArray("limits") != null;
     }
     static boolean scoped(JSONObject body) {
         if (body.has("full") && !Boolean.FALSE.equals(body.opt("full"))) return false;
@@ -58,9 +61,37 @@ final class MagpieBilling {
         for (int i = 0; raw != null && i < 16 && i < raw.length(); i++) out.put(raw.get(i));
         return out;
     }
+
+    static String gatewayPeriod(String period) {
+        return "7d".equals(period) ? "week" : "30d".equals(period) ? "month" : period;
+    }
+    // Magpie /me returns the authenticated key's own usage even for full keys.
+    // It does not provide dated request rows, so nothing here becomes a row.
+    static JSONObject summary(JSONObject proof, String period, JSONArray quotas) throws Exception {
+        if (!ownSummaryShape(proof)) return unavailable("unscoped", quotas);
+        JSONObject selected = proof.getJSONObject("usage").optJSONObject(gatewayPeriod(period));
+        long calls = selected == null ? -1 : integer(selected.opt("calls"), 0, 1_000_000_000L);
+        if (calls < 0) return unavailable("unscoped", quotas);
+        JSONObject clean = obj("calls", calls);
+        for (String[] fields : new String[][]{{"input","input"},{"output","output"},{"cache_read","cacheRead"},{"cache_write","cacheWrite"}}) {
+            long n = integer(selected.opt(fields[0]), 0, 2_000_000_000_000_000L);
+            if (n >= 0) clean.put(fields[1], n);
+        }
+        long unpriced = integer(selected.opt("unpriced"), 0, calls);
+        if (unpriced >= 0) {
+            clean.put("unpriced", unpriced);
+            Object cost = selected.opt("cost");
+            if ((unpriced < calls || calls == 0) && cost instanceof Number) {
+                double n = ((Number)cost).doubleValue();
+                if (Double.isFinite(n) && n >= 0 && n <= 1_000_000_000) clean.put("costUsd", n);
+            }
+        }
+        return obj("status","available","rows",new JSONArray(),"quotas",quotas,"hasMore",false,"summary",clean);
+    }
+
     static JSONObject page(JSONObject body, String period, long offset, JSONArray quotas) throws Exception {
         long total = integer(body.opt("total"), 0, 1_000_000_000);
-        if (total < 0 || !period.equals(body.opt("period")) || integer(body.opt("offset"), 0, MAX_OFFSET) != Math.min(offset, total)) return unavailable("unavailable", quotas);
+        if (total < 0 || !gatewayPeriod(period).equals(body.opt("period")) || integer(body.opt("offset"), 0, MAX_OFFSET) != Math.min(offset, total)) return unavailable("unavailable", quotas);
         JSONArray raw = body.optJSONArray("rows"), rows = new JSONArray();
         if (raw == null && JSONObject.NULL.equals(body.opt("rows")) && total <= offset) raw = new JSONArray();
         if (raw == null || raw.length() != Math.min(LIMIT, Math.max(0, total - offset))) return unavailable("unavailable", quotas);
@@ -173,11 +204,11 @@ final class MagpieBilling {
         try {
             JSONObject ownLimit = fetch(route(cfg, "magpie/limit"), key);
             quotas = quotas(ownLimit, model);
-            if (!scoped(ownLimit)) return unavailable("unscoped", quotas);
             if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
-            if (!reviewedGateway(fetch(route(cfg, "magpie/me"), key))) return unavailable("unscoped", quotas);
+            JSONObject proof = fetch(route(cfg, "magpie/me"), key);
             if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
-            JSONObject ledger = fetch(route(cfg, "magpie/usage/requests") + "?period=" + period + "&offset=" + offset + "&limit=" + LIMIT, key);
+            if (!scoped(ownLimit) || !reviewedGateway(proof)) return offset == 0 ? summary(proof, period, quotas) : unavailable("unscoped", quotas);
+            JSONObject ledger = fetch(route(cfg, "magpie/usage/requests") + "?period=" + gatewayPeriod(period) + "&offset=" + offset + "&limit=" + LIMIT, key);
             if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
             JSONObject checked = fetch(route(cfg, "magpie/limit"), key);
             if (!scoped(checked)) return unavailable("unscoped", quotas);

@@ -48,6 +48,9 @@ const devices = [
           if(msg.op==='location')return{status:'denied'}
           if(msg.op==='magpieBillingRead'){
             const quotas=[{label:'day',unit:'USD',limit:15,remaining:10,usedPercent:33,resetAt:Date.parse('2026-12-13T00:00:00Z')}]
+            if(window.summaryOnly) return {status:'available',rows:[],quotas,hasMore:false,
+              summary:{calls:9,input:12,output:3,cacheRead:5,cacheWrite:0,costUsd:0.012,
+                ...(window.pricingCoverage==='missing'?{}:{unpriced:window.pricingCoverage==='all-missing'?9:2})}};
             if(msg.period==='30d') return {status:'unavailable',reason:'unscoped',rows:[],quotas,hasMore:false}
             if(msg.period==='today') {
               await new Promise(r=>setTimeout(r,600))
@@ -63,7 +66,7 @@ const devices = [
             return {status:'available',rows:[
               {model:'qwen/astral',day:'2026-12-11',input:100,output:50,cacheRead:25,costUsd:0.0025,status:200,headers:'leaked-headers'},
               {model:'deepseek/deepseek-flash',day:'2026-12-10',input:250,output:100,cacheRead:0,cacheWrite:3,costUsd:0.0035,status:200},
-              {model:'hidden.example/SECRET',day:'2026-12-10',status:499,input:0,output:0,cacheRead:0,cacheWrite:0,costUsd:0},
+              {model:'hidden.example/SECRET',day:'2026-12-10',status:499,input:25,output:5,cacheRead:10,cacheWrite:0,costUsd:0},
               {model:'must-not-render',day:'2026-02-31',input:999999},
             ],quotas,hasMore:true,nextOffset:25}
           }
@@ -97,26 +100,39 @@ const devices = [
       assert.match(await report.innerText(),/账单|報表|报表/)
       assert.doesNotMatch(await report.innerText(),/hidden\.example|SECRET|leaked-headers|must-not-render/)
       if(out) await page.screenshot({path:path.join(out,label+'-Billing-Full.png')})
-      assert.equal(await report.locator('.bill-trend svg polyline').count(),1)
       const totals=report.locator('.bill-kpis')
-      assert.equal(await totals.locator('strong').nth(1).innerText(),'353')
+      assert.equal(await totals.locator('strong').nth(1).innerText(),'393')
       assert.equal(await totals.locator('strong').nth(2).innerText(),'3')
-      assert.match(await totals.innerText(),/2\/3/)
+      assert.match(await totals.innerText(),/2[/]3/)
       const metric=report.getByRole('combobox',{name:'每日趋势',exact:true})
+      const stack=report.locator('.bill-stack')
+      const segments=stack.locator('rect.bill-stack-segment')
+      assert.equal(await segments.count(),2)
+      assert.equal(new Set(await segments.evaluateAll(nodes=>nodes.map(node=>node.getAttribute('fill')))).size,2)
+      const ds=stack.getByRole('button',{name:/2026-12-10 · deepseek\/deepseek-flash · 353/})
+      await ds.click()
+      const detail=stack.locator('.bill-segment-detail')
+      const detailText=await detail.innerText()
+      assert.match(detailText,/353 词元/)
+      assert.match(detailText,/0[.]0035/)
+      assert.match(detailText,/89[.]8%/)
+      assert.equal(await ds.getAttribute('aria-pressed'),'true')
+      await stack.getByRole('button',{name:/按日期筛选 2026-12-11/}).click()
+      await stack.locator('.bill-stack-legend button').filter({hasText:'qwen/astral'}).click()
+      assert.match(await detail.innerText(),/未提供/)
+      assert.match(await detail.innerText(),/0[.]0025/)
+      await report.getByRole('button',{name:'清除筛选'}).click()
       await metric.selectOption('calls')
-      assert.match(await report.locator('.bill-trend-info strong').innerText(),/2$/)
-      await report.getByRole('button',{name:'柱状',exact:true}).click()
-      assert.equal(await report.locator('rect.bill-trend-column').count(),2)
-      await metric.selectOption('total')
-      assert.equal(await report.locator('rect.bill-trend-column').count(),1)
-      assert.match(await report.locator('.bill-trend-info strong').innerText(),/353$/)
+      assert.match(await stack.locator('.bill-trend-info strong').innerText(),/2$/)
+      assert.equal(await segments.count(),3)
       await report.getByRole('button',{name:'折线',exact:true}).click()
       await metric.selectOption('costUsd')
+      assert.equal(await report.locator('.bill-trend svg polyline').count(),1)
       assert.equal(await report.locator('.bill-ranking-row').count(),3)
       const widths=await report.locator('.bill-rank-track').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().width))
       assert.ok(widths.every(width=>Math.abs(width-widths[0])<1),'comparison bars must share a physical scale')
       await report.getByRole('combobox',{name:'每日趋势',exact:true}).selectOption('input')
-      assert.match(await report.locator('.bill-trend-info strong').innerText(),/250/)
+      assert.match(await report.locator('.bill-trend-info strong').innerText(),/275/)
       await report.getByRole('combobox',{name:'每日趋势',exact:true}).selectOption('costUsd')
       const modelBar=report.locator('.bill-ranking-row').filter({hasText:'qwen/astral'})
       await modelBar.click()
@@ -193,6 +209,28 @@ const devices = [
       await summaryCost.waitFor()
       assert.equal(await page.evaluate(()=>window.billingOps.some(m=>['fetch','chat','request','billingAnalysis','codePreviewShow'].includes(m.op))),false)
       assert.equal(await page.getByRole('switch',{name:/读取脱敏账单/}).count(),0)
+      await page.evaluate(()=>{window.summaryOnly=true})
+      await ui.getByRole('button',{name:'刷新',exact:true}).click()
+      await ui.getByText(/当前密钥汇总 · API 调用次数 9/).waitFor()
+      await detailed.click()
+      await report.waitFor()
+      assert.equal(await report.locator('.bill-kpis strong').nth(1).innerText(),'20')
+      assert.equal(await report.locator('.bill-kpis strong').nth(2).innerText(),'9')
+      assert.equal(await report.locator('.bill-stack, .bill-records, footer').count(),0)
+      await report.getByText(/未能确认逐笔明细仅属于这把密钥/).waitFor()
+      if(out) await page.screenshot({path:path.join(out,label+'-Billing-Key-Summary.png')})
+      await report.getByRole('button',{name:'返回账单设置'}).click()
+      for(const coverage of ['missing','all-missing']){
+        await page.evaluate(value=>{window.pricingCoverage=value},coverage)
+        const refresh=ui.getByRole('button',{name:'刷新',exact:true})
+        await refresh.click()
+        await detailed.click()
+        await report.waitFor()
+        const costs=report.locator('.bill-kpis > div').first()
+        assert.equal(await costs.locator('strong').innerText(),'未提供')
+        assert.equal(await costs.getByText('0 条提供费用',{exact:true}).count(),coverage==='all-missing'?1:0)
+        await report.getByRole('button',{name:'返回账单设置'}).click()
+      }
       assert.deepEqual(errors,[])
       console.log('PASS local billing report, fullscreen, date filters, details, page retention, back, epoch, and zero chat calls: '+label)
       await page.close()

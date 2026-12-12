@@ -84,6 +84,7 @@ function BillingView({epoch, locale}: {epoch?:string; locale:keyof typeof billin
       }
     })
   }
+  const ownSummary=home?.summary
   const summary=knownCost(home?.rows??[])
   const quota=home?.quotas[0]
   const incomplete=home?.hasMore || home?.dropped
@@ -103,10 +104,12 @@ function BillingView({epoch, locale}: {epoch?:string; locale:keyof typeof billin
       {busy && c.loading}{!busy && homeError && (home ? c.keepPage : homeError)}
     </div>}
     <div className="bill-home-card">
-      <span>{c.known}</span><strong>{cost(summary.value)}</strong>
-      {home && <p className="bill-note">{c.count.replace('{n}',number.format(home.rows.length))}{incomplete?' · '+c.partial:''}
+      <span>{c.known}</span><strong>{cost(ownSummary ? ownSummary.costUsd : summary.value)}</strong>
+      {ownSummary&&<p className="bill-note">{c.keySummary} · {c.apiCalls} {number.format(ownSummary.calls)}
+        {ownSummary.unpriced ? ' · '+c.priced.replace('{n}',number.format(ownSummary.calls-ownSummary.unpriced)) : ''}</p>}
+      {home && !ownSummary && <p className="bill-note">{c.count.replace('{n}',number.format(home.rows.length))}{incomplete?' · '+c.partial:''}
         {summary.count<home.rows.length?' · '+c.priced.replace('{n}',number.format(summary.count)):''}</p>}
-      {home && !home.rows.length && !incomplete && <p>{c.empty}</p>}
+      {home && !ownSummary && !home.rows.length && !incomplete && <p>{c.empty}</p>}
       {quota && <div className="bill-home-quota">
         <span>{c.remaining}<b>{quotaValue(quota.remaining,quota.unit)}</b></span>
         <span>{c.reset}<b>{quotaReset(quota.resetAt)}</b></span>

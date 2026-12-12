@@ -68,17 +68,19 @@ enum DeckProviderBudget {
             let lease = try await fetch(limitURL, key: key, timeout: 8, operation: .magpieKeyLimit, using: session)
             guard lease.code == 200, let limit = lease.content as? JSON else { return Billing.unavailable(billingReason(lease.code)) }
             quotas = Billing.quotas(limit, model: model)
-            guard Billing.scoped(limit) else { return Billing.unavailable("unscoped", quotas: quotas) }
             guard let endpoint = connection.endpoint("magpie/usage/requests"),
                   let identityURL = connection.endpoint("magpie/me"),
                   var page = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
                 return Billing.unavailable("unavailable", quotas: quotas)
             }
             let proof = try await fetch(identityURL, key: key, timeout: 8, operation: .magpieBillingRead, using: session)
-            guard proof.code == 200, let identity = proof.content as? JSON, Billing.reviewedGateway(identity) else {
+            guard proof.code == 200, let identity = proof.content as? JSON else {
                 return Billing.unavailable(proof.code == 200 || proof.code == 404 ? "unscoped" : billingReason(proof.code), quotas: quotas)
             }
-            page.queryItems = [URLQueryItem(name: "period", value: period), URLQueryItem(name: "offset", value: String(offset)),
+            if !Billing.scoped(limit) || !Billing.reviewedGateway(identity) {
+                return offset == 0 ? Billing.summary(identity, period: period, quotas: quotas) : Billing.unavailable("unscoped")
+            }
+            page.queryItems = [URLQueryItem(name: "period", value: Billing.gatewayPeriod(period)), URLQueryItem(name: "offset", value: String(offset)),
                                URLQueryItem(name: "limit", value: String(Billing.limit))]
             guard let url = page.url else { return Billing.unavailable("unavailable", quotas: quotas) }
             let read = try await fetch(url, key: key, timeout: 12, operation: .magpieBillingRead, using: session)

@@ -12,6 +12,7 @@ const rowStatuses = ['success', 'failed', 'error', 'ok', 'cancelled', 'completed
 export type BillingStatus = typeof statuses[number]
 export type BillingReason = typeof reasons[number]
 export type BillingRow = BillingMetrics & { day: string; model: string; status?: string | number }
+export type BillingSummary = BillingMetrics & {calls:number; unpriced?:number}
 export type BillingPage = {
   status: BillingStatus
   reason?: BillingReason
@@ -19,6 +20,7 @@ export type BillingPage = {
   quotas: ProviderQuota[]
   hasMore: boolean
   nextOffset?: number
+  summary?: BillingSummary
   received: number
   dropped: boolean
 }
@@ -48,6 +50,16 @@ export function parseMagpieBilling(raw: unknown, offset = 0): BillingPage {
   const reason = reasons.find(reason => reason === value.reason)
   const quotas = Array.isArray(value.quotas) ? value.quotas.slice(0, 12).flatMap(quota) : []
   if (status !== 'available') return {...offline(reason), status, quotas}
+  if(value.summary!==undefined) {
+    const raw=object(value.summary)
+    const calls=billingNumber(raw?.calls,true)
+    if(!raw||calls===undefined||offset!==0||value.hasMore===true||!Array.isArray(value.rows)||value.rows.length!==0)return offline()
+    const unpriced=billingNumber(raw.unpriced,true)
+    const summary:BillingSummary={calls,...readBillingMetrics(raw)}
+    if(unpriced!==undefined&&unpriced<=calls)summary.unpriced=unpriced
+    if(summary.unpriced===undefined||(calls>0&&summary.unpriced===calls))delete summary.costUsd
+    return {status:'available',rows:[],quotas,hasMore:false,summary,received:0,dropped:false}
+  }
   const received = Array.isArray(value.rows) ? value.rows.length : 0
   const rows = Array.isArray(value.rows) ? value.rows.slice(0, billingPageSize).flatMap((raw): BillingRow[] => {
     const row = object(raw)

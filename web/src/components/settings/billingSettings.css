@@ -111,3 +111,19 @@
 .bill-trend[data-chart=bars] .bill-trend-point:not([data-missing]):not([aria-pressed=true]):not(:focus-visible) i{opacity:0}
 .bill-trend[data-chart=bars] .bill-trend-point:hover i{opacity:1!important}
 @media(max-width:530px){.bill-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.bill-kpis>div:first-child{grid-column:1/-1}}
+.bill-stack-segment{cursor:pointer;transition:filter .12s ease}
+.bill-stack-segment:hover,.bill-stack-segment[aria-pressed=true],.bill-stack-segment:focus-visible{filter:saturate(1.25) brightness(1.16);stroke:var(--bill-text);stroke-width:1.8;vector-effect:non-scaling-stroke}
+.bill-stack-axis{position:relative;block-size:45px}
+.bill-stack-axis button{position:absolute;transform:translateX(-50%);border:0;background:transparent;color:var(--bill-sub);border-radius:8px;min-inline-size:42px;min-block-size:44px;padding:1px;font:inherit;font-size:.71rem;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
+.bill-stack-axis button[aria-pressed=true]{background:var(--bill-soft);color:var(--bill-blue);font-weight:700}
+.bill-stack-day{display:grid;gap:6px;border-top:1px solid var(--bill-line);padding-top:10px;margin-top:5px}
+.bill-stack-day header{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.82rem}
+.bill-stack-day header span{color:var(--bill-sub)}
+.bill-stack-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:4px;max-block-size:12rem;overflow:auto}
+.bill-stack-legend button{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:5px;align-items:center;text-align:start;color:inherit;font:inherit;font-size:.78rem;border:1px solid var(--bill-line);border-radius:8px;padding:6px;min-block-size:44px;background:transparent;cursor:pointer}
+.bill-stack-legend button span{overflow-wrap:anywhere}
+.bill-stack-legend button i{inline-size:8px;block-size:8px;border-radius:50%}
+.bill-stack-legend b{font-variant-numeric:tabular-nums}
+.bill-stack-legend button[aria-pressed=true]{background:var(--bill-soft);border-color:var(--bill-fill)}
+.bill-segment-detail{border:1px solid var(--bill-line);border-radius:11px;padding:9px;background:var(--bill-paper);overflow-wrap:anywhere}
+.bill-segment-detail>.bill-metrics{padding-inline:0}
