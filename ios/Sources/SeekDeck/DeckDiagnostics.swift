@@ -24,7 +24,7 @@ final class DeckDiagnostics: @unchecked Sendable {
         case chatStop, chatResume, chatNew, chatOpen, chatBranch, chatRename, chatDelete, chatPin, chatEdit, chatRetry, chatContinue
         case historyImport, historyExport, historyClear, searchSettings, imageSettings, documentSettings, modelSettings
         case codeRenderSettings, codePreviewOpen, codeFileShare, codeImageCopy
-        case settingsOpen, appForeground, appBackground, appInactive, attachmentAdd, attachmentRemove, attachmentRetry
+        case settingsOpen, appForeground, appBackground, appInactive, backgroundRefresh, iosTurn, attachmentAdd, attachmentRemove, attachmentRetry
     }
     enum Method: String, Codable { case GET, POST, PUT, DELETE, PATCH, HEAD, MKCOL }
     enum Detail: String, Codable {

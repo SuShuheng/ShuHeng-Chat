@@ -162,6 +162,31 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let task: Task<Void, Never>
     }
     private var jobs = [String: Job]()
+    private var turnTransportOwners: [UUID:UUID] = [:]
+    private var turnWindows = [UUID: (window: DeckWorkWindow, deadline: Task<Void,Never>)]()
+
+    private func startTurn(_ id: UUID) -> Bool {
+        guard #available(iOS 26, *), UIApplication.shared.applicationState == .active,
+              turnWindows.count < 8, turnWindows[id] == nil else { return false }
+        let window = DeckWorkWindow.begin(id:id.uuidString,title:"书蘅 Chat",
+            subtitle:state.localized("正在生成回复","正在產生回覆","Generating a reply"),
+            keepsChatRequest:true,onLeaseLost:{ [weak self] in self?.endTurn(id,success:false) }) {}
+        window.progress(completedUnits:0,totalUnits:1)
+        let deadline = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for:.seconds(900)) } catch { return }
+            self?.endTurn(id,success:false)
+        }
+        turnWindows[id] = (window,deadline)
+        if !window.hasLease { endTurn(id,success:false); return false }
+        return true
+    }
+
+    private func endTurn(_ id: UUID, success: Bool) {
+        guard let turn = turnWindows.removeValue(forKey:id) else { return }
+        turnTransportOwners = turnTransportOwners.filter { $0.value != id }
+        turn.deadline.cancel()
+        turn.window.finish(success:success)
+    }
     private let durableChat = DeckDurableChat.shared
     private var chatContinuity: DeckChatContinuity { durableChat.journal }
     private var mineruStage: MinerUStaging?
@@ -251,9 +276,11 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 
     var currentStatus: [String: Any] {
         let provider = state.provider
+        let supportsTurnLease: Bool
+        if #available(iOS 26, *) { supportsTurnLease = true } else { supportsTurnLease = false }
         return ["ready": provider.configured, "mode": provider.mode.rawValue,
                 "format": provider.format.rawValue, "model": provider.model, "epoch": providerEpoch,
-                "officialKeyReady": Provider().key != nil, "base": provider.base, "registry": true, "durableImages": true, "durableChat": true, "attachmentSources": true]
+                "officialKeyReady": Provider().key != nil, "base": provider.base, "registry": true, "durableImages": true, "durableChat": true, "iosTurnLease": supportsTurnLease, "attachmentSources": true]
     }
 
     private static let diagnosticActions: [String:DeckDiagnostics.Operation] = [
@@ -267,6 +294,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         "cancelMinerUDocument":.documentCancel,"prepareVisionFile":.localFilePrepare,"cancelVisionFile":.documentCancel,
         "cancel":.chatStop,"codePreviewShow":.codePreviewOpen,"codeArtifactShare":.codeFileShare,
         "codeArtifactCopyImage":.codeImageCopy,"chatSyncConnect":.chatSyncConnect,
+        "iosTurnStart":.iosTurn,"iosTurnEnd":.iosTurn,
     ]
 
     private static let diagnosticLocalOperations: Set<DeckDiagnostics.Operation> = [
@@ -298,6 +326,17 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
               web?.url?.isDeck == true, let obj = message.body as? [String: Any],
               let op = obj["op"] as? String else {
             originalReply(nil, "Invalid bridge request."); return
+        }
+        let startsGeneration = op == "magpieImageRun" ||
+            (op == "request" && obj["route"] as? String == "/anthropic/v1/messages" && obj["purpose"] as? String != "turnTitle")
+        if #available(iOS 26, *), startsGeneration, UIApplication.shared.applicationState != .active {
+            guard let value = obj["turnId"] as? String, let owner = UUID(uuidString:value) else {
+                originalReply(nil,"chat-background-interrupted"); return
+            }
+            guard turnWindows[owner]?.window.hasLease == true else {
+                // Explicit pre-acceptance rejection. No provider call or image job exists yet.
+                originalReply(["iosTurnPaused":true],nil); return
+            }
         }
         let feature = Self.diagnosticActions[op]
         let trace = feature.map { operation in
@@ -815,14 +854,37 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 durableChat.stop(id: id, message: state.localized("请求已停止。", "請求已停止。", "Request stopped."))
             }
             replyHandler(true, nil)
+        case "iosTurnStatus":
+            let owner = (obj["turnId"] as? String).flatMap(UUID.init(uuidString:))
+            replyHandler(UIApplication.shared.applicationState == .active ||
+                owner.flatMap { turnWindows[$0]?.window.hasLease } == true,nil)
+        case "iosTurnStart", "iosTurnEnd":
+            guard let value = obj["taskId"] as? String, let id = UUID(uuidString:value) else {
+                replyHandler(false,nil); return
+            }
+            if op == "iosTurnStart" { replyHandler(startTurn(id),nil) }
+            else { endTurn(id,success: obj["success"] as? Bool == true); replyHandler(true,nil) }
         case "chatContinuityPoll":
             guard let id = obj["id"] as? String, UUID(uuidString: id) != nil,
                   let cursor = obj["cursor"] as? Int, cursor >= 0 else { replyHandler(["state": "missing"], nil); return }
+            if obj["hidden"] as? Bool == true {
+                // The same user turn must still own execution time. WebKit
+                // can resume normal recovery on activation even if iOS revoked it.
+                guard let token = (obj["turnId"] as? String).flatMap(UUID.init(uuidString:)),
+                      let transport = UUID(uuidString:id), turnTransportOwners[transport] == token,
+                      turnWindows[token]?.window.hasLease == true else {
+                    replyHandler(["state":"paused"],nil); return
+                }
+            }
             replyHandler(chatContinuity.poll(id: id, cursor: cursor), nil)
         case "chatContinuityAck":
-            if let id = obj["id"] as? String, UUID(uuidString: id) != nil { chatContinuity.ack(id: id) }
+            if let id = obj["id"] as? String, let transport = UUID(uuidString:id) {
+                turnTransportOwners.removeValue(forKey:transport)
+                chatContinuity.ack(id:id)
+            }
             replyHandler(true, nil)
         case "request":
+            let owner = (obj["turnId"] as? String).flatMap(UUID.init(uuidString:))
             guard let id = obj["id"] as? String, UUID(uuidString: id) != nil,
                   jobs[id] == nil, jobs.count + durableChat.count < 8,
                   let request = request(from: obj) else {
@@ -838,6 +900,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
             if durable {
                 guard durableChat.start(id: id, title: "书蘅 Chat",
                     subtitle: state.localized("正在生成回复", "正在產生回覆", "Generating a reply"),
+                    continued: owner.flatMap { turnWindows[$0] } == nil,
                     execute: { [self] generation in
                         // Retain the native transport until the shared job ends.
                         // A removed WebView is never consulted on the durable path.
@@ -846,6 +909,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     replyHandler(nil, state.localized("正在处理其他后台任务，或任务已提交。", "正在處理其他背景任務，或任務已提交。", "A background task is busy or the request was already submitted."))
                     return
                 }
+                if let owner, let transport = UUID(uuidString:id), turnWindows[owner] != nil { turnTransportOwners[transport] = owner }
             } else {
                 let gen = UUID()
                 let task = Task<Void, Never> { [weak self] in
@@ -1228,6 +1292,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
 
     func cancelLegacyJobs() {
+        for id in Array(turnWindows.keys) { endTurn(id,success:false) }
         mineruStage = nil
         documentJob?.task.cancel()
         visionJob?.task.cancel()

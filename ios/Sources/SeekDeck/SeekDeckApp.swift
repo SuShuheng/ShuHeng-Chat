@@ -75,7 +75,15 @@ let deckCanvas = UIColor { traits in
     func providerUpdated() { bridge?.providerUpdated() }
 }
 
+@MainActor private final class DeckAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        DeckBackgroundRefresh.shared.register()
+        return true
+    }
+}
 @main struct SeekDeckApp: App {
+    @UIApplicationDelegateAdaptor(DeckAppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var state = DeckState()
     var body: some Scene {
         WindowGroup {
@@ -129,6 +137,9 @@ let deckCanvas = UIColor { traits in
                 }
                 .preferredColorScheme(state.preferredScheme)
                 .environment(\.locale, Foundation.Locale(identifier: state.displayLocale))
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { DeckBackgroundRefresh.shared.schedule() }
         }
     }
 }

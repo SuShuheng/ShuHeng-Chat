@@ -7,6 +7,25 @@ import Foundation
     static let shared = DeckAppUpdates()
     private var offered: DeckUpdateRelease?
     private var busy = false
+    private var refreshedCatalog: (data: Data, time: ContinuousClock.Instant)?
+
+    /// One credential-free GET from the source already used by About. No
+    /// install, provider request, or chat activity is initiated on this path.
+    func refreshPublicCatalog() async -> Bool {
+        guard installed != nil, !busy else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            let data = try await DeckUpdateTransfer.catalog()
+            try Task.checkCancellation()
+            guard let (version, build) = installed else { return false }
+            let p = ProcessInfo.processInfo.operatingSystemVersion
+            let os = DeckUpdateVersion("\(p.majorVersion).\(p.minorVersion).\(p.patchVersion)")!
+            _ = try DeckUpdateCatalog.select(data, installed:version, build:build, os:os)
+            refreshedCatalog = (data, .now)
+            return true
+        } catch { return false }
+    }
 
     // Capture the identity of this running instance. LiveContainer may replace
     // the file on disk while the old process is still closing.
@@ -72,7 +91,14 @@ import Foundation
         defer { busy = false }
         offered = nil
         do {
-            let data = try await DeckUpdateTransfer.catalog()
+            let data: Data
+            if let cached = refreshedCatalog, cached.time.duration(to:.now) < .seconds(180) {
+                data = cached.data
+                refreshedCatalog = nil
+            } else {
+                refreshedCatalog = nil
+                data = try await DeckUpdateTransfer.catalog()
+            }
             let p = ProcessInfo.processInfo.operatingSystemVersion
             let os = DeckUpdateVersion("\(p.majorVersion).\(p.minorVersion).\(p.patchVersion)")!
             let candidates = try DeckUpdateCatalog.select(data, installed: version, build: build, os: os)

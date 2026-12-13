@@ -6,6 +6,7 @@ export type NativeStatus = {
   registry?: boolean
   durableImages?: boolean
   durableChat?: boolean
+  iosTurnLease?: boolean
   attachmentSources?: boolean
   base?: string
   epoch: string
@@ -148,6 +149,33 @@ export type NativeTarget = { connectionId: string; modelId: string; format: Nati
 
 export type NativeSearchGateway = Omit<NativeTarget,'modelId'> & {modelId?:never}
 
+// Only a successfully accepted foreground turn can opt its own stream
+// into hidden polling. Native rechecks the lease on every hidden read.
+const iosTurns = new WeakMap<AbortSignal,string>()
+export const bindIOSChatTurn = (signal:AbortSignal,id:string) => { iosTurns.set(signal,id) }
+export const waitForIOSChatTurn = async (signal?:AbortSignal) => {
+  const turnId=signal ? iosTurns.get(signal) : undefined
+  if (!turnId) return
+  while (document.visibilityState==='hidden') {
+    if(signal?.aborted)throw signal.reason
+    const ready=await send({op:'iosTurnStatus',turnId}).catch(()=>false)
+    if(ready===true)return
+    await saveYield(550,signal)
+  }
+}
+export const sendIOSChatOperation = async (message:object, signal?:AbortSignal):Promise<unknown> => {
+  const turnId=signal ? iosTurns.get(signal) : undefined
+  if(!turnId)return send(message)
+  for (;;) {
+    await waitForIOSChatTurn(signal)
+    if(signal?.aborted)throw signal.reason
+    const result=await send({...message,turnId})
+    if(!result||typeof result!=='object'||!('iosTurnPaused' in result)||result.iosTurnPaused!==true)return result
+    // Retry only the native pre-acceptance rejection. Transport errors or
+    // missing callbacks do not imply the provider request wasn't accepted.
+    await saveYield(550,signal)
+  }
+}
 export const nativeFetch = async (url: string, init: RequestInit, purpose?: 'deepSeekSearch' | 'magpieSearch' | 'turnTitle', target?: NativeTarget | NativeSearchGateway, durableId?:string) => {
   const status = useNativeProvider.getState().status
   const route = new URL(url).pathname
@@ -176,9 +204,9 @@ export const nativeFetch = async (url: string, init: RequestInit, purpose?: 'dee
 
   if (durableId) {
     // Native retains this stream when WebKit goes away. Never repeat this request here.
-    await send({op:'request', id, route, purpose:'default', durableChat:true, method:init.method ?? 'POST',
+    await sendIOSChatOperation({op:'request', id, route, purpose:'default', durableChat:true, method:init.method ?? 'POST',
       format:target?.format ?? status.format, epoch:status.epoch, ...(target && {target:{connectionId:target.connectionId,modelId:target.modelId}}),
-      contentType, filesBeta:headers.has('anthropic-beta'), body})
+      contentType, filesBeta:headers.has('anthropic-beta'), body}, signal ?? undefined)
     return recoverNativeResponse(id, signal ?? undefined)
   }
 
@@ -218,9 +246,9 @@ export const nativeFetch = async (url: string, init: RequestInit, purpose?: 'dee
       } catch (e) { finish(e, true) }
     })
     signal?.addEventListener('abort', abort, { once: true })
-    void send({op:'request', id, route, purpose:purpose ?? 'default', method:init.method ?? 'GET', format:target?.format ?? status.format, epoch:status.epoch,
+    void sendIOSChatOperation({op:'request', id, route, purpose:purpose ?? 'default', method:init.method ?? 'GET', format:target?.format ?? status.format, epoch:status.epoch,
       ...(target && {target:{connectionId:target.connectionId,...(target.modelId&&{modelId:target.modelId})}}),
-      contentType, filesBeta:headers.has('anthropic-beta'), body}).catch(e => finish(e, true))
+      contentType, filesBeta:headers.has('anthropic-beta'), body},signal ?? undefined).catch(e => finish(e, true))
   })
 }
 
@@ -241,6 +269,7 @@ export const recoverNativeResponse = (id:string, signal?:AbortSignal):Promise<Re
   let cursor=0
   let failures=0
   let missing=0
+  const turnId = signal ? iosTurns.get(signal) : undefined
   const isHidden=()=>!isAndroid && document.visibilityState==='hidden'
   const cleanup=()=>signal?.removeEventListener('abort',abort)
   const finish=(error?:unknown)=>{
@@ -266,14 +295,18 @@ export const recoverNativeResponse = (id:string, signal?:AbortSignal):Promise<Re
   void (async()=>{
     while(!ended){
       try {
-        // WebKit bridges may be unavailable around scene suspension. Let the
-        // native request continue independently and resume reads on return.
-        if(isHidden()){
+        // A hidden iOS WebView can still be executable under a user-turn
+        // background lease. Read existing frames so the next tool/pass can run.
+        // If WebKit is suspended, native transport stays independent and no
+        // request is resubmitted. Old native versions keep their old behavior.
+        if(isHidden() && !turnId){
           failures=0
           await saveYield(500,signal)
           continue
         }
-        const page=await send({op:'chatContinuityPoll',id,cursor}) as {state?:string;events?:NativeEvent[];cursor?:number}|null
+        const hidden=isHidden()
+        const page=await send({op:'chatContinuityPoll',id,cursor,...(hidden&&turnId&&{hidden,turnId})}) as {state?:string;events?:NativeEvent[];cursor?:number}|null
+        if(page?.state==='paused'){await saveYield(500,signal);continue}
         if(ended)return
         if(page?.state==='missing' && ++missing<=2){await saveYield(450,signal);continue}
         if(!page || page.state==='missing' || !Array.isArray(page.events) || !Number.isSafeInteger(page.cursor) ||

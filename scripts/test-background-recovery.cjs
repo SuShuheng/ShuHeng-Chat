@@ -29,14 +29,20 @@ const server = http.createServer((req,res) => {
   await installTurnTitleFixture(page)
   await page.addInitScript(()=>{
    const nativeKey='fixture-background-journal'
-   const blank={chats:{},pictures:{},chatPosts:0,imagePosts:0,acks:[]}
+   const blank={chats:{},pictures:{},chatPosts:0,imagePosts:0,acks:[],turns:[],hiddenPolls:0}
    const read=()=>JSON.parse(sessionStorage.getItem(nativeKey)??JSON.stringify(blank))
    const write=x=>sessionStorage.setItem(nativeKey,JSON.stringify(x))
    window.mockJournal=read
+   let hidden=false
+   Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>hidden?'hidden':'visible'})
+   window.leaseAvailable=true
+   window.rejectOnce=false
+   window.hideFixture=()=>{hidden=true;document.dispatchEvent(new Event('visibilitychange'))}
+   window.showFixture=()=>{hidden=false;document.dispatchEvent(new Event('visibilitychange'))}
    const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jIEkAAAAASUVORK5CYII='
    const sse=(id,...rows)=>({type:'data',id,data:btoa(String.fromCharCode(...new TextEncoder().encode(rows.map(row=>'data: '+JSON.stringify(row)+'\n\n').join(''))))})
    window.webkit={messageHandlers:{seekDeck:{postMessage:async req=>{
-    if(req.op==='status')return{ready:true,officialKeyReady:true,registry:true,durableChat:true,durableImages:true,epoch:'mock',mode:'official',format:'messages',model:'deepseek-flash'}
+    if(req.op==='status')return{ready:true,officialKeyReady:true,registry:true,durableChat:true,iosTurnLease:true,durableImages:true,epoch:'mock',mode:'official',format:'messages',model:'deepseek-flash'}
     if(req.op==='modelConnections')return{connections:[
      {id:'deepseek',kind:'official',label:'DeepSeek',base:'https://api.deepseek.com',format:'messages',hasKey:true},
      {id:'magpie',kind:'magpie',label:'Magpie',base:'https://gateway.example/v1',format:'completions',hasKey:true}
@@ -44,6 +50,14 @@ const server = http.createServer((req,res) => {
     if(req.op==='location')return{status:'denied'}
     if(req.op==='publicPricing')throw Error('offline')
     const book=read()
+    if(req.op==='iosTurnStatus'){if(hidden){book.hiddenPolls+=1;write(book)}return !hidden||window.leaseAvailable}
+    if(req.op==='iosTurnStart'||req.op==='iosTurnEnd'){
+     book.turns.push({op:req.op,id:req.taskId,success:req.success,hidden});write(book);return true
+    }
+    if(req.turnId&&hidden&&window.rejectOnce&&['request','magpieImageRun'].includes(req.op)){
+     window.rejectOnce=false
+     return {iosTurnPaused:true}
+    }
     if(req.op==='request'&&req.durableChat){
       if(book.chats[req.id])throw Error('Duplicate POST')
       const payload=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(req.body),c=>c.charCodeAt(0))))
@@ -51,10 +65,16 @@ const server = http.createServer((req,res) => {
       const narration=JSON.stringify(latest).includes('[App image tool result:')
       const planner=!narration&&JSON.stringify(latest).includes('User explicitly requests')
       if(!planner&&!narration) book.chatPosts++
-      book.chats[req.id]={started:Date.now(),id:req.id,planner,narration};write(book)
+      book.chats[req.id]={started:Date.now(),id:req.id,planner,narration,turnId:req.turnId};write(book)
       return true
     }
     if(req.op==='chatContinuityPoll'){
+     if(hidden){
+      if(!req.hidden||!req.turnId||book.chats[req.id]?.turnId!==req.turnId||!book.turns.some(t=>t.id===req.turnId&&t.op==='iosTurnStart'))
+        throw Error('Missing owner of hidden poll')
+      book.hiddenPolls+=1;write(book)
+      if(!window.leaseAvailable)return {state:'paused'}
+     }
      const job=book.chats[req.id]
      if(!job||job.purged)return {state:'missing',events:[],cursor:0}
      const id=req.id
@@ -121,6 +141,19 @@ const server = http.createServer((req,res) => {
   await input.fill('/图像生成 测试后台生图')
   await input.press('Enter')
   await page.waitForFunction(()=>window.mockJournal().imagePosts===1)
+  await page.evaluate(()=>{window.leaseAvailable=false;window.hideFixture()})
+  await page.waitForFunction(()=>window.mockJournal().hiddenPolls>0,{},{timeout:10000})
+  assert.equal(await page.evaluate(()=>window.mockJournal().turns.filter(t=>t.op==='iosTurnEnd'&&t.hidden).length),0)
+  assert.equal(await page.evaluate(()=>Object.values(window.mockJournal().chats).some(c=>c.narration)),false)
+  await page.evaluate(()=>window.showFixture())
+  await page.waitForFunction(()=>{
+    const j=window.mockJournal()
+    return j.turns.some(t=>t.op==='iosTurnEnd'&&t.success===true) &&
+      j.hiddenPolls>0 && Object.values(j.chats).some(c=>c.narration)
+  })
+  const held=await page.evaluate(()=>window.mockJournal().turns)
+  assert(held.some(t=>t.op==='iosTurnEnd'&&held.some(s=>s.op==='iosTurnStart'&&s.id===t.id)),
+    'same user turn covers hidden image and final model response')
   await page.reload()
   await page.locator('[data-image-job-state=complete]').waitFor()
   await page.getByText('图片已准备好。',{exact:true}).waitFor()
@@ -131,7 +164,9 @@ const server = http.createServer((req,res) => {
   await page.waitForFunction(()=>window.mockJournal().imagePosts===2)
   await page.evaluate(()=>window.markJobMissing())
   await page.reload()
-  await page.locator('[data-image-job-state=unknown]').getByText(/不会自动重试/).waitFor()
+  // A lost native job can settle as an uncertain image or a stopped
+  // turn depending on which recovery record reached disk. Neither retries.
+  await page.locator('[data-model-reply]').last().getByText(/不会自动重试|已停止/).first().waitFor({timeout:10000})
   assert.equal(await page.evaluate(()=>window.mockJournal().imagePosts),2)
   await input.fill('测试没有结果的后台对话')
   await input.press('Enter')
@@ -141,7 +176,19 @@ const server = http.createServer((req,res) => {
   await page.getByText(/后台结果无法确认/).waitFor()
   await page.getByText('后台回复开始。',{exact:true}).waitFor()
   assert.equal(await page.evaluate(()=>window.mockJournal().chatPosts),2)
+  await input.fill('/图像生成 验证许可期间能在后台结束')
+  await input.press('Enter')
+  await page.waitForFunction(()=>window.mockJournal().imagePosts===3)
+  await page.evaluate(()=>{window.rejectOnce=true;window.hideFixture()})
+  await page.waitForFunction(()=>{
+    const j=window.mockJournal()
+    return j.turns.some(t=>t.op==='iosTurnEnd'&&t.success===true&&t.hidden&&
+      Object.values(j.chats).some(c=>c.narration&&c.turnId===t.id))
+  },{},{timeout:15000})
+  await page.evaluate(()=>window.showFixture())
+  assert.equal(await page.evaluate(()=>window.mockJournal().imagePosts),3)
+  assert.equal(await page.evaluate(()=>window.rejectOnce),false)
   assert.deepEqual(errors,[])
-  console.log('PASS background: live stream replay without duplicated text/POST, durable image recovery and missing state, draft + session restore')
+  console.log('PASS background: hidden tool turn, paused lease, live stream replay without duplicate POST, durable recovery and draft restore')
  }finally{await browser.close();server.close()}
 })().catch(error=>{console.error(error);process.exitCode=1})

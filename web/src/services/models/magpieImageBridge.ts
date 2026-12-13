@@ -1,4 +1,4 @@
-import { isNative, sendNativeMessage, saveYield, useNativeProvider } from '../api/nativeBridge.js'
+import { isNative, sendNativeMessage, sendIOSChatOperation, saveYield, useNativeProvider } from '../api/nativeBridge.js'
 
 export type MagpieImageRequest = {
   model:string
@@ -119,13 +119,13 @@ export async function runMagpieImage(req: MagpieImageRequest, jobId?:string, sig
     throw new MagpieImageError('image-invalid-mask')
   }
   try {
-    const result = await sendNativeMessage({ op:'magpieImageRun', ...(jobId&&{jobId}), model:req.model, prompt:req.prompt, n:req.n,
+    const result = await sendIOSChatOperation({ op:'magpieImageRun', ...(jobId&&{jobId}), model:req.model, prompt:req.prompt, n:req.n,
       ...(req.size ? { size:req.size } : {}),
       ...(req.complexity && !req.model.toLowerCase().startsWith('codex/') ? { complexity:req.complexity } : {}),
       ...(req.background ? { background:req.background } : {}),
       ...(req.source ? { source:req.source } : {}), ...(req.mask ? { mask:req.mask } : {}),
       ...(req.region ? { region:req.region } : {}),
-    })
+    },signal)
     return jobId
       ? await recoverMagpieImage(jobId,req.n,signal,expectImageState(result))
       : decodeImageResult(result,req.n)

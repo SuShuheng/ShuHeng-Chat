@@ -13,10 +13,12 @@ import UIKit
     private var leaseGeneration: UUID?
     private let keepsChatRequest: Bool
     private var nextBackground: (any NSObjectProtocol)?
+    private var leaseLost: (@MainActor @Sendable () -> Void)?
     private var expiration: (@MainActor @Sendable () -> Void)?
     private var finished = false
     private var identifier: String?
     private var task: BGTask?
+    var hasLease: Bool { !finished && (lease != .invalid || task != nil) }
     private var units: (completed: Int64, total: Int64)?
 
     isolated deinit { finish(success:false) }
@@ -27,11 +29,13 @@ import UIKit
     }
 
     static func begin(id: String, title: String, subtitle: String,
-                      keepsChatRequest: Bool = false,
+                      keepsChatRequest: Bool = false, continued: Bool = true,
+                      onLeaseLost: (@MainActor @Sendable () -> Void)? = nil,
                       onExpire: @escaping @MainActor @Sendable () -> Void) -> DeckWorkWindow {
         let window = DeckWorkWindow(keepsChatRequest:keepsChatRequest,onExpire:onExpire)
+        window.leaseLost = onLeaseLost
         window.startUIKit()
-        if #available(iOS 26, *), UUID(uuidString:id) != nil {
+        if #available(iOS 26, *), continued, UUID(uuidString:id) != nil {
             window.startContinued(title:title,subtitle:subtitle)
         }
         return window
@@ -144,6 +148,7 @@ import UIKit
             let background = UIApplication.shared.applicationState == .background
             DeckDiagnostics.shared.record(.app,.finished,detail:background ? .backgroundLeaseExpired : .foregroundLeaseEnded,operation:.chat)
             releaseLease(success:false)
+            if let leaseLost { leaseLost(); return }
             if nextBackground == nil {
                 nextBackground = NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,
                     object:nil,queue:.main) { [weak self] _ in
@@ -170,6 +175,7 @@ import UIKit
         guard !finished else { return }
         finished = true
         expiration = nil
+        leaseLost = nil
         removeBackgroundObserver()
         releaseLease(success:success)
     }

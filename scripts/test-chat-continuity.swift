@@ -2,7 +2,8 @@ import Foundation
 @MainActor final class DeckWorkWindow {
     static var expiry: (@MainActor @Sendable () -> Void)?
     static func begin(id: String, title: String, subtitle: String,
-                      keepsChatRequest:Bool = false,
+                      keepsChatRequest:Bool = false, continued:Bool = true,
+                      onLeaseLost: (@MainActor @Sendable () -> Void)? = nil,
                       onExpire: @escaping @MainActor @Sendable ()->Void) -> DeckWorkWindow {
         precondition(keepsChatRequest)
         expiry = onExpire

@@ -204,7 +204,7 @@ import UIKit
         }
     }
     func begin(id: String, title: String = "ShuHeng Chat", subtitle: String = "Generating a reply",
-               onExpire: @escaping @MainActor () -> Void) -> Bool {
+               continued: Bool = true, onExpire: @escaping @MainActor () -> Void) -> Bool {
         guard let key = key(id) else { return false }
         prune()
         _ = pruneDisk(requiredBytes:0,addingFile:false)
@@ -215,7 +215,7 @@ import UIKit
         entries[key] = entry
         totalBytes += Self.entryBytes
         let generation = entry.generation
-        entry.workWindow = DeckWorkWindow.begin(id:id,title:title,subtitle:subtitle,keepsChatRequest:true) { [weak self] in
+        entry.workWindow = DeckWorkWindow.begin(id:id,title:title,subtitle:subtitle,keepsChatRequest:true,continued:continued) { [weak self] in
             guard let self, let current = self.entries[key], current.generation == generation else { return }
             self.finish(current, as: .error(Self.interrupted), cancel: true)
         }

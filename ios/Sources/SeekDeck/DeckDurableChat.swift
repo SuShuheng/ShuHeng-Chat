@@ -17,11 +17,11 @@ import Foundation
 
     private func key(_ id: String) -> String? { UUID(uuidString: id)?.uuidString }
 
-    func start(id: String, title: String, subtitle: String,
+    func start(id: String, title: String, subtitle: String, continued: Bool = true,
                execute: @escaping @MainActor (UUID) async -> Void) -> Bool {
         guard let k = key(id), jobs[k] == nil else { return false }
         let generation = UUID()
-        guard journal.begin(id: id, title: title, subtitle: subtitle, onExpire: { [weak self] in
+        guard journal.begin(id: id, title: title, subtitle: subtitle, continued:continued, onExpire: { [weak self] in
             self?.cancelTask(key: k, generation: generation)
         }) else { return false }
 

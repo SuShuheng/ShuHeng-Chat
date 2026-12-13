@@ -14,7 +14,7 @@ import { captureAppTool, completeToolInput, getFinalImageCall, latestBatchSelect
 import { normalizeBillingUsage } from './billingUsage.js'
 import { chatRasterBlob, imageOutputKey, prepareImageTextInputs, prepareVisionInputs, VisionFileError, type VisionInputs } from './visionFiles.js'
 import { fastestTitleEffort, getDefaultBinding, getModelConfig, useModelCatalog, type ModelBinding } from '../models/catalog.js'
-import { acknowledgeNativeChat, createNativeWorkID, isNative, isAndroid, sendNativeMessage, useNativeProvider, type NativeTarget } from '../api/nativeBridge.js'
+import { acknowledgeNativeChat, createNativeWorkID, isNative, isAndroid, sendNativeMessage, bindIOSChatTurn, useNativeProvider, type NativeTarget } from '../api/nativeBridge.js'
 import { billingTotal, captureBillingPricing, retainTitleBilling, type PricingOptions } from './billing.js'
 import { bookBillingAssistance } from './titleBilling.js'
 import { createReplyPerformance, replyEventText } from './performance.js'
@@ -1578,20 +1578,27 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
-  if (!isAndroid) return streamReplyImpl(sessionId,initial,request)
+  const ios = isNative && !isAndroid && useNativeProvider.getState().status?.iosTurnLease === true
+  if (!isAndroid && !ios) return streamReplyImpl(sessionId,initial,request)
   const taskId=createNativeWorkID()
   try {
-    await sendNativeMessage({op:'androidTurnStart',taskId}).catch(()=>{})
-    return await streamReplyImpl(sessionId,initial,request)
-  } finally { void sendNativeMessage({op:'androidTurnEnd',taskId}).catch(()=>{}) }
+    await sendNativeMessage({op:ios?'iosTurnStart':'androidTurnStart',taskId}).catch(()=>false)
+    // Even a denied turn uses its ID so native can pause it in the background.
+    return await streamReplyImpl(sessionId,initial,request,ios?taskId:undefined)
+  } finally {
+    const current=getSession(sessionId)?.messages.find(message=>message.id===initial.id)
+    const success=current?.role==='assistant' && current.status==='done'
+    void sendNativeMessage({op:ios?'iosTurnEnd':'androidTurnEnd',taskId,...(ios&&{success})}).catch(()=>{})
+  }
 }
 
-const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, request: Request) => {
+const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, request: Request, turnId?: string) => {
   const hadEarlierText = Boolean(request.prefix?.blocks.some(block=>block.type==='text'&&!block.isTemplate&&block.text.trim()))
   let metric = createReplyPerformance(undefined,initial.performance,hadEarlierText)
   let metricUsage: AssistantMessage['usage']
   let metricCompleted = false
   const controller = new AbortController()
+  if(turnId)bindIOSChatTurn(controller.signal,turnId)
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   let reply = initial
   const speech = createAutoReadTurn(initial.id, controller.signal,

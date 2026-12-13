@@ -9,9 +9,14 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>38</string>
+	<string>39</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
+		<string>top.sushuheng.seekdeck.refresh</string>
 		<string>top.sushuheng.seekdeck.shuhengwork.*</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
