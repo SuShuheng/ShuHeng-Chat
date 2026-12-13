@@ -116,6 +116,15 @@ public class Test {
         JSONObject row=obj("t","2026-12-11T09:53:35.123456Z","model","codex/gpt-5.4","callerKeyId","OWN123",
                             "status",200,"in",123,"out",8,"cache_read",50,"cache_write",0,"cost",0.015,"priced",true,
                             "callerKeyName","PRIVATE","providerAccount","MAIL","archive","https://private","rid","REQ","err","SECRET");
+        JSONObject windows=obj("today",totals,"7d",totals,"30d",totals);
+        JSONObject noLedger=request(obj("period","all"),200,full,null,"v0.1.5560",windows);
+        check(requests.size()==2&&noLedger.getString("reason").equals("no-ledger"));
+        check(request(obj("period","all"),200,full,null,"dev",windows).getString("reason").equals("unscoped"));
+        JSONObject allSummary=windows.put("all",totals);
+        check(request(obj("period","all"),200,full,null,"v0.1.5560",allSummary).getString("status").equals("available"));
+        check(request(obj("period","2026-12-07..2026-12-12"),200,full,null,"v0.1.5560",allSummary).getString("reason").equals("unscoped"));
+        JSONObject noBudget=request(obj("period","all"),200,obj("limited",false,"heldTo",a("models")),ledger(row).put("period","all"));
+        check(requests.size()==4&&noBudget.getJSONArray("rows").length()==1&&noBudget.getString("status").equals("available"));
         JSONObject unknown=new JSONObject(row.toString()).put("priced",false).put("cache_unknown",true);
         JSONObject malformed=new JSONObject(row.toString()).put("model","https://private.example");
         JSONObject out=request(q,200,held,ledger(row,unknown,malformed));

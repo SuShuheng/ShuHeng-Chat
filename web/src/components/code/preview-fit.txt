@@ -1,0 +1,75 @@
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :where(html, body) { margin: 0; min-height: 100%; box-sizing: border-box; }
+  :where(body) { min-height: var(--sh-preview-height, 100vh); overflow-wrap: anywhere; }
+  :where(body > *) { box-sizing: border-box; }
+  :where(img, canvas, video, svg) { max-width: 100%; height: auto; }
+</style>
+<script>
+/* This runs inside the isolated preview only. Preserve vertical document flow
+   and natural proportions. The chat bridge and saved source are never touched. */
+(() => {
+  let pending = false
+  let applied = ''
+  function fit() {
+    pending = false
+    const root = document.documentElement
+    const body = document.body
+    if (!body || !innerWidth) return
+    root.style.removeProperty('--sh-preview-height')
+    if (applied && root.style.zoom === applied) root.style.zoom = ''
+    applied = ''
+    if (root.style.zoom || (parseFloat(getComputedStyle(root).zoom) || 1) !== 1) return
+    const width = root.clientWidth
+    if (!width) return
+    let needed = Math.max(root.scrollWidth, body.scrollWidth, body.getBoundingClientRect().width)
+    let single
+    let count = 0
+    // A centered fixed-width panel may overflow equally on both edges.
+    for (const child of body.children) {
+      const rect = child.getBoundingClientRect()
+      if (!rect.width || !rect.height) continue
+      if (rect.left < 0 && rect.right > width) needed = Math.max(needed, rect.width)
+      single = child
+      count++
+    }
+    if (needed > width + 1) {
+      root.style.zoom = String(width / needed)
+    } else if (count === 1) {
+      // Enlarge a single fixed canvas, not individual paragraphs or cards
+      // in a responsive document. Keep intentional page padding intact.
+      const rect = single.getBoundingClientRect()
+      const available = body.clientWidth - parseFloat(getComputedStyle(body).paddingLeft) -
+        parseFloat(getComputedStyle(body).paddingRight)
+      if (rect.width >= 180 && rect.height >= 100 && rect.width < available - 2) {
+        root.style.zoom = String(width / (rect.width + Math.max(0, width-available)))
+        const after = single.getBoundingClientRect()
+        if (after.width < rect.width + 1 || root.scrollWidth > width + 1) root.style.zoom = ''
+      }
+    }
+    // Read CSSOM's normalized value, not the original high precision ratio.
+    applied = root.style.zoom
+    // Only our fallback min-height needs compensation: 100vh is pre-zoom.
+    // Leave authored sizes and the scroll height of long documents alone.
+    if (Number(applied) > 0)
+      root.style.setProperty('--sh-preview-height', (innerHeight / Number(applied)) + 'px')
+  }
+  function schedule() {
+    if (pending) return
+    pending = true
+    requestAnimationFrame(fit)
+  }
+  addEventListener('DOMContentLoaded', () => {
+    fit()
+    if (document.body) {
+      let timer = 0
+      new MutationObserver(() => {
+        if (!timer) timer = setTimeout(() => { timer = 0; schedule() }, 140)
+      }).observe(document.body, {childList:true,subtree:true,attributes:true,attributeFilter:['class','style','width','height','hidden']})
+    }
+    document.fonts?.ready.then(schedule)
+  }, {once:true})
+  addEventListener('load',schedule)
+  addEventListener('resize',schedule)
+})()
+</script>

@@ -50,6 +50,10 @@ const server=http.createServer((req,res)=>{
             {type:'content_block_stop',index:3},
           ])
 
+          window.thinkAgain = (index, text) => emit([
+            {type:'content_block_start',index,content_block:{type:'thinking',thinking:''}},
+            {type:'content_block_delta',index,delta:{type:'thinking_delta',thinking:text}},
+          ])
           window.nextPhase = phase => emit([phase==='tool'
             ? {type:'content_block_start',index:2,content_block:{type:'tool_use',id:'one',name:'shuheng_image',input:{}}}
             : {type:'content_block_start',index:4,content_block:{type:'text',text:''}}])
@@ -83,8 +87,9 @@ const server=http.createServer((req,res)=>{
       await input.fill('测试思考交互')
       await input.press('Enter')
       const whole=page.locator('[data-turn-process] > button')
-      const thinking=page.locator('[data-narrow-thinking] > button')
-      const steps=page.getByTestId('narrow-thinking-steps')
+      const phases=page.locator('[data-narrow-thinking] > button')
+      const thinking=phases.first()
+      const steps=page.getByTestId('narrow-thinking-steps').first()
       await steps.getByText('当前最新一句').waitFor()
       const headerPreview=whole.getByTestId('turn-thought-preview')
       await headerPreview.getByText('当前最新一句',{exact:true}).waitFor()
@@ -205,6 +210,29 @@ const server=http.createServer((req,res)=>{
       await page.evaluate(()=>window.finishSearch())
       await whole.locator('[data-turn-live-state]').waitFor({state:'hidden'})
       await whole.click()
+      const firstPhaseTitle=await thinking.innerText()
+      assert.match(firstPhaseTitle,/已思考 \d+ 秒/)
+      await page.evaluate(()=>window.thinkAgain(5,'比对查询结果。\n第二段最新进展'))
+      await headerPreview.getByText('第二段最新进展',{exact:true}).waitFor()
+      assert.equal(await phases.count(),2)
+      assert.equal(await phases.nth(1).getAttribute('aria-expanded'),'true')
+      assert.equal(await thinking.getAttribute('aria-expanded'),'false')
+      assert.equal(await thinking.innerText(),firstPhaseTitle)
+      // The bridge can start a new phase without a preceding stop. The earlier
+      // clock closes at that boundary, not after the following tool or answer.
+      await page.evaluate(()=>window.thinkAgain(6,'检查时间范围。\n最后核对出发时刻'))
+      await headerPreview.getByText('最后核对出发时刻',{exact:true}).waitFor()
+      assert.equal(await phases.count(),3)
+      assert.equal(await phases.nth(1).getAttribute('aria-expanded'),'false')
+      assert.match(await phases.nth(1).innerText(),/已思考 1 秒/)
+      assert.equal(await phases.last().getAttribute('aria-expanded'),'true')
+      assert.equal(await whole.locator('[data-thinking-brain]').count(),0)
+      assert.equal(await page.locator('[data-response-public-status]').count(),0)
+      assert.equal(await page.locator('[data-response-summary-detail]').count(),0)
+      if(out && [390,1024].includes(size.width)) {
+        await page.waitForTimeout(240)
+        await page.screenshot({path:path.join(out,(size.mobile?'iPhone':'iPad')+'-Thinking-Phases.png')})
+      }
       await page.evaluate(()=>window.writeFinal())
       const completed=whole
       await page.waitForFunction(()=>document.querySelector('[data-turn-process] > button')?.getAttribute('aria-expanded')==='false')
@@ -216,13 +244,19 @@ const server=http.createServer((req,res)=>{
         await page.waitForTimeout(1200)
         assert.equal(await seconds(),finalSeconds,'the timer freezes while the answer is still streaming')
       }
-      await headerPreview.getByText('实时追加的最后一句',{exact:true}).waitFor()
+      await headerPreview.getByText('最后核对出发时刻',{exact:true}).waitFor()
       assert.equal(await steps.isVisible(),false)
       if(out && [390,1024].includes(size.width)) await page.screenshot({
         path:path.join(out,(size.mobile?'iPhone':'iPad')+'-Thinking-Collapsed.png')})
       await page.evaluate(()=>window.finishReply())
       await completed.click()
-      await headerPreview.getByText('实时追加的最后一句',{exact:true}).waitFor()
+      assert.equal(await phases.count(),3)
+      assert.deepEqual(await phases.evaluateAll(list=>list.map(e=>e.getAttribute('aria-expanded'))),['false','false','false'])
+      assert.equal(await phases.nth(1).innerText(),'已思考 1 秒')
+      assert.equal(await thinking.innerText(),firstPhaseTitle)
+      if(out && [390,1024].includes(size.width)) await page.screenshot({
+        path:path.join(out,(size.mobile?'iPhone':'iPad')+'-Thinking-Phases-Done.png')})
+      await headerPreview.getByText('最后核对出发时刻',{exact:true}).waitFor()
       assert.equal(await steps.isVisible(),false)
       await thinking.click()
       await steps.getByText('实时追加的最后一句').waitFor()
@@ -230,6 +264,41 @@ const server=http.createServer((req,res)=>{
       await steps.evaluate(el=>{el.scrollTop=25})
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
       assert.equal(await steps.evaluate(el=>el.scrollTop),25,'completed details remain freely scrollable')
+      if (size.width === 1024) {
+        // A restored WebDAV/archive record stores elapsedSeconds only. Adjacent
+        // phases must stay independent after a cold start, without tool separators.
+        const restoredID=await page.evaluate(async()=>{
+          const db=await new Promise((resolve,reject)=>{
+            const req=indexedDB.open('chat-demo')
+            req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)
+          })
+          try {
+            const tx=db.transaction('sessions','readwrite')
+            const store=tx.objectStore('sessions')
+            const session=await new Promise((resolve,reject)=>{
+              const req=store.getAll()
+              req.onsuccess=()=>resolve(req.result[0]);req.onerror=()=>reject(req.error)
+            })
+            const answer=session.messages.find(m=>m.role==='assistant')
+            let count=0
+            answer.blocks=answer.blocks.map(b=>b.type==='thinking'
+              ? {type:'thinking',thinking:b.thinking,elapsedSeconds:++count} : b)
+            if(count!==3||answer.status!=='done')throw Error('unexpected saved phase count/status')
+            store.put(session)
+            await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)})
+            return session.id
+          } finally {db.close()}
+        })
+        await page.reload()
+        await page.locator('[data-glass-tab=history]').click()
+        await page.locator('[data-session-id="'+restoredID+'"]').click()
+        await headerPreview.getByText('最后核对出发时刻',{exact:true}).waitFor()
+        await whole.click()
+        assert.deepEqual(await phases.allInnerTexts(),['已思考 1 秒','已思考 2 秒','已思考 3 秒'])
+        await phases.nth(1).click()
+        await page.getByTestId('narrow-thinking-steps').nth(1).getByText(/第二段最新进展/).waitFor()
+        assert.equal(await phases.last().getAttribute('aria-expanded'),'false')
+      }
       // Use the real Settings screen and relaunch to prove storage, not just
       // an in-memory CSS/UI toggle. One size suffices for this state flow.
       if (size.width === 390) {
@@ -258,7 +327,7 @@ const server=http.createServer((req,res)=>{
       }
       assert.deepEqual(errors,[])
       await page.close()
-      console.log('PASS '+size.width+'x'+size.height+': default follow, manual scroll pause, 5-second resume, live tail, and finished free scroll')
+      console.log('PASS '+size.width+'x'+size.height+': default follow, manual scroll pause, 5-second resume, live tail, phase clocks, independent collapse, and finished free scroll')
     }
   } finally {
     await browser.close()

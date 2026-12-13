@@ -79,7 +79,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     /// The HTML surface sits above the chat WKWebView. Mirror just the small
     /// grip in UIKit so the page can fill the whole viewport behind its blur.
-    func placeGrip(_ rect: CGRect?) {
+    func placeGrip(_ rect: CGRect?, label: String) {
         guard let container, let rect else { gripView?.isHidden = true; return }
         let local = rect.offsetBy(dx: -container.frame.minX, dy: -container.frame.minY)
         guard local.intersects(container.bounds) else { gripView?.isHidden = true; return }
@@ -99,13 +99,23 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
             let pan = UIPanGestureRecognizer(target: self, action: #selector(dragGrip(_:)))
             pan.maximumNumberOfTouches = 1
             grip.addGestureRecognizer(pan)
-            grip.accessibilityElementsHidden = true // the full pane also has a labeled close button
+            let tap = UIButton(type: .custom)
+            tap.frame = grip.contentView.bounds
+            tap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            tap.addTarget(self, action: #selector(activateGrip), for: .touchUpInside)
+            grip.contentView.addSubview(tap)
             gripView = grip
             container.addSubview(grip)
         }
+        grip.contentView.subviews.compactMap { $0 as? UIButton }.first?.accessibilityLabel = label
         grip.frame = local
         grip.isHidden = false
         container.bringSubviewToFront(grip)
+    }
+
+    @objc private func activateGrip() {
+        guard let owner, container?.isHidden == false else { return }
+        owner.evaluateJavaScript("document.querySelector('#conversation-details [data-right-pane-grip]')?.click()")
     }
 
     @objc private func dragGrip(_ gesture: UIPanGestureRecognizer) {
@@ -273,13 +283,19 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
     })();
     """#
 
+    // This static, app-bundled layout runs only inside the isolated child frame.
+    private static let previewLayout: String = {
+        guard let root = Bundle.module.url(forResource: "Web", withExtension: nil) else { return "" }
+        return (try? String(contentsOf: root.appendingPathComponent("preview-fit.txt"), encoding: .utf8)) ?? ""
+    }()
+
     private static func wrapper(for source: String) -> String {
         let childPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
         // srcdoc inherits the parent CSP. The parent permits these same local
         // asset types, but its only markup is fixed and the document is escaped.
         // The injected CSP is the first element parsed, even when the supplied
         // document already contains its own head or attempts to declare a base.
-        let child = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"\(childPolicy)\">" + source
+        let child = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"\(childPolicy)\">" + previewLayout + source
         let escaped = child.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "<", with: "&lt;")

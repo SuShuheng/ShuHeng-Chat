@@ -98,12 +98,17 @@
 
 .mobileFrame {
   position: fixed;
-  top: var(--app-viewport-top, 0px);
+  /* DOMRect and visualViewport are visual CSS pixels; zoomed layout needs
+     logical lengths. Keep safe areas at their physical size at either end. */
+  zoom: var(--app-page-zoom, 1);
+  --app-safe-top: calc(env(safe-area-inset-top, 0px) / var(--app-page-zoom, 1));
+  --app-safe-right: calc(env(safe-area-inset-right, 0px) / var(--app-page-zoom, 1));
+  --app-safe-bottom: calc(env(safe-area-inset-bottom, 0px) / var(--app-page-zoom, 1));
+  --app-safe-left: calc(env(safe-area-inset-left, 0px) / var(--app-page-zoom, 1));
+  top: calc(var(--app-viewport-top, 0px) / var(--app-page-zoom, 1));
   bottom: auto;
-  height: var(--app-viewport-height, 100dvh);
-}
-@supports not (height: 100dvh) {
-  .mobileFrame { --app-viewport-height: 100vh; }
+  --app-layout-height: calc(var(--app-viewport-height, var(--app-window-height, 100vh)) / var(--app-page-zoom, 1));
+  height: var(--app-layout-height);
 }
 
 .fullscreenRight {

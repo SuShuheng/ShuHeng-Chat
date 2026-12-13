@@ -14,8 +14,8 @@ import styles from './ConversationDetails.module.css'
 export const DETAILS_PANEL_ID = 'conversation-details'
 
 export const ConversationDetails = ({
-  session, narrow, open, onClose,
-}: { session: Session; narrow: boolean; open: boolean; onClose: () => void }) => {
+  session, narrow, open, onClose, expanded, onExpand,
+}: { session: Session; narrow: boolean; open: boolean; onClose: () => void; expanded:boolean; onExpand:()=>void }) => {
   const labels = useDetailsLabels()
   const preview = useCodePreview(state => state.preview)
   const active = useCodePreview(state => state.active)
@@ -89,7 +89,8 @@ export const ConversationDetails = ({
 
   useEffect(() => {
     if (!open) return
-    if (narrow) panelRef.current?.focus({ preventScroll: true })
+    if (expanded) panelRef.current?.querySelector<HTMLButtonElement>('[data-right-pane-grip]')?.focus({preventScroll:true})
+    else if (narrow) panelRef.current?.focus({ preventScroll: true })
     const keyboard = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
       if (document.querySelector('[role="dialog"][aria-modal="true"]:not(#' + DETAILS_PANEL_ID + ')')) return
@@ -97,14 +98,15 @@ export const ConversationDetails = ({
     }
     document.addEventListener('keydown', keyboard)
     return () => document.removeEventListener('keydown', keyboard)
-  }, [narrow, onClose, open])
+  }, [narrow, onClose, open, expanded])
 
   return <aside ref={panelRef} id={DETAILS_PANEL_ID}
       className={clsx(styles.panel, narrow && styles.fullscreen)}
+      data-expanded-preview={expanded || undefined}
       data-fullscreen-details={narrow ? 'true' : undefined}
       aria-label={labels.title} tabIndex={-1}
       role="region">
-    <header className={styles.tabsHeader}>
+    <header className={styles.tabsHeader} hidden={expanded}>
       <div className={styles.tabs} role="tablist" aria-label={labels.tabs}
         onKeyDown={event => {
           if (!preview || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return
@@ -142,9 +144,10 @@ export const ConversationDetails = ({
     </div>
     {preview ? <div id="right-content-preview" className={styles.tabContent} role="tabpanel"
       aria-labelledby="right-tab-preview" hidden={!showPreview}>
-      <CodePreviewContent visible={open && showPreview} />
+      <CodePreviewContent visible={open && showPreview} expanded={expanded} onExpand={onExpand} expandLabel={labels.expandPreview} />
     </div> : null}
-    {showPreview && narrow && open ? <PaneGrip panelRef={panelRef} onClose={onClose} /> : null}
+    {showPreview && narrow && open ? <PaneGrip key={expanded?'full':'pane'} panelRef={panelRef}
+      label={expanded ? labels.exitPreview : labels.backToChat} onClose={onClose} /> : null}
   </aside>
 }
 
@@ -153,8 +156,9 @@ const XIcon = () => <svg width="16" height="16" viewBox="0 0 20 20" fill="none" 
 </svg>
 
 /** Only this narrow, dedicated edge control owns the swipe. Preview and graph keep their own gestures. */
-const PaneGrip = ({panelRef,onClose}: {panelRef:RefObject<HTMLElement>;onClose: () => void}) => {
-  const ref=useRef<HTMLDivElement>(null)
+const PaneGrip = ({panelRef,onClose,label}: {panelRef:RefObject<HTMLElement>;onClose: () => void;label:string}) => {
+  const ref=useRef<HTMLButtonElement>(null)
+  const swiped=useRef(false)
   const drag = useRef<{id:number;x:number;y:number}|null>(null)
   const nativeDragging=useRef(false)
   const closeTimer = useRef<number>()
@@ -170,6 +174,7 @@ const PaneGrip = ({panelRef,onClose}: {panelRef:RefObject<HTMLElement>;onClose: 
     return true
   },[panelRef])
   const move=useCallback((x:number,y:number)=>{
+    if(panelRef.current?.dataset.expandedPreview)return
     const dx=Math.max(0,x)
     if(dx<=Math.abs(y)*1.12)panelRef.current?.style.removeProperty('--details-slide-x')
     else panelRef.current?.style.setProperty('--details-slide-x',dx+'px')
@@ -177,7 +182,7 @@ const PaneGrip = ({panelRef,onClose}: {panelRef:RefObject<HTMLElement>;onClose: 
   const finish=useCallback((x:number,y:number)=>{
     if(x<=48||x<=Math.abs(y)*1.55){reset();return}
     const panel=panelRef.current
-    if(!panel||matchMedia('(prefers-reduced-motion: reduce)').matches){onClose();return}
+    if(!panel||panel.dataset.expandedPreview||matchMedia('(prefers-reduced-motion: reduce)').matches){onClose();return}
     delete panel.dataset.detailsDragging
     panel.style.setProperty('--details-slide-x',panel.offsetWidth+'px')
     closeTimer.current=window.setTimeout(()=>{closeTimer.current=undefined;onClose()},195)
@@ -197,9 +202,11 @@ const PaneGrip = ({panelRef,onClose}: {panelRef:RefObject<HTMLElement>;onClose: 
     return ()=>anchor?.removeEventListener('shuheng-preview-grip',receive)
   },[begin,move,finish,reset])
   useEffect(()=>()=>{window.clearTimeout(closeTimer.current);reset()},[reset])
-  return <div ref={ref} className={styles.grip} aria-hidden="true" data-right-pane-grip
+  return <button ref={ref} type="button" className={styles.grip} aria-label={label} title={label} data-right-pane-grip
+    onClick={event=>{if(!swiped.current||event.detail===0)onClose()}}
     onPointerDown={event=>{
       if(event.button!==0||!event.isPrimary||!begin())return
+      swiped.current=false
       drag.current={id:event.pointerId,x:event.clientX,y:event.clientY}
       event.currentTarget.setPointerCapture(event.pointerId)
     }}
@@ -211,8 +218,9 @@ const PaneGrip = ({panelRef,onClose}: {panelRef:RefObject<HTMLElement>;onClose: 
       const start=drag.current
       if(start?.id!==event.pointerId)return
       drag.current=null
+      swiped.current=Math.hypot(event.clientX-start.x,event.clientY-start.y)>8
       finish(event.clientX-start.x,event.clientY-start.y)
     }}
     onPointerCancel={()=>{if(drag.current){drag.current=null;reset()}}}
-    onLostPointerCapture={()=>{if(drag.current){drag.current=null;reset()}}}><span /></div>
+    onLostPointerCapture={()=>{if(drag.current){drag.current=null;reset()}}}><span /></button>
 }

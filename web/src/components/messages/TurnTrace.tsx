@@ -44,9 +44,9 @@ function timeline(message:AssistantMessage,view:ReplyView):Line[] {
   message.blocks.forEach((block,i)=>{
     if(block.type!=='text')putImages(order++)
     if(block.type==='thinking'&&!message.responses&&block.thinking.trim()) {
-      const prev=entries.at(-1)
-      if(prev?.kind==='think'&&prev.step.blocks.at(-1)?.endedAt===undefined)prev.step.blocks.push(block)
-      else entries.push({key:'thought-'+i,kind:'think',step:{type:'thinking',key:'thought-'+i,blocks:[block]}})
+      // Deltas already accumulate in each block. Even adjacent blocks are
+      // distinct phases; synced ones carry elapsedSeconds instead of endedAt.
+      entries.push({key:'thought-'+i,kind:'think',step:{type:'thinking',key:'thought-'+i,blocks:[block]}})
     }else if(block.type==='server_tool_use'){
       entries.push({key:block.id,kind:'web',call:block,answer:output.get(block.id)})
     }else if(block.type==='text'){

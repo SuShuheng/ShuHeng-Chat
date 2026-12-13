@@ -23,6 +23,13 @@ export type TextSize = typeof textSizes[number]
 const parseTextSize = (value: unknown): TextSize =>
   textSizes.find(size => String(size) === String(value)) ?? 100
 
+export const minPageZoom = 70
+export const maxPageZoom = 120
+const parsePageZoom = (value: string | null) => {
+  const n = Number(value)
+  return Number.isFinite(n) && n >= minPageZoom && n <= maxPageZoom ? n : 100
+}
+
 export type ThinkingDisplay = 'expanded' | 'collapsed'
 
 /** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
@@ -32,6 +39,7 @@ type Settings = {
   localePreference: LocalePreference
   themePreference: ThemePreference
   textSize: TextSize
+  pageZoom: number
   location: UserLocation | null
   shareLocation: boolean
   ttsVoice: TtsVoice
@@ -48,6 +56,7 @@ const KEYS = {
   shareLocation: 'chat-demo:share-location',
   themePreference: 'chat-demo:theme-preference',
   textSize: 'chat-demo:text-size',
+  pageZoom: 'chat-demo:page-zoom',
   ttsVoice: 'chat-demo:tts-voice',
   thinking: 'chat-demo:thinking',
   thinkingDisplay: 'chat-demo:thinking-display',
@@ -120,6 +129,7 @@ export const useSettings = create<Settings>(() => ({
   shareLocation: !isNative || read(KEYS.shareLocation) === 'true',
   themePreference: initialThemePreference(),
   textSize: parseTextSize(read(KEYS.textSize)),
+  pageZoom: parsePageZoom(read(KEYS.pageZoom)),
   ttsVoice: initialTtsVoice(),
   thinking: read(KEYS.thinking) === 'true',
   thinkingDisplay: read(KEYS.thinkingDisplay) === 'collapsed' ? 'collapsed' : 'expanded',
@@ -158,6 +168,15 @@ export const setTextSize = (value: number) => {
   const textSize = parseTextSize(value)
   write(KEYS.textSize, String(textSize))
   useSettings.setState({ textSize })
+}
+
+/** Client coordinates and DOMRect are visual; CSS transforms and scrollTop are local. */
+export const pageZoomRatio = () => useSettings.getState().pageZoom / 100
+
+export const setPageZoom = (value: number) => {
+  const pageZoom = parsePageZoom(String(value))
+  write(KEYS.pageZoom, String(pageZoom))
+  useSettings.setState({ pageZoom })
 }
 
 export const setThemePreference = (themePreference: ThemePreference) => {

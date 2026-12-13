@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useEffect, useRef, useState } from 'react'
 import { isNative, sendNativeMessage } from '../../../services/api/nativeBridge.js'
 import { quoteChatImage } from '../../../services/chat/quoteImage.js'
@@ -75,7 +76,7 @@ export function AttachmentImageViewer({ file, url, sessionId, onClose }: {
     } finally { setBusy(false) }
   }
 
-  return <dialog className={styles.dialog} ref={dialog} aria-label={t.open + '：' + file.name}
+  return createPortal(<dialog className={styles.dialog} ref={dialog} aria-label={t.open + '：' + file.name}
     data-attachment-viewer onCancel={event => {event.preventDefault();onClose()}}>
     <div className={styles.gallery} data-attachment="true" data-checker={type!=='image/jpeg'}>
       <div className={styles.viewport} data-photo-stage {...pointerProps}>
@@ -110,5 +111,5 @@ export function AttachmentImageViewer({ file, url, sessionId, onClose }: {
       </div>
       {status || error ? <div className={styles.toast} role={error?'alert':'status'}>{error??status}</div> : null}
     </div>
-  </dialog>
+  </dialog>,document.body)
 }

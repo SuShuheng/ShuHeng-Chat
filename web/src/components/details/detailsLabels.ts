@@ -3,6 +3,7 @@ import { useSettings } from '../../services/settings.js'
 const labels = {
   'zh-CN': {
     tabs: '右侧面板', treeTab: '分支图', previewTab: '代码预览', closePane: '关闭右侧面板', closePreview: '关闭预览标签',
+    expandPreview: '全屏查看', exitPreview: '退出全屏', backToChat: '返回对话',
     view: '查看分支对话',
     title: '对话分支', canvas: '对话分支图', hint: '拖动查看 · 双指缩放 · 点选节点',
     zoomIn: '放大', zoomOut: '缩小', reset: '重置视图', viewAll: '查看节点列表',
@@ -15,6 +16,7 @@ const labels = {
   },
   'zh-TW': {
     tabs: '右側面板', treeTab: '分支圖', previewTab: '程式碼預覽', closePane: '關閉右側面板', closePreview: '關閉預覽分頁',
+    expandPreview: '全螢幕檢視', exitPreview: '退出全螢幕', backToChat: '返回對話',
     view: '查看分支對話',
     title: '對話分支', canvas: '對話分支圖', hint: '拖曳查看 · 雙指縮放 · 點選節點',
     zoomIn: '放大', zoomOut: '縮小', reset: '重置檢視', viewAll: '查看節點清單',
@@ -27,6 +29,7 @@ const labels = {
   },
   'en-US': {
     tabs: 'Right pane', treeTab: 'Branch graph', previewTab: 'Code preview', closePane: 'Close right pane', closePreview: 'Close preview tab',
+    expandPreview: 'View fullscreen', exitPreview: 'Exit fullscreen', backToChat: 'Back to chat',
     view: 'View branch conversation',
     title: 'Conversation branches', canvas: 'Conversation branch graph', hint: 'Drag to pan · Pinch to zoom · Select a node',
     zoomIn: 'Zoom in', zoomOut: 'Zoom out', reset: 'Reset view', viewAll: 'View node list',

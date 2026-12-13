@@ -34,6 +34,9 @@ import {
   setLocation,
   setThemePreference,
   setTextSize,
+  setPageZoom,
+  minPageZoom,
+  maxPageZoom,
   textSizes,
   setTtsVoice,
   useSettings,
@@ -199,6 +202,7 @@ const SettingsContent = ({
             <>
               <SettingsDisclosure heading={tm('appearanceSection')} data-testid="general-appearance">
                 <ThemeSetting />
+                <PageZoomSetting />
                 <TextSizeSetting />
                 <LocaleSetting />
               </SettingsDisclosure>
@@ -493,6 +497,30 @@ const ImportConfirm = ({
     >
       <div className={styles.importConfirmText}>{t('historyImportConfirmDescription')}</div>
     </Modal>
+  )
+}
+
+const PageZoomSetting = () => {
+  const tm = useModelText()
+  const zoom = useSettings(state => state.pageZoom)
+  const percent = Number(zoom.toFixed(1)) + '%'
+  return (
+    <div className={styles.cell} data-page-zoom-setting>
+      <div className="page-zoom-heading">
+        <label htmlFor="app-page-zoom">{tm('pageZoom')}</label>
+        <output htmlFor="app-page-zoom">{percent}</output>
+        <button type="button" disabled={zoom === 100} onClick={() => setPageZoom(100)}>
+          {tm('resetPageZoom')}
+        </button>
+      </div>
+      <div className="page-zoom-track">
+        <span aria-hidden="true">{minPageZoom}%</span>
+        <input id="app-page-zoom" type="range" min={minPageZoom} max={maxPageZoom} step="any"
+          value={zoom} aria-valuetext={percent}
+          onChange={event => setPageZoom(event.currentTarget.valueAsNumber)} />
+        <span aria-hidden="true">{maxPageZoom}%</span>
+      </div>
+    </div>
   )
 }
 

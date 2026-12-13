@@ -128,7 +128,9 @@ export async function* compatibleEvents(
   let phaseAware=canReturnGPTSummary(model)
   let responseTextIndex:number|undefined
   let shownResponseText=''
-  const summaries=new Map<string,Map<number,string>>()
+  type PublicSummary = { order:number; slot?:number; parts:Map<number,string> }
+  const summaries=new Map<string,PublicSummary>()
+  let latestSummary:PublicSummary|undefined
   let lastSummary:string|undefined
   const findItem=(id:string)=>{
     for(const [index,item] of responseItems)if(item.id===id)return index
@@ -174,24 +176,35 @@ export async function* compatibleEvents(
     yield {type:'content_block_delta',index:responseTextIndex,delta:merged.startsWith(old)?
       {type:'text_delta',text:merged.slice(old.length)}:{type:'text_replace',text:merged}}
   }
-  function* emitSummary(key:string,part:number,raw:unknown,snapshot=false):Generator<MessageStreamEvent> {
+  function summaryItem(key:string,slot:number|undefined) {
+    const existing=summaries.get(key)
+    if(existing)return existing
+    if(summaries.size>=128)return
+    const item:PublicSummary={order:summaries.size,parts:new Map()}
+    if(slot!==undefined&&Number.isSafeInteger(slot)&&slot>=0&&slot<=4096)item.slot=slot
+    summaries.set(key,item)
+    return item
+  }
+  function* emitSummary(key:string,slot:number|undefined,part:number,raw:unknown,snapshot=false):Generator<MessageStreamEvent> {
     if(typeof raw!=='string'||!raw.length)return
-    let parts=summaries.get(key)
-    if(!parts){
-      if(summaries.size>=128)return
-      parts=new Map()
-      summaries.set(key,parts)
+    const item=summaryItem(key,slot)
+    if(!item)return
+    // Preserve stream identity even if the terminal output is sparse or
+    // reindexed. For omitted/reused indices use first appearance of each ID.
+    if(latestSummary && item!==latestSummary) {
+      const earlier=item.slot!==undefined && latestSummary.slot!==undefined && item.slot!==latestSummary.slot
+        ? item.slot<latestSummary.slot : item.order<latestSummary.order
+      if(earlier)return
     }
+    const {parts}=item
     if(parts.size>=16&&!parts.has(part))return
     const merged=(snapshot?raw:(parts.get(part)??'')+raw).slice(0,16_384)
-    // Optional blank / formatting-only terminal snapshots must not clear text.
-    if(snapshot&&!cleanResponseSummary(merged))return
+    const summary=cleanResponseSummary(merged)
+    if(snapshot&&!summary)return
     parts.set(part,merged)
-    yield* emitPublicStatus([...parts].sort(([a],[b])=>a-b).map(([,v])=>v).join(' '))
-  }
-  function* emitPublicStatus(raw:string):Generator<MessageStreamEvent> {
-    const summary=cleanResponseSummary(raw)
-    if(summary && summary!==lastSummary) {
+    if(!summary || part!==Math.max(...parts.keys()))return
+    latestSummary=item
+    if(summary!==lastSummary) {
       lastSummary=summary
       yield {type:'response_summary',summary}
     }
@@ -204,7 +217,7 @@ export async function* compatibleEvents(
     responseItems.set(index,{id:item.id??existing?.id,type:item.type??existing?.type,role:item.role??existing?.role,phase:item.phase??existing?.phase})
     return true
   }
-  function* emitItem(index:number,item:ResponseItem,authoritative=true):Generator<MessageStreamEvent>{
+  function* emitItem(index:number,item:ResponseItem,authoritative=true,slot=index):Generator<MessageStreamEvent>{
     if(!rememberItem(index,item))return
     const commentary=responseItems.get(index)?.phase==='commentary'
     if(commentary && responseTexts.delete(index) && !reconcilingTerminal)yield* emitCombinedText()
@@ -230,9 +243,11 @@ export async function* compatibleEvents(
       }
       reconcilingTerminal=priorReconciling
       if(authoritative&&!reconcilingTerminal)yield* emitCombinedText()
-    }else if(item.type==='reasoning'&&Array.isArray(item.summary)){
-      for(const [part,value] of item.summary.entries())
-        if(value?.type==='summary_text') yield* emitSummary(item.id??'slot:'+index,part,value.text,true)
+    }else if(item.type==='reasoning'){
+      const key=item.id??responseItems.get(index)?.id??'slot:'+slot
+      summaryItem(key,slot)
+      if(Array.isArray(item.summary))for(const [part,value] of item.summary.entries())
+        if(value?.type==='summary_text') yield* emitSummary(key,slot,part,value.text,true)
     }
   }
   for await (const entry of readServerSentEvents(body, signal)) {
@@ -273,10 +288,10 @@ export async function* compatibleEvents(
         const item=idx===undefined?undefined:responseItems.get(idx)
         const key=data.item_id??(item?.type==='reasoning'?item.id:undefined)??(idx===undefined?'anonymous':'slot:'+idx)
         if(part!==undefined){
-          if(data.type==='response.reasoning_summary_text.delta')yield* emitSummary(key,part,data.delta)
-          else if(data.type==='response.reasoning_summary_text.done')yield* emitSummary(key,part,data.text,true)
+          if(data.type==='response.reasoning_summary_text.delta')yield* emitSummary(key,idx,part,data.delta)
+          else if(data.type==='response.reasoning_summary_text.done')yield* emitSummary(key,idx,part,data.text,true)
           else if((data.type==='response.reasoning_summary_part.added'||data.type==='response.reasoning_summary_part.done')&&data.part?.type==='summary_text')
-            yield* emitSummary(key,part,data.part.text,true)
+            yield* emitSummary(key,idx,part,data.part.text,true)
         }
       }
       const index = itemIndex(data.output_index,data.item_id??data.item?.id)
@@ -450,7 +465,7 @@ export async function* compatibleEvents(
           appendCall(index,item.call_id??item.id,item.name,item.arguments,true)
           finishedCalls.add(index)
         } else {
-          yield* emitItem(index,item)
+          yield* emitItem(index,item,true,position)
           if(item.type==='message'&&responseItems.get(index)?.phase!=='commentary'&&responseTexts.has(index))terminalTextOrder.add(index)
         }
       }

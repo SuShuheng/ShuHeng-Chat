@@ -1,3 +1,4 @@
+import { pageZoomRatio } from '../../services/settings.js'
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { useTheme } from '../../app/theme.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -17,6 +18,11 @@ const maxScale = 4
 const limit = (scale: number) => Math.max(minScale, Math.min(maxScale, scale))
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 const midpoint = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
+const localPoint = (panel: HTMLElement, x: number, y: number) => {
+  const rect = panel.getBoundingClientRect()
+  const zoom = pageZoomRatio()
+  return { x: (x - rect.left) / zoom, y: (y - rect.top) / zoom }
+}
 const identityOf = (node: GraphNode) => JSON.stringify([node.owner.id, node.message?.id, node.prompt?.id])
 const keyFrom = (target: EventTarget | null) =>
   target instanceof Element ? target.closest('[data-branch-node]')?.getAttribute('data-branch-node') : null
@@ -176,8 +182,7 @@ export const GraphViewport = ({
       event.preventDefault()
       cancelHold()
       setContext(undefined)
-      const bounds = element.getBoundingClientRect()
-      const pivot = { x: event.clientX - bounds.left, y: event.clientY - bounds.top }
+      const pivot = localPoint(element, event.clientX, event.clientY)
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1)
       const old = viewRef.current
       const scale = limit(old.scale * Math.exp(-delta * 0.0018))
@@ -196,8 +201,7 @@ export const GraphViewport = ({
   }
 
   const local = (event: { currentTarget: HTMLElement; clientX: number; clientY: number }) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+    return localPoint(event.currentTarget, event.clientX, event.clientY)
   }
   const start = (event: PointerEvent<HTMLDivElement>) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return
@@ -276,8 +280,7 @@ export const GraphViewport = ({
     if (!optionKeys || !key || !owner || pending) return
     event.preventDefault()
     const rect = owner.getBoundingClientRect()
-    const bounds = event.currentTarget.getBoundingClientRect()
-    setContext(contextFor(key, { x: rect.left - bounds.left + rect.width / 2, y: rect.bottom - bounds.top }))
+    setContext(contextFor(key, localPoint(event.currentTarget, rect.left + rect.width / 2, rect.bottom)))
   }
   const activate = (action: (node: GraphNode) => void) => {
     const node = current ? nodeByKey.get(current.key) : undefined

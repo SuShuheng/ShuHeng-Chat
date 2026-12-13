@@ -153,31 +153,12 @@
 .thoughtHeaderPreview {
   flex: 1 1 0;
   min-inline-size: 0;
-  margin-inline-start: auto;
-  text-align: end;
+  /* Clip the oldest end; the inner bdi preserves the natural text direction. */
+  direction: rtl;
+  text-align: right;
+  margin-inline: 7px 0;
 }
-.summaryDetail {
-  margin-block: 4px 8px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  max-block-size: 33vh;
-  overflow: hidden auto;
-  overscroll-behavior-block: contain;
-  scrollbar-width: thin;
-  overflow-wrap: anywhere;
-  background: color-mix(in srgb, var(--process-muted) 6%, transparent);
-  font: var(--dsw-font-markdown-small);
-}
-.summaryDetail p { margin: 4px 0 0; }
-.summaryLabel {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--process-muted);
-}
-@supports (height: 1dvh) {
-  .summaryDetail { max-block-size: 33dvh; }
-}
+.title:disabled { cursor: default; }
 .preview,
 .publicStatus {
   min-width: 0;

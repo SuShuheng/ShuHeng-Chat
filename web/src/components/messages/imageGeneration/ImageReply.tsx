@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useTranslate } from '../../../i18n/index.js'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { isNative, sendNativeMessage } from '../../../services/api/nativeBridge.js'
@@ -234,7 +235,8 @@ export function ImageReply({ sessionId, job, busy, presentationOnly=false }: { s
       {images.length<job.request.n?<button type="button" disabled={busy} onClick={()=>retryImageJob(sessionId,job,false)}>{t.retry}</button>:null}
       <button type="button" disabled={busy} onClick={()=>retryImageJob(sessionId,job,true)}><ImageGlyph name="refresh" size={15}/>{t.full}</button>
     </div>:null}
-    {opened&&selected?<dialog className={styles.dialog} ref={dialog} aria-label={editing?t.editTitle:t.open}
+    {/* The full-screen viewer has its own pan/zoom in screen coordinates. */}
+    {opened&&selected?createPortal(<dialog className={styles.dialog} ref={dialog} aria-label={editing?t.editTitle:t.open}
       onCancel={event=>{event.preventDefault();if(menu){setMenu(undefined);if(menu==='ratio')ratioButton.current?.focus()}else if(sizeChoice)setSizeChoice(undefined);else if(editing)setEditing(undefined);else close()}}
       onKeyDown={event=>{
         if(editing||event.altKey||event.metaKey||event.ctrlKey)return
@@ -328,6 +330,6 @@ export function ImageReply({ sessionId, job, busy, presentationOnly=false }: { s
             </section>
           </div>:null}
         </div>}
-    </dialog>:null}
+    </dialog>,document.body):null}
   </div>
 }

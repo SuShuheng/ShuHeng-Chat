@@ -21,6 +21,7 @@ const staticHTML=(source:string)=>{
         node.removeAttributeNode(attr)
   return '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; form-action \'none\'; base-uri \'none\'">'+
+    '<style>:where(html,body){margin:0;min-height:100%;overflow-wrap:anywhere}body,body>*{box-sizing:border-box;max-width:100%!important;min-width:0!important}img,canvas,video{max-width:100%;height:auto}pre,table{max-width:100%;overflow:auto}</style>'+
     template.innerHTML
 }
 
@@ -41,7 +42,9 @@ function PreviewSource({code,language}:{code:string;language:string}){
     <pre className={css} data-testid="code-preview-source" dangerouslySetInnerHTML={{__html:colored}}/>
 }
 
-export function CodePreviewContent({visible=true}:{visible?:boolean}) {
+export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
+  visible:boolean;expanded:boolean;onExpand:()=>void;expandLabel:string
+}) {
   const t=useTranslate()
   const preview=useCodePreview(s=>s.preview)
   const view=useCodePreview(s=>s.view)
@@ -78,12 +81,16 @@ export function CodePreviewContent({visible=true}:{visible?:boolean}) {
       const y=Math.max(0,rect.top)
       const width=Math.min(rect.right,window.innerWidth)-x
       const height=Math.min(rect.bottom,window.innerHeight)-y
-      const covered=Array.from(document.querySelectorAll('[role="dialog"]:not([hidden]), [role="menu"]'))
+      const covered=Array.from(document.querySelectorAll('dialog[open], [role="dialog"]:not([hidden]), [role="menu"], [role="listbox"]'))
         .some(other=>!other.contains(element)&&other.getClientRects().length>0)
       if(covered || width<8 || height<8 || getComputedStyle(element).visibility==='hidden'){hide();return}
       const handle=element.closest('#conversation-details')?.querySelector('[data-right-pane-grip]')
       const bounds=handle?.getBoundingClientRect()
-      const grip=bounds&&bounds.width>0&&bounds.height>0 ? {x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height}:null
+      const gripHeight=Math.min(height,bounds?.height??0)
+      const grip=bounds&&bounds.width>0&&gripHeight>0 ? {
+        x:bounds.x,y:Math.max(y,Math.min(bounds.y,y+height-gripHeight)),width:bounds.width,height:gripHeight,
+        label:handle?.getAttribute('aria-label'),
+      }:null
       const next=JSON.stringify([x,y,width,height,grip])
       if(next===last)return
       last=next
@@ -106,7 +113,7 @@ export function CodePreviewContent({visible=true}:{visible?:boolean}) {
     for(let parent:HTMLElement|null=element;parent;parent=parent.parentElement)
       mutations.observe(parent,{attributes:true,attributeFilter:['class','style','hidden','aria-hidden']})
     const portal=new MutationObserver(schedule)
-    portal.observe(document.body,{childList:true,subtree:false})
+    portal.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open','hidden','aria-modal','role']})
     const onVisibility=()=>{if(document.hidden)hide();else schedule()}
     document.addEventListener('visibilitychange',onVisibility)
     window.addEventListener('focus',schedule)
@@ -130,13 +137,18 @@ export function CodePreviewContent({visible=true}:{visible?:boolean}) {
   },[native,preview,visible,view])
   if(!preview)return null
   return <section className={styles.side} data-testid="code-preview-content" aria-label={preview.name}>
-    <div className={styles.sideHeader}>
+    <div className={styles.sideHeader} hidden={expanded}>
       <strong title={preview.name}>{preview.name}</strong>
       {preview.kind==='html'&&<div className={styles.actions}>
         <button type="button" className={styles.action} aria-pressed={view==='render'} onClick={()=>selectCodeView('render')}>{t('codePreview')}</button>
         <button type="button" className={styles.action} aria-pressed={view==='source'} onClick={()=>selectCodeView('source')}>{t('codeSource')}</button>
       </div>}
-      <CodeShare code={preview.code} language={preview.kind} />
+      {preview.kind==='html' ? <button type="button" className={styles.action} aria-label={expandLabel} title={expandLabel}
+        data-preview-expand onClick={()=>{selectCodeView('render');onExpand()}}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button> : <CodeShare code={preview.code} language={preview.kind} />}
     </div>
     {view==='source' ? <PreviewSource code={preview.code} language={preview.kind} /> :
       preview.kind==='svg' ? <SVGImage code={preview.code} /> :

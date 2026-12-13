@@ -104,8 +104,10 @@ export const ReplyArea = memo(function ReplyArea({
   // Responses only exposes its public summary. Never use raw Responses
   // reasoning as a fallback, even for a legacy/imported message.
   const publicStatus = unified && message.responses ? message.responseSummary : undefined
-  const expandable = Boolean(children || view.steps.length || publicStatus)
-  const defaultOpen = running && (nested || thinkingDisplay === 'expanded') && (!message.responses || expandable)
+  // An explicitly public summary is a header preview, not a local thought.
+  // Only real phases (or tools) give the disclosure something to open.
+  const expandable = Boolean(children || view.steps.length)
+  const defaultOpen = running && expandable && (nested || thinkingDisplay === 'expanded')
   const [expansion, setExpansion] = useState<{running:boolean; open:boolean}>()
   const open = expansion?.running === running ? expansion.open : defaultOpen
   if (expansion && expansion.running !== running) setExpansion(undefined)
@@ -125,11 +127,13 @@ export const ReplyArea = memo(function ReplyArea({
   if (!children && view.steps.length === 0 && !publicStatus && !((message.thinking || message.responses) && streaming)) return null
   const now = Date.now()
   const processCount = unified ? running ? processSeconds(message.createdAt,now) : message.processElapsedSeconds : undefined
+  const phaseCount = nested && !running && thoughtEnded ? getTotalThinkingSeconds(view.steps, now) : null
   const title = unified
     ? running ? open ? t('messageThinking') : t('turnActiveDuration', {count:processCount ?? 0})
       : !hasResponse && !streaming && message.status!=='done' ? t('messageThinkStopped')
       : processCount!==undefined ? t('turnActiveDuration',{count:processCount})
       : thinkingSteps.length ? getAreaTitle(view, false, now, true) : t('turnProcessCompleted')
+    : phaseCount !== null ? t('turnActiveDuration', {count: phaseCount})
     : thinking ? getAreaTitle(view, streaming, now, !running && (hasResponse || (streaming && thoughtEnded))) : null
   const stopped = !streaming && !hasResponse
   const count = running && !open && !unified
@@ -142,8 +146,9 @@ export const ReplyArea = memo(function ReplyArea({
   return (
     <div className={clsx(styles.area, title && styles.areaThinking)} data-thinking-area data-turn-process={unified || undefined} data-narrow-thinking={nested || undefined}>
       {title ? (
-        <button type="button" className={styles.title} aria-expanded={open} aria-controls={sectionId}
-          onClick={() => {if(!message.responses||expandable)setExpansion({ running, open: !open })}}>
+        <button type="button" className={styles.title} disabled={!expandable}
+          aria-expanded={expandable ? open : undefined} aria-controls={expandable ? sectionId : undefined}
+          onClick={() => setExpansion({ running, open: !open })}>
           <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)} aria-hidden="true">
             {nested ? <NarrowBrainIcon /> : <IconThinkOutline16 />}
           </span>
@@ -154,13 +159,13 @@ export const ReplyArea = memo(function ReplyArea({
               : count !== null ? <span className={styles.elapsed}>{t('messageThinkElapsed', { count })}</span> : null}
           </span>
           {running && !open && liveStatus ? <span className={styles.liveStatus} title={liveStatus} data-turn-live-state>{liveStatus}</span> : null}
-          {publicStatus ? <span className={styles.publicStatus} title={publicStatus} data-response-public-status>{publicStatus}</span> :
+          {publicStatus ? <span className={styles.publicStatus} title={publicStatus} data-response-public-status><bdi>{publicStatus}</bdi></span> :
             preview ? <span className={clsx(styles.preview, unified && styles.thoughtHeaderPreview)}
               title={unified ? preview : undefined}
-              data-testid={unified ? 'turn-thought-preview' : 'thinking-preview'}>{preview}</span> : null}
-          <span className={styles.chevron}>
+              data-testid={unified ? 'turn-thought-preview' : 'thinking-preview'}><bdi>{preview}</bdi></span> : null}
+          {expandable && <span className={styles.chevron}>
             {open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
-          </span>
+          </span>}
         </button>
       ) : null}
       <div id={title ? sectionId : undefined} hidden={Boolean(title && !open)}
@@ -168,10 +173,6 @@ export const ReplyArea = memo(function ReplyArea({
         tabIndex={title && open ? 0 : undefined}
         className={title ? styles.thinkingSteps : undefined}
         data-testid={title ? nested ? 'narrow-thinking-steps' : 'thinking-steps' : undefined}>
-        {open && publicStatus ? <section className={styles.summaryDetail} data-response-summary-detail>
-          <div className={styles.summaryLabel}><span aria-hidden="true"><NarrowBrainIcon /></span>{t('messagePublicReasoningSummary')}</div>
-          <p>{publicStatus}</p>
-        </section> : null}
         {children ?? (open || !title ? view.steps.map((step, index) => (
           <StepItem
             key={stepKey(step, index)}

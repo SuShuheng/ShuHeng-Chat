@@ -68,8 +68,9 @@ const server = http.createServer((req,res) => {
         setTimeout(()=>{
           window.seekDeckReceive({id:req.id,type:'response',status:200,contentType:'text/event-stream'})
           emit({content:'建议把第一天留给湖边。'})
+          // Allow the test to finish the stream only after headers and the first chunk.
+          window.finishGlassTurn=()=>emit({content:'\n\n- **上午**：沿苏堤散步，途中可以停下来拍照。\n- **下午**：在曲院风荷附近喝茶，等傍晚的光。'},true)
         },50)
-        window.finishGlassTurn=()=>emit({content:'\n\n- **上午**：沿苏堤散步，途中可以停下来拍照。\n- **下午**：在曲院风荷附近喝茶，等傍晚的光。'},true)
         return true
       }}}}
     },{android,width})
@@ -256,6 +257,7 @@ const server = http.createServer((req,res) => {
       }else await tab('chat')
       assert.equal(await textarea.inputValue(),'第二天呢？')
       assert.equal(await page.evaluate(()=>window.seen.length),1)
+      await require('./test-page-zoom.cjs').testPageZoom({page,platform,width,height,tab,shot})
       assert.deepEqual(errors,[])
       console.log(platform,width,height,theme,'passed')
     }catch(e){

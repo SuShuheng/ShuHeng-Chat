@@ -52,9 +52,6 @@
 .bill-app-badge{font-size:.96rem;font-weight:650;min-block-size:49px}
 .bill-toolbar{align-items:start;flex-wrap:nowrap}
 .bill-date-control{flex:1;min-inline-size:0;margin-inline-start:auto;max-inline-size:26rem}
-.bill-toolbar:has(.bill-date-range){display:grid;grid-template-columns:minmax(0,1fr) auto}
-.bill-toolbar:has(.bill-date-range) .bill-app-badge{display:none}
-.bill-toolbar:has(.bill-date-range) .bill-date-control{width:100%;margin:0}
 .bill-filter-trigger,.bill-refresh{
   appearance:none;border:1px solid var(--bill-line);border-radius:14px;
   color:var(--bill-text);background:var(--bill-panel);font:inherit;min-block-size:49px;cursor:pointer
@@ -190,3 +187,21 @@
 .bill-inspect:hover{color:var(--bill-blue)}
 .bill-stack-segment[data-track]:after{max-height:52px}
 .bill-columns{overflow:clip;overflow-clip-margin:3px}
+.bill-empty{margin:20px 0;text-align:center;color:var(--bill-sub);font-size:.94rem}
+.bill-toolbar .bill-refresh{margin-inline-start:auto;flex:none}
+dialog.bill-popover{
+  display:block;position:fixed;inset:auto;margin:0;padding:0;border:0;max-inline-size:none;box-sizing:border-box;
+  border-radius:18px;background:var(--bill-panel);box-shadow:0 18px 55px #101a3630;
+  overflow:auto;overscroll-behavior:contain
+}
+dialog.bill-popover::backdrop{background:rgb(15 24 42 / .21)}
+dialog.bill-popover .bill-date-range{margin:0;grid-template-columns:minmax(0,1fr);box-shadow:none}
+.bill-stack-legend{grid-template-columns:minmax(0,1fr);gap:0;max-height:16rem}
+.bill-stack-legend button{
+  display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:10px;min-width:0;white-space:nowrap;align-items:center;
+  padding:6px 4px;font-variant-numeric:tabular-nums
+}
+.bill-stack-legend button span{overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:none}
+.bill-stack-legend button span::-webkit-scrollbar{display:none}
+.bill-stack-legend button b{text-align:right;font-weight:620}
+@container(min-width:650px){.bill-stack-legend{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}}

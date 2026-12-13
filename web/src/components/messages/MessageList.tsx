@@ -1,3 +1,4 @@
+import { pageZoomRatio } from '../../services/settings.js'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import {
@@ -91,7 +92,7 @@ export const MessageList = ({
         `[data-message-version="${CSS.escape(anchor.messageId)}"]`
       )
       if (switcher) {
-        scroll.scrollTop += switcher.getBoundingClientRect().top - anchor.top
+        scroll.scrollTop += (switcher.getBoundingClientRect().top - anchor.top) / pageZoomRatio()
       }
       restoreScrollRef.current = null
       return
@@ -113,7 +114,8 @@ export const MessageList = ({
     const bounds = scroll.getBoundingClientRect()
     const message = anchor.getBoundingClientRect()
     stickyRef.current = false
-    scroll.scrollTop += message.top - bounds.top - Math.max(10, Math.min(44, (bounds.height - message.height) / 2))
+    const inset = Math.max(10, Math.min(44, (bounds.height - message.height) / 2))
+    scroll.scrollTop += (message.top - bounds.top - inset) / pageZoomRatio()
     scrollTopRef.current = scroll.scrollTop
     anchor.animate?.([{ opacity: 0.55 }, { opacity: 1 }], { duration: 450 })
     finishBranchJump(branchJump.stamp)

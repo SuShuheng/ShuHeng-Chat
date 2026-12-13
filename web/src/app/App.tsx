@@ -76,9 +76,19 @@ export const App = () => {
   const detailsOpen = useDetailsState(state => activeId !== null && state.narrow === activeId)
   const leftDrawerOpen = useMobileSider(state => state.open)
   const preview = useCodePreview(state => state.preview)
+  const previewSelected = useCodePreview(state => state.active === 'preview')
+  const [expandedArtifact, setExpandedArtifact] = useState<string | null>(null)
   const page:Page = settingsOpen ? 'settings' : leftDrawerOpen ? 'history' :
     searchEntry || (session && detailsOpen) || (!activeId && emptyTree) ? 'tree' : 'chat'
   const showDetails = page==='tree' && !searchEntry && detailsOpen
+  const expanded = Boolean(showDetails && previewSelected && preview && expandedArtifact===preview.id)
+  useLayoutEffect(() => {
+    if (!expanded && expandedArtifact) setExpandedArtifact(null)
+  }, [expanded,expandedArtifact])
+  const exitPreview = useCallback(() => {
+    setExpandedArtifact(null)
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-preview-expand]')?.focus({preventScroll:true}))
+  }, [])
   useEdgeSwipe()
   useLayoutEffect(() => {
     // Keep the composer (draft, attachments, stream and scroll) mounted, not interactive.
@@ -158,7 +168,8 @@ export const App = () => {
           document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]')) return
       if (showDetails && event instanceof KeyboardEvent) return // Owned by ConversationDetails.
       event.preventDefault()
-      go('chat')
+      if (expanded) exitPreview()
+      else go('chat')
     }
     document.addEventListener('seekdeck:android-back',back)
     document.addEventListener('keydown',back)
@@ -166,7 +177,7 @@ export const App = () => {
       document.removeEventListener('seekdeck:android-back',back)
       document.removeEventListener('keydown',back)
     }
-  }, [page,go,showDetails])
+  }, [page,go,showDetails,expanded,exitPreview])
 
   useLayoutEffect(() => {
     if (page !== 'chat') document.dispatchEvent(new Event('seekdeck:leave-chat'))
@@ -262,7 +273,9 @@ export const App = () => {
         {page==='tree' && searchEntry && <div className="glass-page glass-search"><SearchPanel /></div>}
         {(showDetails || preview) && session && <div className="glass-page" data-layout-pane="right"
             data-details-placement="fullscreen" hidden={!showDetails}>
-          <ConversationDetails session={session} narrow open={showDetails} onClose={closeDetails} />
+          <ConversationDetails session={session} narrow open={showDetails}
+            expanded={expanded} onExpand={() => setExpandedArtifact(preview?.id ?? null)}
+            onClose={expanded ? exitPreview : closeDetails} />
         </div>}
         {page==='tree' && !session && !searchEntry && <div className="glass-empty glass-page">
           <h2>{detailsLabels.title}</h2>
@@ -270,7 +283,7 @@ export const App = () => {
         </div>}
         <SettingsDialog />
         </div>
-        <GlassDock page={page} go={go} />
+        {!expanded && <GlassDock page={page} go={go} />}
       </div>
       <SessionDeletionDialog />
       <AppUpdatePrompt ready={ready && androidChatSettled} />

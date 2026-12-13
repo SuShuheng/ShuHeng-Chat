@@ -99,6 +99,21 @@ enum DeckMagpieBillingPayload {
     }
     // /v1/magpie/me scopes usage by the authenticated caller key, even when
     // that key can access a wider request ledger. Never synthesize dated rows.
+    // Unrestricted callers would receive the server's ledger. /me returns
+    // only fixed windows and no caller ID: never request a cross-key ledger.
+    // A key without a budget may still be scoped by models or accounts.
+    static func fallback(_ body: JSON, limit: JSON, period: String, quotas: [JSON]) -> JSON {
+        let own = summary(body, period: period, quotas: quotas)
+        guard period == "all", own["reason"] as? String == "unscoped", reviewedGateway(body),
+              boolean(limit["limited"]) == false, limit["heldTo"] == nil,
+              limit["full"] == nil || boolean(limit["full"]) != nil,
+              (body["limits"] as? [Any])?.isEmpty == true,
+              let usage = body["usage"] as? JSON, usage[period] == nil,
+              ["today", "7d", "30d"].allSatisfy({ summaryWindow(usage, $0) != nil || summaryWindow(usage, alias($0)) != nil })
+        else { return own }
+        return unavailable("no-ledger")
+    }
+
     static func summary(_ body: JSON, period: String, quotas: [JSON]) -> JSON {
         guard ownSummaryShape(body), let usage = body["usage"] as? JSON,
               let (window, calls) = summaryWindow(usage, period) ?? summaryWindow(usage, alias(period)) else {

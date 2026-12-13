@@ -146,7 +146,9 @@
 @media (prefers-reduced-motion:reduce){ .cursor,.dotField{animation:none} }
 .side {width:100%; height:100%; min-height:0; min-width:0; overflow:hidden; display:flex; flex-direction:column;}
 .sideHeader {flex:none; padding:6px 8px; min-height:40px;}
-.sideHeader strong {flex:1 0 70px}
+.sideHeader[hidden] {display:none}
+.sideHeader strong {flex:1 1 54px;min-width:0}
+.sideHeader [data-preview-expand] {min-height:40px;width:40px;border-radius:50%;background:var(--glass-under)}
 .sideSource {
   flex: 1; min-height:0; overflow:auto; margin:0; padding:12px;
   font: 0.75rem/1.5 var(--ds-font-family-code);

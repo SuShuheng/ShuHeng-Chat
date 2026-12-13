@@ -49,6 +49,17 @@ import Foundation
         precondition(safeSummary["cacheRead"] as? Int == 5 && safeSummary["secret"] == nil && summary["name"] == nil)
         let zero: B.JSON = ["calls":0,"input":0,"output":0,"unpriced":0,"cost":0]
         let numericProof: B.JSON = ["version":"v0.1.5560","readOnly":false,"usage":["7d":week,"30d":zero,"month":week],"limits":[Any]()]
+        let noCap: B.JSON = ["limited":false,"full":true]
+        let allWindows: B.JSON = ["version":"v0.1.5560","readOnly":false,
+                                    "usage":["today":zero,"7d":week,"30d":zero],"limits":[Any]()]
+        precondition(B.fallback(allWindows,limit:noCap,period:"all",quotas:[])["reason"] as? String == "no-ledger")
+        precondition(B.fallback(allWindows,limit:noCap,period:"7d",quotas:[])["status"] as? String == "available")
+        var summaryAll = allWindows
+        summaryAll["usage"] = ["today":zero,"7d":week,"30d":zero,"all":week]
+        precondition(B.fallback(summaryAll,limit:noCap,period:"all",quotas:[])["status"] as? String == "available")
+        precondition(B.fallback(summaryAll,limit:noCap,period:"2026-12-07..2026-12-12",quotas:[])["reason"] as? String == "unscoped")
+        precondition(B.fallback(numericProof,limit:noCap,period:"all",quotas:[])["reason"] as? String == "unscoped")
+        precondition(B.fallback(allWindows,limit:["limited":false,"heldTo":["models"]],period:"all",quotas:[])["reason"] as? String == "unscoped")
         precondition((B.summary(numericProof,period:"7d",quotas:[])["summary"] as? B.JSON)?["calls"] as? Int == 9)
         precondition((B.summary(numericProof,period:"30d",quotas:[])["summary"] as? B.JSON)?["calls"] as? Int == 0)
         var malformedPreferred = proof

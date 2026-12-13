@@ -6,7 +6,7 @@ import {
 } from './billingFields.js'
 
 const statuses = ['available', 'unavailable', 'unsupported'] as const
-const reasons = ['no-key', 'not-supported', 'unavailable', 'forbidden', 'transient', 'unscoped'] as const
+const reasons = ['no-key', 'no-ledger', 'not-supported', 'unavailable', 'forbidden', 'transient', 'unscoped'] as const
 const quotaLabels: NonNullable<ProviderQuota['label']>[] = ['5h', '7d', 'month', 'period', 'account', 'lifetime', 'day', 'week', 'days', 'hours']
 const rowStatuses = ['success', 'failed', 'error', 'ok', 'cancelled', 'completed', 'pending'] as const
 export type BillingStatus = typeof statuses[number]

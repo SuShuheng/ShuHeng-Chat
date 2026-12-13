@@ -94,6 +94,9 @@ export const useMobileViewport = (enabled: boolean) => {
       if (viewport && viewport.scale !== 1) {
         return
       }
+      // Chromium and WebKit disagree about dvh inside a zoomed element.
+      // Keep the device height in unzoomed CSS pixels until layout.
+      frame.style.setProperty('--app-window-height', `${window.innerHeight}px`)
       // 失焦后直接恢复 CSS 的全高布局，不等 Safari 收键盘后的 resize。
       if (!document.activeElement?.matches(inputSelector)) {
         reset()
@@ -135,6 +138,7 @@ export const useMobileViewport = (enabled: boolean) => {
       document.removeEventListener('focusin', onFocusIn)
       document.removeEventListener('focusout', scheduleFrame)
       reset()
+      frame.style.removeProperty('--app-window-height')
     }
   }, [enabled])
 

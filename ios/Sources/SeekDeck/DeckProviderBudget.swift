@@ -78,7 +78,7 @@ enum DeckProviderBudget {
                 return Billing.unavailable(proof.code == 200 || proof.code == 404 ? "unscoped" : billingReason(proof.code), quotas: quotas)
             }
             if !Billing.scoped(limit) || !Billing.reviewedGateway(identity) {
-                return offset == 0 ? Billing.summary(identity, period: period, quotas: quotas) : Billing.unavailable("unscoped")
+                return offset == 0 ? Billing.fallback(identity, limit: limit, period: period, quotas: quotas) : Billing.unavailable("unscoped")
             }
             let wirePeriod = Billing.gatewayPeriod(period, identity: identity)
             func readLedger(_ count: Int) async throws -> Result {

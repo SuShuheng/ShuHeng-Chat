@@ -13,6 +13,15 @@ import './app/global.css'
 
 ensureKatex()
 setupTheme()
+// Keep the document and body portals in viewport pixels. Only the app layout
+// changes density; this never writes the independent reply typography setting.
+const applyPageZoom = (percent: number) => {
+  document.documentElement.style.setProperty('--app-page-zoom', String(percent / 100))
+}
+applyPageZoom(useSettings.getState().pageZoom)
+useSettings.subscribe((next, prev) => {
+  if (next.pageZoom !== prev.pageZoom) applyPageZoom(next.pageZoom)
+})
 if (isNative) {
   startPricingRefresh()
   const warmSelectedPrices = () => {

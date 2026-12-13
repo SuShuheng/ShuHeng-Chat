@@ -402,17 +402,18 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                       grip.midY >= frame.minY, grip.midY <= frame.maxY else { return nil }
                 return grip
             }
+            let gripLabel = ((obj["grip"] as? [String:Any])?["label"] as? String).map { String($0.prefix(64)) } ?? "Back"
             if op == "codePreviewShow" {
                 guard let html = obj["html"] as? String, !html.isEmpty, html.utf8.count <= CodeArtifactShare.maximumSourceBytes else {
                     replyHandler(false,nil); return
                 }
                 let shown = codePreview.show(in:owner,id:id,html:html,frame:frame)
-                if shown { activeCodePreviewID = id; codePreview.placeGrip(grip) }
+                if shown { activeCodePreviewID = id; codePreview.placeGrip(grip, label: gripLabel) }
                 replyHandler(shown,nil)
             } else {
                 guard activeCodePreviewID == id else { replyHandler(false,nil); return }
                 let moved = codePreview.update(in:owner,id:id,frame:frame)
-                if moved { codePreview.placeGrip(grip) }
+                if moved { codePreview.placeGrip(grip, label: gripLabel) }
                 replyHandler(moved,nil)
             }
         case "codePreviewHide":

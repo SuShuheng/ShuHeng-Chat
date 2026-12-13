@@ -69,6 +69,14 @@ const updateBlock = (
   return { ...reply, blocks }
 }
 
+// A bridge can omit the stop frame at a phase boundary. Close its clock
+// before a new block or tool starts, not when the entire reply finishes.
+const finishThinking = (reply: AssistantMessage, now: number): AssistantMessage => {
+  if (!reply.blocks.some(b => b.type === 'thinking' && b.startedAt !== undefined && b.endedAt === undefined)) return reply
+  return { ...reply, blocks: reply.blocks.map(b =>
+    b.type === 'thinking' && b.startedAt !== undefined && b.endedAt === undefined ? { ...b, endedAt: now } : b) }
+}
+
 /**
  * 把一个流式事件合并进回复：只追加可识别的内容块，用本次请求的临时索引映射处理增量。
  * 跳过的块不占位；续写直接追加到已有内容之后，message_delta 更新结束原因与累计用量。
@@ -84,9 +92,9 @@ export const applyEvent = (
   switch (event.type) {
     case 'message_start':
       // A tool continuation starts a new output phase, not a new turn.
-      return { ...next, processElapsedSeconds:undefined, usage: event.message.usage ?? next.usage, ...(event.message.wire === 'responses' && {responses:true as const,responseStatusActive:true}) }
+      return { ...finishThinking(next,now), processElapsedSeconds:undefined, usage: event.message.usage ?? next.usage, ...(event.message.wire === 'responses' && {responses:true as const,responseStatusActive:true}) }
     case 'tool_stream_progress':
-      return {...next,processElapsedSeconds:undefined}
+      return {...finishThinking(next,now),processElapsedSeconds:undefined}
     case 'response_summary': {
       const summary=cleanResponseSummary(event.summary)
       // Retain the last nonempty public summary across tool hops and late
@@ -103,12 +111,7 @@ export const applyEvent = (
       }
       blockIndexes.delete(event.index)
       const block = toReplyBlock(event.content_block, now)
-      // Providers can start the next phase without a distinct thinking-stop frame.
-      const followingPhase = type === 'text' || type === 'tool_use' || type === 'server_tool_use' ||
-        type === 'web_search_tool_result' || type === 'web_fetch_tool_result'
-      const base = followingPhase && phase.blocks.some(b=>b.type==='thinking' && b.startedAt!==undefined && b.endedAt===undefined)
-        ? {...phase,blocks:phase.blocks.map(b=>b.type==='thinking' && b.startedAt!==undefined && b.endedAt===undefined
-          ? {...b,endedAt:now} : b)} : phase
+      const base = finishThinking(phase,now)
       if (!block) {
         // 客户端工具内容不保存；未完成的工具往返也不能作为续写前缀。
         return type === 'tool_use' ? { ...base, prefix: false } : base
@@ -162,7 +165,7 @@ export const applyEvent = (
     }
     case 'message_delta':
       return {
-        ...next,
+        ...(event.delta.stop_reason ? finishThinking(next, now) : next),
         stopReason: event.delta.stop_reason,
         stopDetails: event.delta.stop_details,
         usage: event.usage ?? next.usage,

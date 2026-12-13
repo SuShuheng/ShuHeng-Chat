@@ -104,7 +104,10 @@ const server=http.createServer((req,res)=>{
                 ...(device.name==='Android'?[{type:'response.output_item.added',output_index:6,item:{id:'reason',type:'reasoning'}}]:[]),
                 {type:'response.reasoning_text.delta',output_index:0,item_id:'reason',delta:privateThought},
                 {type:'response.reasoning_summary_text.delta',output_index:device.name==='Android'?6:0,item_id:'reason',delta:longSummary})
-              window.appendSummaryFixture=()=>send({type:'response.reasoning_summary_text.delta',output_index:device.name==='Android'?6:0,item_id:'reason',delta:' 已排好布局。'})
+              window.appendSummaryFixture=()=>send(
+                {type:'response.reasoning_summary_text.delta',output_index:device.name==='Android'?6:0,item_id:'reason',summary_index:1,delta:'已排好'},
+                {type:'response.reasoning_summary_text.delta',output_index:device.name==='Android'?6:0,item_id:'reason',summary_index:1,delta:'布局。'},
+                {type:'response.reasoning_summary_text.done',item_id:'reason',summary_index:0,text:'旧摘要不得覆盖最新状态。'})
               window.releaseFixture=()=>{
                 const call={type:'function_call',id:'img-call',call_id:'call-image',name:'shuheng_image',
                   arguments:JSON.stringify({action:'generate',prompt:'Single simple sticker',n:1,size:'1:1'})}
@@ -140,25 +143,22 @@ const server=http.createServer((req,res)=>{
       assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
       await page.waitForFunction(()=>Boolean(window.releaseFixture))
       const heading=reply.locator('[data-turn-process] > button')
-      assert.equal(await heading.getAttribute('aria-expanded'),'false')
-      await heading.click()
-      assert.equal(await heading.getAttribute('aria-expanded'),'true')
-      await heading.locator('[data-response-public-status]').filter({hasText:'正在准备贴纸版式。'}).waitFor()
+      assert.equal(await heading.isDisabled(),true,'a status alone must not open an empty panel')
       const detail=reply.locator('[data-response-summary-detail]')
-      await detail.getByText('思考摘要',{exact:true}).waitFor()
-      assert.match(await detail.innerText(),/LongSingleWordWithoutSpaces/)
+      assert.equal(await detail.count(),0)
+      assert.equal(await status.count(),1)
+      assert.match(await status.innerText(),/LongSingleWordWithoutSpaces/)
       assert.ok(await heading.evaluate(el=>{
         const title=el.querySelector('[class*=titleText]')
         const style=getComputedStyle(title)
         return el.scrollWidth<=el.clientWidth+1&&style.whiteSpace==='nowrap'&&
           title.getBoundingClientRect().width>32&&title.scrollWidth<=title.clientWidth+1
       }),'long summaries leave the thinking title on a readable single line')
-      assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      assert.equal(await reply.locator('[data-testid=thinking-steps]').isVisible(),false)
       if(out){fs.mkdirSync(out,{recursive:true});await heading.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,device.name+'-GPT-Responses-live.png')})}
       await page.evaluate(()=>window.appendSummaryFixture())
       await heading.locator('[data-response-public-status]').filter({hasText:'已排好布局。'}).waitFor()
-      await heading.click()
-      await heading.locator('[data-response-public-status]').filter({hasText:'已排好布局。'}).waitFor()
+      assert.equal(await status.textContent(),'已排好布局。')
       await page.evaluate(()=>window.releaseFixture())
       const body=reply.locator('.ds-assistant-message-main-content')
       await page.waitForFunction(()=>Boolean(window.resolveFinalFixture))
@@ -191,7 +191,9 @@ const server=http.createServer((req,res)=>{
       if(out){await heading.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,device.name+'-GPT-Responses-expanded.png')})}
       assert.equal(await reply.locator('[data-turn-trace] [data-kind]').count(),0)
       assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
-      await detail.getByText(expectedSummary,{exact:device.name!=='Android'}).waitFor()
+      assert.equal(await detail.count(),0)
+      assert.equal(await status.textContent(),expectedSummary)
+      assert.doesNotMatch(await reply.getByTestId('thinking-steps').innerText(),/已排好布局|已完成贴纸与代码排版|思考摘要|PRIVATE_REASONING/)
       await page.waitForFunction(async expectedSummary=>{
         return await new Promise(resolve=>{
           const open=indexedDB.open('chat-demo')

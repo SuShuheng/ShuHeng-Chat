@@ -49,6 +49,8 @@ const devices = [
           if(msg.op==='location')return{status:'denied'}
           if(msg.op==='magpieBillingRead'){
             const quotas=[{label:'day',unit:'USD',limit:15,remaining:10,usedPercent:33,resetAt:Date.parse('2026-12-13T00:00:00Z')}]
+            if(window.noLedger)return {status:'unavailable',reason:'no-ledger',rows:[],quotas:[],hasMore:false}
+            if(window.unknownScope)return {status:'unavailable',reason:'unscoped',rows:[],quotas:[],hasMore:false}
             if(themeDemo) {
               const catalog=['codex/gpt-6-luna','deepseek/deepseek-v4-flash','anthropic/claude-sonnet','qwen/qwen-plus']
               const parts=[[0,1],[0,3],[1,2],[0,1,2],[1,3],[0,1,2,3],[0,2,3]]
@@ -111,11 +113,21 @@ const devices = [
         if(out) fs.mkdirSync(out,{recursive:true})
         const scheme=label==='Android'?'dark':'light'
         const shot=async(name)=>{if(out)await page.screenshot({path:path.join(out,label+'-'+name+'.png')})}
+        const otherThemeShot=async(name,locator)=>{
+          if(!out)return
+          const other=scheme==='dark'?'light':'dark'
+          for(const target of [other,scheme]){
+            await page.emulateMedia({colorScheme:target})
+            await page.waitForFunction(([el,target])=>getComputedStyle(el).colorScheme===target,[await locator.elementHandle(),target])
+            await page.waitForTimeout(280)
+            if(target===other) await shot(name+'-'+other)
+          }
+        }
         assert.equal(await ui.evaluate(el=>getComputedStyle(el).colorScheme),scheme)
         assert.equal(await ui.locator('input[type=date]').count(),0)
         const report=ui
         const stack=report.locator('.bill-stack')
-        const month=report.getByRole('button',{name:'时间范围',exact:true})
+        const month=report.locator('.bill-filter-trigger')
         await stack.waitFor()
         const reveal=async locator=>{
           await locator.evaluate(el=>el.scrollIntoView({block:'start'}))
@@ -138,6 +150,18 @@ const devices = [
         assert.equal(await stack.locator('.bill-axis-plot span:not(.bill-axis-width)').count(),3)
         await reveal(report.locator('.bill-analytics'))
         await shot('Ledger-stacks')
+        await stack.locator('.bill-stack-axis button').nth(5).click()
+        await reveal(report.locator('.bill-analytics'))
+        const legend=stack.locator('.bill-stack-legend')
+        const aligned=async()=>assert.ok(await legend.locator('button').evaluateAll(nodes=>nodes.length===4&&nodes.every(el=>{
+          const [name,n]=[el.querySelector('span'),el.querySelector('b')]
+          const a=name.getBoundingClientRect(),b=n.getBoundingClientRect()
+          return a.right+8<=b.left&&Math.abs(a.y-b.y)<2&&name.scrollWidth<=name.clientWidth+1&&n.scrollWidth<=n.clientWidth+1
+        })))
+        await aligned()
+        await shot('Single-line')
+        await otherThemeShot('Single-line',ui)
+        await stack.locator('.bill-dismiss').click()
         const before=await ui.locator('.bill-kpis strong').allTextContents()
         await stack.getByRole('button',{name:'逐笔',exact:true}).click()
         assert.equal(await stack.locator('[data-track]').count(),18)
@@ -154,26 +178,47 @@ const devices = [
           assert.equal(await stack.locator('.bill-strip i').count(),4)
         }
         assert.equal(await page.evaluate(()=>window.billingOps.filter(m=>m.op==='magpieBillingRead').length),1)
+        await reveal(ui)
+        const anchorPositions=()=>ui.evaluate(el=>[
+          el.querySelector('.bill-hero').getBoundingClientRect().y,el.parentElement.scrollHeight,
+          el.querySelector('.bill-filter-trigger').getBoundingClientRect().x,
+        ])
+        const beforeCalendar=await anchorPositions()
+        await month.click()
+        const calendar=page.locator('dialog.bill-popover')
+        await calendar.waitFor()
+        assert.deepEqual(await anchorPositions(),beforeCalendar)
+        assert.equal(await calendar.evaluate(el=>getComputedStyle(el).colorScheme),scheme)
+        const bounds=await calendar.boundingBox()
+        assert.ok(bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=options.viewport.width&&bounds.y+bounds.height<=options.viewport.height)
+        await shot('Floating-calendar')
+        await otherThemeShot('Floating-calendar',calendar)
+        if(android)await page.evaluate(()=>document.dispatchEvent(new Event('seekdeck:android-back',{cancelable:true})))
+        else await page.keyboard.press('Escape')
+        await calendar.waitFor({state:'hidden'})
+        await month.click()
+        await page.mouse.click(2,2)
+        await calendar.waitFor({state:'hidden'})
         await month.click()
         assert.equal(await month.getAttribute('aria-expanded'),'true')
-        const monthTitle=report.locator('.bill-date-month strong')
+        const monthTitle=calendar.locator('.bill-date-month strong')
         const initial=await monthTitle.innerText()
-        await report.getByRole('button',{name:'上个月'}).click()
+        await calendar.getByRole('button',{name:'上个月'}).click()
         assert.notEqual(await monthTitle.innerText(),initial)
-        await report.getByRole('button',{name:'下个月'}).click()
+        await calendar.getByRole('button',{name:'下个月'}).click()
         assert.equal(await monthTitle.innerText(),initial)
         if(initial.includes('2026')&&initial.includes('12')){
-          await report.getByRole('button',{name:/2026年12月6日/}).focus()
+          await calendar.getByRole('button',{name:/2026年12月6日/}).focus()
           await page.keyboard.press('ArrowRight')
           assert.equal(await page.evaluate(()=>document.activeElement.dataset.date),'2026-12-07')
           await page.keyboard.press('Enter')
-          await report.getByRole('button',{name:/2026年12月12日/}).click()
+          await calendar.getByRole('button',{name:/2026年12月12日/}).click()
         }else{
-          await report.getByLabel('开始日期',{exact:true}).fill('2026-12-07')
-          await report.getByLabel('结束日期',{exact:true}).fill('2026-12-12')
+          await calendar.getByLabel('开始日期',{exact:true}).fill('2026-12-07')
+          await calendar.getByLabel('结束日期',{exact:true}).fill('2026-12-12')
         }
         if(label==='iPhone')await shot('Ledger-light-calendar')
-        await report.getByRole('button',{name:'应用筛选',exact:true}).click()
+        await calendar.getByRole('button',{name:'应用筛选',exact:true}).click()
         await report.locator('.bill-filter-trigger').getByText('2026-12-07 → 2026-12-12').waitFor()
         assert.equal(await stack.locator('.bill-stack-axis button').count(),6)
         assert.equal(await month.getAttribute('aria-expanded'),'false')
@@ -190,6 +235,17 @@ const devices = [
           document.documentElement.style.fontSize='21px'
         })
         await checkHeader()
+        await page.evaluate(()=>{document.documentElement.style.fontSize='';window.noLedger=true})
+        await ui.locator('.bill-refresh').click()
+        await ui.locator('.bill-note[role=status]').filter({hasText:/\S/}).waitFor()
+        await month.click()
+        await calendar.getByRole('button',{name:'全部日期',exact:true}).click()
+        await ui.getByText('此账号没有账单',{exact:true}).waitFor()
+        assert.equal(await ui.locator('.bill-kpis,.bill-date-control,.bill-records,.bill-assistance').count(),0)
+        await shot('No-ledger')
+        await page.evaluate(()=>{window.noLedger=false;window.unknownScope=true})
+        await ui.locator('.bill-refresh').click()
+        await ui.getByText(/无法确认账单仅属于当前密钥/).waitFor()
         assert.deepEqual(errors,[])
         console.log('PASS billing appearance, calendar and both interactive charts: '+label)
         await page.close()
@@ -231,9 +287,9 @@ const devices = [
         const openDates=async(container)=>container.getByRole('button',{name:'时间范围',exact:true}).click()
         const dates=async(container,from,to)=>{
           await openDates(container)
-          await container.getByLabel('开始日期',{exact:true}).fill(from)
-          await container.getByLabel('结束日期',{exact:true}).fill(to)
-          await container.getByRole('button',{name:'应用筛选',exact:true}).click()
+          await page.getByLabel('开始日期',{exact:true}).fill(from)
+          await page.getByLabel('结束日期',{exact:true}).fill(to)
+          await page.getByRole('button',{name:'应用筛选',exact:true}).click()
         }
         await dates(historyReport,'2026-10-01','2026-11-30')
         await historyReport.locator('.bill-filter-trigger').getByText('2026-10-01 → 2026-11-30').waitFor()
@@ -245,7 +301,7 @@ const devices = [
         await historyReport.getByText('这个时间范围内没有记录。',{exact:true}).waitFor()
         assert.equal(await historyReport.locator('.bill-kpis strong').nth(1).innerText(),'0')
         await openDates(historyReport)
-        await historyReport.getByRole('button',{name:'全部日期',exact:true}).click()
+        await page.getByRole('button',{name:'全部日期',exact:true}).click()
         await historyReport.locator('.bill-records').getByText('oldest-model',{exact:true}).waitFor({state:'attached'})
         await historyReport.locator('.bill-records > summary').click()
         await page.evaluate(()=>{window.billingRetryable=false})

@@ -89,12 +89,30 @@ const summaryFrames=[
   {type:'response.reasoning_summary_part.added',output_index:0,item_id:'public',part:{type:'summary_text',text:'Public part one.'}},
   {type:'response.reasoning_summary_text.delta',item_id:'public',summary_index:1,delta:'Part two.'},
   {type:'response.output_text.delta',output_index:0,item_id:'final',delta:'Answer.'},
+  {type:'response.reasoning_summary_text.done',item_id:'public',summary_index:0,text:'Late older part.'},
   {type:'response.reasoning_summary_text.done',item_id:'public',summary_index:1,text:'<br>'},
   {type:'response.completed',response:{output:[{type:'reasoning',id:'public',summary:[]}]}}
 ]
 for await (const ev of compatibleEvents('responses',events(...summaryFrames.map(item=>'data: '+JSON.stringify(item)+'\n\n')),signal,'gpt-6.3'))skewedSummary.push(ev)
-assert.deepEqual(skewedSummary.filter(e=>e.type==='response_summary').map(e=>e.summary),['Public part one.','Public part one. Part two.'])
+assert.deepEqual(skewedSummary.filter(e=>e.type==='response_summary').map(e=>e.summary),['Public part one.','Part two.'])
 assert.deepEqual(skewedSummary.filter(e=>e.type==='content_block_delta').map(e=>e.delta.text),['Answer.'])
+// A relay can finalize an older reasoning item *after* a new public
+// status, then omit the newer item altogether in a sparse snapshot.
+const reasoningItem=(id,text)=>({type:'reasoning',id,summary:[{type:'summary_text',text}]})
+for(const indices of [[0,1],[undefined,undefined],[0,0]]){
+  const [first,second]=indices
+  const seen=[]
+  const frames=[
+    {type:'response.reasoning_summary_text.delta',item_id:'a',output_index:first,delta:'First.'},
+    {type:'response.reasoning_summary_text.delta',item_id:'b',output_index:second,delta:'Recent.'},
+    {type:'response.output_item.done',output_index:first,item:reasoningItem('a','Stale item done.')},
+    {type:'response.reasoning_summary_text.done',item_id:'b',output_index:second,text:'Recent, corrected.'},
+    {type:'response.completed',response:{output:[reasoningItem('a','Stale terminal.')]}}
+  ]
+  for await(const ev of compatibleEvents('responses',events(...frames.map(item=>'data: '+JSON.stringify(item)+'\n\n')),signal,'gpt-6.3'))
+    if(ev.type==='response_summary')seen.push(ev.summary)
+  assert.deepEqual(seen,['First.','Recent.','Recent, corrected.'])
+}
 const unclassified=[]
 for await (const ev of compatibleEvents('responses',events(
   'data: {"type":"response.output_text.delta","delta":"not a final answer"}\n\n',

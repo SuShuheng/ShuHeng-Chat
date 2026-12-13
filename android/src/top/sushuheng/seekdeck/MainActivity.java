@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     static final String HOST="appassets.androidplatform.net", ORIGIN="https://"+HOST, PAGE=ORIGIN+"/index.html";
     FrameLayout root;
     WebView web,preview;
+    TextView previewGrip;
     LaunchOverlay launch;
     boolean webPainted, pageCommitted, pageFailed, returning, needsResumeProbe;
     long paintTicket;
@@ -239,9 +240,10 @@ public final class MainActivity extends Activity {
             else super.onBackPressed();
             return;
         }
-        if(preview!=null){removePreview();return;}
         web.evaluateJavascript("window.seekDeckAndroidBack?.() === true",handled->{
             if("true".equals(handled)||isFinishing()||isDestroyed())return;
+            // The trusted chat surface owns full screen → preview → chat.
+            if(preview!=null){removePreview();return;}
             if(Transport.wholeTurn()||!Transport.active.isEmpty())moveTaskToBack(true);
             else super.onBackPressed();
         });
@@ -460,7 +462,66 @@ public final class MainActivity extends Activity {
         },"location-unavailable");
     }
     private void open(Uri uri){try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(ActivityNotFoundException ignored){}}
-    private void removePreview(){if(preview!=null){root.removeView(preview);preview.destroy();preview=null;previewId=null;}}
+    private void removePreview(){
+        if(previewGrip!=null){root.removeView(previewGrip);previewGrip=null;}
+        if(preview!=null){root.removeView(preview);preview.destroy();preview=null;previewId=null;}
+    }
+    private String previewLayout(){
+        try(BufferedReader reader=new BufferedReader(new InputStreamReader(getAssets().open("preview-fit.txt"),StandardCharsets.UTF_8))){
+            StringBuilder html=new StringBuilder();
+            String line;
+            while((line=reader.readLine())!=null)html.append(line).append('\n');
+            return html.toString();
+        }catch(IOException missing){return "";}
+    }
+    // The preview is an isolated sibling WebView, so a DOM overlay in the
+    // underlying chat cannot receive touches. Mirror ONLY the trusted grip.
+    private void placeGrip(JSONObject g,FrameLayout.LayoutParams frame,float d){
+        if(previewGrip!=null)previewGrip.setVisibility(View.GONE);
+        if(g==null)return;
+        int x=Math.round((float)g.optDouble("x",-1)*d),y=Math.round((float)g.optDouble("y",-1)*d);
+        int w=Math.round((float)g.optDouble("width",0)*d),h=Math.round((float)g.optDouble("height",0)*d);
+        if(w<=0||h<=0||w>28*d||h>100*d||Math.abs((long)x-frame.leftMargin)>32*d||
+           y<frame.topMargin||y+(long)h>frame.topMargin+frame.height+1)return;
+        if(previewGrip==null){
+            TextView button=new TextView(this);
+            previewGrip=button;
+            button.setText("›");button.setTextSize(20);button.setTextColor(0xff343640);
+            button.setGravity(Gravity.CENTER);button.setFocusable(true);
+            android.graphics.drawable.GradientDrawable surface=new android.graphics.drawable.GradientDrawable();
+            float r=13*d;
+            surface.setCornerRadii(new float[]{0,0,r,r,r,r,0,0});
+            surface.setColor(0xb0edf0f5);surface.setStroke(1,0x8cffffff);
+            button.setBackground(surface);
+            button.setOnClickListener(v->{
+                if(v==previewGrip&&v.getVisibility()==View.VISIBLE)
+                    web.evaluateJavascript("document.querySelector('#conversation-details [data-right-pane-grip]')?.click()",null);
+            });
+            button.setOnTouchListener(new View.OnTouchListener(){
+                float startX,startY;
+                boolean tracking;
+                public boolean onTouch(View v,MotionEvent event){
+                    switch(event.getActionMasked()){
+                        case MotionEvent.ACTION_DOWN:
+                            startX=event.getRawX();startY=event.getRawY();tracking=true;break;
+                        case MotionEvent.ACTION_POINTER_DOWN:case MotionEvent.ACTION_CANCEL:
+                            tracking=false;break;
+                        case MotionEvent.ACTION_UP:
+                            float x=(event.getRawX()-startX)/d,y=(event.getRawY()-startY)/d;
+                            if(tracking&&(Math.hypot(x,y)<8||(x>48&&x>Math.abs(y)*1.55)))v.performClick();
+                            tracking=false;break;
+                    }
+                    return true;
+                }
+            });
+            root.addView(button);
+        }
+        previewGrip.setContentDescription(g.optString("label","Back"));
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);lp.leftMargin=x;lp.topMargin=y;
+        previewGrip.setLayoutParams(lp);previewGrip.setVisibility(View.VISIBLE);
+        if(Build.VERSION.SDK_INT>=29)
+            previewGrip.setSystemGestureExclusionRects(Collections.singletonList(new android.graphics.Rect(0,0,w,h)));
+    }
     private boolean placePreview(JSONObject q,boolean show){
         String id=q.optString("id");if(!id.matches("[a-zA-Z0-9._-]{1,96}"))return false;
         float d=getResources().getDisplayMetrics().density;
@@ -475,11 +536,11 @@ public final class MainActivity extends Activity {
             previewId=id;root.addView(preview);
             if(launch.getVisibility()==View.VISIBLE)launch.bringToFront();
             preview.loadDataWithBaseURL("https://preview.invalid/",
-                "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:\">"+html,"text/html","UTF-8",null);
+                "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:\">"+previewLayout()+html,"text/html","UTF-8",null);
         }
         if(preview==null||!id.equals(previewId))return false;
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);lp.leftMargin=x;lp.topMargin=y;
-        preview.setLayoutParams(lp);return true;
+        preview.setLayoutParams(lp);placeGrip(q.optJSONObject("grip"),lp,d);return true;
     }
     File pendingInstall;
     void install(File f){

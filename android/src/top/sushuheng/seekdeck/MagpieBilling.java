@@ -92,6 +92,23 @@ final class MagpieBilling {
     }
     // Magpie /me returns the authenticated key's own usage even for full keys.
     // It does not provide dated request rows, so nothing here becomes a row.
+    // Unrestricted callers would receive the server's ledger. /me returns
+    // only fixed windows and no caller ID: never request a cross-key ledger.
+    // No budget does not imply no scope: a model/account hold is sufficient.
+    static JSONObject fallback(JSONObject proof, JSONObject limit, String period, JSONArray quotas) throws Exception {
+        JSONObject own = summary(proof, period, quotas);
+        if (!"all".equals(period) || !"unscoped".equals(own.optString("reason")) || !reviewedGateway(proof)
+            || !Boolean.FALSE.equals(limit.opt("limited")) || limit.has("heldTo")
+            || (limit.has("full") && !(limit.opt("full") instanceof Boolean))
+            || proof.getJSONArray("limits").length() != 0) return own;
+        JSONObject usage = proof.getJSONObject("usage");
+        if (usage.has(period)) return own;
+        for (String key : new String[]{"today", "7d", "30d"}) {
+            if (summaryWindow(usage, key) == null && summaryWindow(usage, alias(key)) == null) return own;
+        }
+        return unavailable("no-ledger", quotas);
+    }
+
     static JSONObject summary(JSONObject proof, String period, JSONArray quotas) throws Exception {
         if (!ownSummaryShape(proof)) return unavailable("unscoped", quotas);
         JSONObject usage = proof.getJSONObject("usage");
@@ -253,7 +270,7 @@ final class MagpieBilling {
             if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
             JSONObject proof = fetch(route(cfg, "magpie/me"), key);
             if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
-            if (!scoped(ownLimit) || !reviewedGateway(proof)) return offset == 0 ? summary(proof, period, quotas) : unavailable("unscoped", quotas);
+            if (!scoped(ownLimit) || !reviewedGateway(proof)) return offset == 0 ? fallback(proof, ownLimit, period, quotas) : unavailable("unscoped", quotas);
             String wirePeriod = gatewayPeriod(period, proof);
             String ledgerURL = route(cfg, "magpie/usage/requests") + "?period=" + wirePeriod + "&offset=0&limit=";
             int count = LIMIT;

@@ -1,4 +1,5 @@
-import {useEffect, useId, useRef, useState} from 'react'
+import {createPortal} from 'react-dom'
+import {useLayoutEffect, useEffect, useId, useRef, useState} from 'react'
 import {billingDateRange,type BillingPeriod} from '../../services/models/billingFields.js'
 import type {BillingCopy} from './BillingSettings.js'
 
@@ -29,6 +30,44 @@ export function BillingDateFilter({c,locale,period,busy,onChange}:{c:BillingCopy
   const pendingFocus=useRef('')
   const trigger=useRef<HTMLButtonElement>(null)
   const panel=useId()
+  const overlay=useRef<HTMLDialogElement>(null)
+  useLayoutEffect(()=>{
+    const node=overlay.current, anchor=trigger.current
+    if(!open||!node||!anchor)return
+    const viewport=window.visualViewport
+    const align=()=>{
+      const box=anchor.getBoundingClientRect()
+      const left=(viewport?.offsetLeft??0)+10, top=(viewport?.offsetTop??0)+10
+      const w=(viewport?.width??window.innerWidth)-20
+      const h=(viewport?.height??window.innerHeight)-20
+      const width=Math.min(380,w)
+      const below=box.bottom+8
+      const room=top+h-below
+      const y=room>=Math.min(320,h)?below:top
+      Object.assign(node.style,{
+        width:width+'px',left:Math.min(left+w-width,Math.max(left,(box.left+box.right-width)/2))+'px',
+        top:y+'px',maxHeight:Math.max(0,top+h-y)+'px',
+      })
+    }
+    const back=(event:Event)=>{
+      event.preventDefault()
+      setOpen(false)
+    }
+    align()
+    node.showModal()
+    window.addEventListener('resize',align)
+    viewport?.addEventListener('resize',align)
+    viewport?.addEventListener('scroll',align)
+    document.addEventListener('seekdeck:android-back',back,true)
+    return ()=>{
+      window.removeEventListener('resize',align)
+      viewport?.removeEventListener('resize',align)
+      viewport?.removeEventListener('scroll',align)
+      document.removeEventListener('seekdeck:android-back',back,true)
+      node.close()
+      anchor.focus({preventScroll:true})
+    }
+  },[open])
   useEffect(()=>{setFrom(start);setTo(end);setSelectEnd(false)},[start,end])
   const next=billingDateRange(from,to)
   const [yr,mo]=month.split('-').map(Number)
@@ -64,10 +103,13 @@ export function BillingDateFilter({c,locale,period,busy,onChange}:{c:BillingCopy
   return <div className="bill-date-control" onKeyDown={event=>{
     if(open&&event.key==='Escape'){event.stopPropagation();event.preventDefault();setOpen(false);trigger.current?.focus()}
   }}>
-    <button className="bill-filter-trigger" type="button" ref={trigger} aria-label={c.range} aria-expanded={open} aria-controls={panel} onClick={toggle}>
+    <button className="bill-filter-trigger" type="button" ref={trigger} aria-label={c.range} aria-expanded={open} aria-haspopup="dialog" aria-controls={open?panel:undefined} onClick={toggle}>
       <BillingGlyph name="calendar"/><span><small>{c.range}</small><strong>{start&&end?`${start} → ${end}`:c.allDates}</strong></span><BillingGlyph name="chevron"/>
     </button>
-    {open&&<form id={panel} className="bill-range bill-date-range" aria-label={c.range}
+    {open&&createPortal(<dialog ref={overlay} id={panel} aria-label={c.range}
+      className="billing-settings bill-popover" onCancel={event=>{event.preventDefault();setOpen(false)}}
+      onClick={event=>{if(event.target===event.currentTarget)setOpen(false)}}>
+      <form className="bill-range bill-date-range"
       onSubmit={event=>{event.preventDefault();if(next&&!busy)finish(next)}}>
       <div className="bill-date-month">
         <button type="button" aria-label={c.previousMonth} disabled={busy||month==='2000-01'} onClick={()=>pageMonth(-1)}>‹</button>
@@ -102,6 +144,6 @@ export function BillingDateFilter({c,locale,period,busy,onChange}:{c:BillingCopy
         <button type="button" disabled={busy} onClick={()=>finish('all')}>{c.allDates}</button>
         <button type="submit" disabled={busy||!next}>{c.applyRange}</button>
       </div>
-    </form>}
+    </form></dialog>,document.body)}
   </div>
 }
