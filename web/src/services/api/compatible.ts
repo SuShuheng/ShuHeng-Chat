@@ -1,4 +1,4 @@
-import { cleanResponseSummary } from './responseSummary.js'
+import { ResponseSummaryStream } from './responseSummary.js'
 import { MAX_APP_TOOL_CALLS } from './appToolLimits.js'
 import { normalizeBillingUsage } from "../chat/billingUsage.js"
 import { readServerSentEvents } from './sse.js'
@@ -128,7 +128,7 @@ export async function* compatibleEvents(
   let phaseAware=canReturnGPTSummary(model)
   let responseTextIndex:number|undefined
   let shownResponseText=''
-  type PublicSummary = { order:number; slot?:number; parts:Map<number,string> }
+  type PublicSummary = { order:number; slot?:number; part?:number; stream?:ResponseSummaryStream }
   const summaries=new Map<string,PublicSummary>()
   let latestSummary:PublicSummary|undefined
   let lastSummary:string|undefined
@@ -179,8 +179,8 @@ export async function* compatibleEvents(
   function summaryItem(key:string,slot:number|undefined) {
     const existing=summaries.get(key)
     if(existing)return existing
-    if(summaries.size>=128)return
-    const item:PublicSummary={order:summaries.size,parts:new Map()}
+    if(summaries.size>4096) { return }
+    const item:PublicSummary={order:summaries.size}
     if(slot!==undefined&&Number.isSafeInteger(slot)&&slot>=0&&slot<=4096)item.slot=slot
     summaries.set(key,item)
     return item
@@ -196,13 +196,16 @@ export async function* compatibleEvents(
         ? item.slot<latestSummary.slot : item.order<latestSummary.order
       if(earlier)return
     }
-    const {parts}=item
-    if(parts.size>=16&&!parts.has(part))return
-    const merged=(snapshot?raw:(parts.get(part)??'')+raw).slice(0,16_384)
-    const summary=cleanResponseSummary(merged)
+    // Keep the newest public part, not the first 16 parts. Older scalar
+    // metadata remains for identifying out-of-order done/terminal events.
+    if(item.part!==undefined && part<item.part) { return }
+    const stream=!snapshot && item.part===part && item.stream ? item.stream : new ResponseSummaryStream()
+    const summary=stream.append(raw)
     if(snapshot&&!summary)return
-    parts.set(part,merged)
-    if(!summary || part!==Math.max(...parts.keys()))return
+    item.part=part
+    item.stream=stream
+    if(!summary) { return }
+    if(latestSummary && item!==latestSummary) { latestSummary.stream=undefined }
     latestSummary=item
     if(summary!==lastSummary) {
       lastSummary=summary

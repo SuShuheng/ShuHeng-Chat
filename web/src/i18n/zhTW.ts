@@ -289,6 +289,7 @@ export const zhTW = {
   conversationThinkingExpanded: '展開',
   conversationThinkingCollapsed: '收合',
   conversationThinkingDefaultHint: '思考結束後會自動收合，仍可手動展開。',
+  messageThinkingPending: '等待模型回傳思考進度…',
   messagePublicReasoningSummary: '思考摘要',
   messageThinkElapsed: '{count} 秒',
   messageThinking: '正在思考',

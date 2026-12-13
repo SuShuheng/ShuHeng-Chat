@@ -74,6 +74,8 @@ const server=http.createServer((req,res)=>{
             emit([
               {type:'message_start',message:{id:'qa',model:'deepseek-v4-pro'}},
               {type:'content_block_start',index:0,content_block:{type:'thinking',thinking:''}},
+            ])
+            window.beginThought = () => emit([
               {type:'content_block_delta',index:0,delta:{type:'thinking_delta',thinking:
                 Array.from({length:25},(_,i)=>'第 '+i+' 行思考内容').join('\n\n')+'\n\n当前最新一句'}},
             ])
@@ -90,6 +92,15 @@ const server=http.createServer((req,res)=>{
       const phases=page.locator('[data-narrow-thinking] > button')
       const thinking=phases.first()
       const steps=page.getByTestId('narrow-thinking-steps').first()
+      await page.waitForFunction(()=>!!window.beginThought)
+      await steps.locator('[data-thinking-waiting]').waitFor()
+      assert.equal(await whole.getAttribute('aria-expanded'),'true')
+      assert.equal(await phases.count(),1)
+      assert.equal(await thinking.getAttribute('aria-expanded'),'true')
+      await whole.tap()
+      assert.equal(await steps.isVisible(),false)
+      await whole.tap()
+      await page.evaluate(()=>window.beginThought())
       await steps.getByText('当前最新一句').waitFor()
       const headerPreview=whole.getByTestId('turn-thought-preview')
       await headerPreview.getByText('当前最新一句',{exact:true}).waitFor()
@@ -313,6 +324,8 @@ const server=http.createServer((req,res)=>{
         await page.reload()
         await input.fill('测试按设置默认收起')
         await input.press('Enter')
+        await page.waitForFunction(()=>!!window.beginThought)
+        await page.evaluate(()=>window.beginThought())
         await whole.last().getByTestId('turn-thought-preview').getByText('当前最新一句',{exact:true}).waitFor()
         assert.equal(await whole.last().getAttribute('aria-expanded'),'false')
         await whole.last().click()

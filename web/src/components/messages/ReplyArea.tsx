@@ -15,7 +15,7 @@ import {
   IconThinkOutline16,
 } from '../base/icons.js'
 import { useSettings } from '../../services/settings.js'
-import type { AssistantMessage } from '../../services/chat/types.js'
+import type { AssistantMessage, ResponseSummaryPhase } from '../../services/chat/types.js'
 import { processSeconds } from '../../services/chat/processDuration.js'
 import {
   getAreaTitle,
@@ -72,6 +72,8 @@ export const ReplyArea = memo(function ReplyArea({
   unified = false,
   nested = false,
   liveStatus,
+  summaryPhase,
+  awaitingThought,
   children,
 }: {
   message: AssistantMessage
@@ -81,6 +83,8 @@ export const ReplyArea = memo(function ReplyArea({
   unified?: boolean
   nested?: boolean
   liveStatus?: string
+  summaryPhase?: ResponseSummaryPhase
+  awaitingThought?: boolean
   children?: ReactNode
 }) {
   const t = useTranslate()
@@ -90,7 +94,7 @@ export const ReplyArea = memo(function ReplyArea({
   // Respect explicit thinking mode, but still show thinking that a provider
   // returned without a matching request flag.
   const thinkingSteps = view.steps.filter((step): step is Extract<Step, { type: 'thinking' }> => step.type === 'thinking')
-  const thinking = message.thinking === true || thinkingSteps.length > 0
+  const thinking = message.thinking === true || thinkingSteps.length > 0 || !!summaryPhase || awaitingThought
   const lastStep = view.steps.at(-1)
   const lastThought = thinkingSteps.at(-1)?.blocks.at(-1)
   const currentThought = lastStep?.type === 'thinking' && lastThought
@@ -104,9 +108,8 @@ export const ReplyArea = memo(function ReplyArea({
   // Responses only exposes its public summary. Never use raw Responses
   // reasoning as a fallback, even for a legacy/imported message.
   const publicStatus = unified && message.responses ? message.responseSummary : undefined
-  // An explicitly public summary is a header preview, not a local thought.
-  // Only real phases (or tools) give the disclosure something to open.
-  const expandable = Boolean(children || view.steps.length)
+  const pending = awaitingThought || (nested && running && lastThought && !lastThought.thinking.trim())
+  const expandable = Boolean(children || view.steps.length || summaryPhase || pending)
   const defaultOpen = running && expandable && (nested || thinkingDisplay === 'expanded')
   const [expansion, setExpansion] = useState<{running:boolean; open:boolean}>()
   const open = expansion?.running === running ? expansion.open : defaultOpen
@@ -123,8 +126,8 @@ export const ReplyArea = memo(function ReplyArea({
       followRef.current = null
     }
   }, [open, running])
-  useLayoutEffect(() => { followRef.current?.() }, [view.steps, children])
-  if (!children && view.steps.length === 0 && !publicStatus && !((message.thinking || message.responses) && streaming)) return null
+  useLayoutEffect(() => { followRef.current?.() }, [view.steps, children, summaryPhase])
+  if (!expandable) { return null }
   const now = Date.now()
   const processCount = unified ? running ? processSeconds(message.createdAt,now) : message.processElapsedSeconds : undefined
   const phaseCount = nested && !running && thoughtEnded ? getTotalThinkingSeconds(view.steps, now) : null
@@ -133,16 +136,18 @@ export const ReplyArea = memo(function ReplyArea({
       : !hasResponse && !streaming && message.status!=='done' ? t('messageThinkStopped')
       : processCount!==undefined ? t('turnActiveDuration',{count:processCount})
       : thinkingSteps.length ? getAreaTitle(view, false, now, true) : t('turnProcessCompleted')
+    : summaryPhase ? running || summaryPhase.endedAt === undefined ? t('messagePublicReasoningSummary')
+      : t('messagePublicReasoningSummary')+' · '+t('turnActiveDuration',{count:processSeconds(summaryPhase.startedAt,summaryPhase.endedAt)})
     : phaseCount !== null ? t('turnActiveDuration', {count: phaseCount})
     : thinking ? getAreaTitle(view, streaming, now, !running && (hasResponse || (streaming && thoughtEnded))) : null
   const stopped = !streaming && !hasResponse
   const count = running && !open && !unified
     ? (thinkingSteps.length ? getTotalThinkingSeconds(view.steps, now) : null) ??
-      Math.max(0, Math.floor((now - message.createdAt) / 1000))
+      processSeconds(summaryPhase?.startedAt ?? message.createdAt, now)
     : null
-  const latestLine = unified && !message.responses ? latestThoughtLine(thinkingSteps) :
-    !unified && running && !open && !liveStatus ? lastThought?.thinking.trim().split(/\r?\n/).at(-1)?.trim() : undefined
-  const preview = latestLine ? unified ? latestLine : Array.from(latestLine).slice(0, 88).join('') + '…' : undefined
+  const latestLine = !message.responses && (unified || (running && !open && !liveStatus))
+    ? latestThoughtLine(thinkingSteps) : undefined
+  const preview = latestLine && !unified ? latestLine + '…' : latestLine
   return (
     <div className={clsx(styles.area, title && styles.areaThinking)} data-thinking-area data-turn-process={unified || undefined} data-narrow-thinking={nested || undefined}>
       {title ? (
@@ -173,7 +178,9 @@ export const ReplyArea = memo(function ReplyArea({
         tabIndex={title && open ? 0 : undefined}
         className={title ? styles.thinkingSteps : undefined}
         data-testid={title ? nested ? 'narrow-thinking-steps' : 'thinking-steps' : undefined}>
-        {children ?? (open || !title ? view.steps.map((step, index) => (
+        {open && summaryPhase && <div data-response-summary-detail><bdi>{summaryPhase.summary}</bdi></div>}
+        {open && pending && <div data-thinking-waiting>{t('messageThinkingPending')}</div>}
+        {children ?? (!pending && (open || !title) ? view.steps.map((step, index) => (
           <StepItem
             key={stepKey(step, index)}
             step={step}
@@ -304,6 +311,10 @@ const installThinkingAutoFollow = (scroller: HTMLDivElement) => {
   }
   const observer = new ResizeObserver(update)
   observer.observe(scroller)
+  // Deferred Markdown may commit after this component's layout effect. Its
+  // scrollHeight then changes without resizing the capped viewport itself.
+  const content = new MutationObserver(update)
+  content.observe(scroller, {subtree:true, childList:true, characterData:true})
   scroller.addEventListener('scroll', onScroll, {passive:true})
   scroller.addEventListener('wheel', wheel, {passive:true})
   scroller.addEventListener('touchstart', startTouch, {passive:true})
@@ -316,6 +327,7 @@ const installThinkingAutoFollow = (scroller: HTMLDivElement) => {
   snap() // Every expansion while reasoning starts with the latest content.
   return { update, dispose: () => {
     observer.disconnect()
+    content.disconnect()
     cancelTimer()
     scroller.removeEventListener('scroll', onScroll)
     scroller.removeEventListener('wheel', wheel)

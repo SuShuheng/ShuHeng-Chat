@@ -15,7 +15,7 @@ import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
 import { ReplyActions } from './ReplyActions.js'
-import { deliveredImageSlots, TurnTrace } from './TurnTrace.js'
+import { deliveredImageSlots, expectsThinking, TurnTrace } from './TurnTrace.js'
 import { useReplyView } from './useReplyView.js'
 import {
   BranchSwitcher,
@@ -58,7 +58,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)
     .join('\n\n')
-  const waiting = !imageJob && streaming && view.steps.length === 0 && !view.answer && !message.thinking && !message.responses
+  const waiting = !imageJob && streaming && view.steps.length === 0 && !view.answer && !expectsThinking(message) && !message.responseSummary && !message.blocks.some(b=>b.type==='thinking')
   const summaryEntry = `${message.id}-summary`
   return (
     <div className={styles.message} data-conversation-message={message.id} data-model-reply

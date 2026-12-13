@@ -85,6 +85,14 @@ export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
  */
 export type ReplyStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error'
 
+/** Display metadata only. Never included in provider messages or signatures. */
+export type ResponseSummaryPhase = {
+  afterTools: number
+  startedAt: number
+  endedAt?: number
+  summary: string
+}
+
 export type AssistantMessage = MessageBranch & {
   id: string
   role: 'assistant'
@@ -119,6 +127,8 @@ export type AssistantMessage = MessageBranch & {
   responseSummary?: string
   /** Device-local phase; omitted from the portable archive. */
   responseStatusActive?: boolean
+  responsePass?: { startedAt: number; endedAt?: number; phaseIndex: number }
+  responsePhases?: ResponseSummaryPhase[]
   /** Wall-clock wait until usable prose or a tool-only completion; includes tools. */
   processElapsedSeconds?: number
   performance?: ReplyPerformance

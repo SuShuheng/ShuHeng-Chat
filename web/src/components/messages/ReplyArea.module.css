@@ -153,9 +153,6 @@
 .thoughtHeaderPreview {
   flex: 1 1 0;
   min-inline-size: 0;
-  /* Clip the oldest end; the inner bdi preserves the natural text direction. */
-  direction: rtl;
-  text-align: right;
   margin-inline: 7px 0;
 }
 .title:disabled { cursor: default; }
@@ -165,6 +162,24 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* WebKit can truncate both ends of an RTL ellipsis around an LTR bdi.
+ * Pin the natural-width isolate to the physical right instead. */
+.title :is(.preview, .publicStatus) {
+  display: flex;
+  justify-content: flex-end;
+  direction: ltr;
+  text-overflow: clip;
+  -webkit-mask-image: linear-gradient(to right, transparent, black 10px);
+  mask-image: linear-gradient(to right, transparent, black 10px);
+}
+.title :is(.preview, .publicStatus) > bdi { flex: none; }
+.thinkingSteps [data-response-summary-detail],
+.thinkingSteps [data-thinking-waiting] {
+  font: var(--dsw-font-markdown-small);
+  overflow-wrap: anywhere;
+  padding: 2px 8px 8px 0;
 }
 
 .thinkingSteps {

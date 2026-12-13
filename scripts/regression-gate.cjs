@@ -18,6 +18,7 @@ const cases = [
   ['test-code-pane-layout.cjs'],
   ['test-tool-loop.cjs'],
   ['test-thinking-pane.cjs'],
+  ['test-streaming-thinking.cjs'],
   ['test-gpt-responses-body.cjs'],
   ['test-conversation-image-tools.cjs', {IMAGE_CHAT_ANDROID:'0'}],
   ['test-conversation-image-tools.cjs', {IMAGE_CHAT_ANDROID:'1'}],

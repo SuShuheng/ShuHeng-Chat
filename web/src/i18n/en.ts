@@ -292,6 +292,7 @@ export const en = {
   conversationThinkingExpanded: 'Expanded',
   conversationThinkingCollapsed: 'Collapsed',
   conversationThinkingDefaultHint: 'Automatically collapses when thinking ends. You can still reopen it.',
+  messageThinkingPending: 'Waiting for the first update…',
   messagePublicReasoningSummary: 'Reasoning summary',
   messageThinkElapsed: '{count}s',
   messageThinking: 'Thinking',

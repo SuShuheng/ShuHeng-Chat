@@ -1,6 +1,6 @@
 import { cleanResponseSummary } from '../api/responseSummary.js'
 import { processSeconds } from './processDuration.js'
-import { allGeneratedImages } from './imageJobs.js'
+import { allGeneratedImages, imageBatches } from './imageJobs.js'
 import { imageOutputKey, legacyImageInputKey, type VisionInputs, type VisionPart } from './visionFiles.js'
 import type {
   AssistantBlockParam,
@@ -72,6 +72,14 @@ const updateBlock = (
 // A bridge can omit the stop frame at a phase boundary. Close its clock
 // before a new block or tool starts, not when the entire reply finishes.
 const finishThinking = (reply: AssistantMessage, now: number): AssistantMessage => {
+  if (reply.responsePass && reply.responsePass.endedAt === undefined) {
+    const phases = reply.responsePhases
+    const last = phases?.at(-1)
+    reply = { ...reply, responsePass: { ...reply.responsePass, endedAt: now },
+      ...(phases && last && last.endedAt === undefined && {
+        responsePhases: [...phases.slice(0, -1), { ...last, endedAt: now }]
+      }) }
+  }
   if (!reply.blocks.some(b => b.type === 'thinking' && b.startedAt !== undefined && b.endedAt === undefined)) return reply
   return { ...reply, blocks: reply.blocks.map(b =>
     b.type === 'thinking' && b.startedAt !== undefined && b.endedAt === undefined ? { ...b, endedAt: now } : b) }
@@ -92,14 +100,28 @@ export const applyEvent = (
   switch (event.type) {
     case 'message_start':
       // A tool continuation starts a new output phase, not a new turn.
-      return { ...finishThinking(next,now), processElapsedSeconds:undefined, usage: event.message.usage ?? next.usage, ...(event.message.wire === 'responses' && {responses:true as const,responseStatusActive:true}) }
+      return { ...finishThinking(next,now), processElapsedSeconds:undefined, usage: event.message.usage ?? next.usage,
+        ...(event.message.wire === 'responses' && {
+          responses:true as const, responseStatusActive:true,
+          responsePass:{startedAt:now, phaseIndex:next.responsePhases?.length ?? 0},
+        }) }
     case 'tool_stream_progress':
       return {...finishThinking(next,now),processElapsedSeconds:undefined}
     case 'response_summary': {
       const summary=cleanResponseSummary(event.summary)
       // Retain the last nonempty public summary across tool hops and late
       // snapshots. A late summary must not reopen a finished prose phase.
-      return next.responses && summary ? {...next,responseSummary:summary} : next
+      if (!next.responses || !summary) { return next }
+      // One public summary per model pass, separated by tool calls. Keep
+      // these UI-only strings out of reply.blocks (signature and replay data).
+      const phases = next.responsePhases ?? []
+      const last = phases.at(-1)
+      const pass = next.responsePass
+      const responsePhases = last && pass && pass.phaseIndex === phases.length - 1
+        ? [...phases.slice(0, -1), { ...last, summary }]
+        : [...phases, { summary, startedAt: pass?.startedAt ?? now, endedAt: pass ? pass.endedAt : now,
+            afterTools: next.blocks.filter(b => b.type === 'server_tool_use').length + imageBatches(next).length }]
+      return {...next,responseSummary:summary,responsePhases}
     }
     case 'content_block_start': {
       const type = event.content_block.type
@@ -185,11 +207,11 @@ export const settleReply = (
   now: number,
   error?: AssistantMessage['error']
 ): AssistantMessage => ({
-  ...reply,
+  ...finishThinking(reply, now),
   status,
   error,
-  ...(reply.responses&&{responseStatusActive:undefined}),
-  ...(reply.stopReason==='refusal'&&{responseSummary:undefined}),
+  ...(reply.responses&&{responseStatusActive:undefined,responsePass:undefined}),
+  ...(reply.stopReason==='refusal'&&{responseSummary:undefined,responsePhases:undefined}),
   ...(status==='done' && reply.stopReason==='end_turn' && reply.processElapsedSeconds===undefined &&
     {processElapsedSeconds:processSeconds(reply.createdAt,now)}),
   blocks: reply.blocks.flatMap((block): ReplyBlock[] => {

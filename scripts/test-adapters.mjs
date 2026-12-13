@@ -113,6 +113,21 @@ for(const indices of [[0,1],[undefined,undefined],[0,0]]){
     if(ev.type==='response_summary')seen.push(ev.summary)
   assert.deepEqual(seen,['First.','Recent.','Recent, corrected.'])
 }
+// A long, newline-free public part must keep moving. Even if the
+// opening fence rolls out of the buffer, its contents must stay hidden.
+const rollingData=[
+  'motion '.repeat(3000)+'A77', ' B90 ', '1 <', ' 2, true. x<', 'y. x<y and z. ',
+  '\x60\x60\x60\x60', 'SECRET~~~moreSECRET\x60\x60\x60 SECRET', '\x60\x60\x60\x60 ', '\x60\x60', '\x60svg', 'SECRET'.repeat(4096),
+  '\x60', '\x60\x60 visible <span', ' data-x="bad">C91</span>\u202e',
+]
+const rollingFrames=rollingData.map(delta=>({type:'response.reasoning_summary_text.delta',item_id:'long',delta}))
+const rolling=[]
+for await(const ev of compatibleEvents('responses',events(...rollingFrames.map(x=>'data: '+JSON.stringify(x)+'\n\n'),'data: [DONE]\n\n'),signal,'gpt-6.3'))
+  if(ev.type==='response_summary')rolling.push(ev.summary)
+assert.match(rolling[0],/A77$/)
+assert.match(rolling[1],/B90$/)
+assert.match(rolling.at(-1),/1 < 2, true\. x<y\. x<y and z\. visible C91$/)
+assert.ok(rolling.every(s=>Array.from(s).length<=4096&&!/SECRET|<span|data-x|\u202e/.test(s)))
 const unclassified=[]
 for await (const ev of compatibleEvents('responses',events(
   'data: {"type":"response.output_text.delta","delta":"not a final answer"}\n\n',

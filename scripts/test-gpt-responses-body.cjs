@@ -140,12 +140,12 @@ const server=http.createServer((req,res)=>{
       const reply=page.locator('[data-model-reply]').last()
       const status=reply.locator('[data-response-public-status]')
       await status.filter({hasText:'正在准备贴纸版式。'}).waitFor()
-      assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
+      assert.equal(await reply.locator('[data-narrow-thinking]').count(),1)
       await page.waitForFunction(()=>Boolean(window.releaseFixture))
       const heading=reply.locator('[data-turn-process] > button')
-      assert.equal(await heading.isDisabled(),true,'a status alone must not open an empty panel')
+      assert.equal(await heading.isEnabled(),true,'a public summary opens a labelled phase')
       const detail=reply.locator('[data-response-summary-detail]')
-      assert.equal(await detail.count(),0)
+      assert.equal(await detail.isVisible(),false)
       assert.equal(await status.count(),1)
       assert.match(await status.innerText(),/LongSingleWordWithoutSpaces/)
       assert.ok(await heading.evaluate(el=>{
@@ -190,10 +190,18 @@ const server=http.createServer((req,res)=>{
       if(device.name==='Android')await body.getByText('第二个最终片段已经确认。',{exact:true}).waitFor()
       if(out){await heading.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,device.name+'-GPT-Responses-expanded.png')})}
       assert.equal(await reply.locator('[data-turn-trace] [data-kind]').count(),0)
-      assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
+      assert.equal(await reply.locator('[data-narrow-thinking]').count(),device.name==='Android'?1:2)
       assert.equal(await detail.count(),0)
       assert.equal(await status.textContent(),expectedSummary)
-      assert.doesNotMatch(await reply.getByTestId('thinking-steps').innerText(),/已排好布局|已完成贴纸与代码排版|思考摘要|PRIVATE_REASONING/)
+      assert.doesNotMatch(await reply.getByTestId('thinking-steps').innerText(),/已排好布局|已完成贴纸与代码排版|PRIVATE_REASONING/)
+      const phases=reply.locator('[data-narrow-thinking] > button')
+      assert.match(await phases.first().innerText(),/思考摘要/)
+      await phases.first().click()
+      assert.equal(await detail.first().innerText(),'已排好布局。')
+      if(device.name!=='Android'){
+        await phases.last().click()
+        assert.equal(await detail.last().innerText(),expectedSummary)
+      }
       await page.waitForFunction(async expectedSummary=>{
         return await new Promise(resolve=>{
           const open=indexedDB.open('chat-demo')
