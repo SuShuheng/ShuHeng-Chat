@@ -10,6 +10,10 @@ struct DeckImageJournal {
     struct Receipt: Codable {
         let phase: Phase
         var code: String?
+        var remoteID: String?
+        var remoteBinding: String?
+        var remoteCount: Int?
+        var remoteExpires: Date?
     }
 
     static func validID(_ id: String) -> Bool {
@@ -55,6 +59,17 @@ struct DeckImageJournal {
 
     private func writeReceipt(_ receipt: Receipt, for id: String) throws {
         try protectedWrite(JSONEncoder().encode(receipt), to: paths(id).receipt)
+    }
+
+    func rememberRemote(_ id: String, remoteID: String, binding: String, count: Int, expires: Date) throws {
+        guard let current = receipt(id), current.phase == .pending, current.remoteID == nil,
+              Self.validID(remoteID), (1...4).contains(count) else { throw CocoaError(.fileWriteUnknown) }
+        try writeReceipt(.init(phase:.pending, remoteID:remoteID, remoteBinding:binding, remoteCount:count, remoteExpires:expires), for:id)
+    }
+
+    func receipt(_ id: String) -> Receipt? {
+        guard let url = try? paths(id).receipt, let raw = try? Data(contentsOf:url) else { return nil }
+        return try? JSONDecoder().decode(Receipt.self,from:raw)
     }
 
     func finish(_ id: String, result: [String: Any]) throws {

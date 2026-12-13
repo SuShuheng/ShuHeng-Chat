@@ -22,6 +22,12 @@ const labels = {
   landscape: ['横版 · 1536 × 1024', '橫向 · 1536 × 1024', 'Landscape · 1536 × 1024'],
   portrait: ['竖版 · 1024 × 1536', '直向 · 1024 × 1536', 'Portrait · 1024 × 1536'],
   sizeNote: ['具体支持的尺寸由生图模型决定；不确定时选「自动」。', '實際支援的尺寸取決於圖像模型；不確定時請選「自動」。', 'The model determines which dimensions it accepts. Choose Auto if unsure.'],
+  backgroundRecovery: ['后台取回图片', '背景取回圖片', 'Recover images in background'],
+  backgroundRecoveryNote: [
+    '允许你的 HTTPS Magpie 网关暂存生成结果约 1 小时。仅限生图和整图编辑，不支持时沿用直连，涂鸦蒙版与聊天正文不暂存。',
+    '允許你的 HTTPS Magpie 閘道暫存生成結果約 1 小時。僅限生成與整圖編輯，不支援時沿用直連，塗鴉遮罩與聊天正文不暫存。',
+    'Your HTTPS Magpie gateway may retain generated images for about one hour. Unsupported gateways use the direct connection. Masked edits and chat text are not stored.',
+  ],
   thinking: ['生图思考档位', '圖像生成思考檔位', 'Image reasoning level'],
   modelDefault: ['模型默认', '模型預設', 'Model default'],
   noThinkingOptions: ['该模型没有已确认可设置的思考档位。不会沿用聊天的 effort。', '此模型沒有已確認可設定的思考檔位。不會沿用聊天的 effort。', 'No configurable reasoning level has been verified for this image model. Chat effort is not reused.'],

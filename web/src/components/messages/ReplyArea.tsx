@@ -149,8 +149,8 @@ export const ReplyArea = memo(function ReplyArea({
           </span>
           <span className={clsx(styles.titleText, running && styles.shimmer)}>{title}</span>
           {count !== null ? <span className={styles.elapsed}>{t('messageThinkElapsed', { count })}</span> : null}
-          {running && !open && liveStatus ? <span className={styles.liveStatus} data-turn-live-state>{liveStatus}</span> :
-            !open && publicStatus ? <span className={styles.liveStatus} data-response-public-status>{publicStatus}</span> :
+          {running && !open && liveStatus ? <span className={styles.liveStatus} data-turn-live-state>{liveStatus}</span> : null}
+          {publicStatus ? <span className={styles.publicStatus} title={publicStatus} data-response-public-status>{publicStatus}</span> :
             preview ? <span className={styles.preview} data-testid="thinking-preview">{preview}</span> : null}
           <span className={styles.chevron}>
             {open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}

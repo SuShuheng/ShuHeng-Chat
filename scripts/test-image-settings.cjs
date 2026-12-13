@@ -91,6 +91,15 @@ const sizes = [
       }
       await page.goto(origin)
       let section=await enter()
+      const recover=section.getByRole('switch',{name:'后台取回图片'})
+      assert.equal(await recover.isChecked(),false)
+      if(out&&['iPhone','iPad'].includes(label)){
+        await recover.scrollIntoViewIfNeeded()
+        await page.screenshot({path:path.join(out,'ImageBackgroundRecovery-'+label+'.png')})
+      }
+      await recover.check()
+      assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('chat-demo:image-generation-v1')).backgroundRecovery),true)
+      await recover.uncheck()
       let picker=section.getByLabel('生图模型',{exact:true})
       let resolution=section.getByLabel('默认分辨率')
       assert.equal(await picker.inputValue(),'codex/gpt-image-2')
@@ -110,7 +119,7 @@ const sizes = [
       assert.equal(await picker.inputValue(),'other-provider/image-model')
       assert.match(await picker.locator('option:checked').innerText(),/未在本次目录中验证/)
       const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('chat-demo:image-generation-v1')))
-      assert.deepEqual(saved,{model:'other-provider/image-model',size:'1536x1024'})
+      assert.deepEqual(saved,{model:'other-provider/image-model',size:'1536x1024',backgroundRecovery:false})
       assert.equal(await page.evaluate(()=>window.imageOps.filter(op=>op==='magpieImageModels').length),1)
       await page.reload()
       section=await enter()

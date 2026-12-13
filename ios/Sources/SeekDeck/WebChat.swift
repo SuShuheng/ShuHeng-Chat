@@ -562,7 +562,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
             }
             if op == "magpieImageAck" { replyHandler(DeckImageWork.shared.acknowledge(id: id), nil) }
             else if op == "magpieImageCancel" { replyHandler(DeckImageWork.shared.interrupt(id: id), nil) }
-            else { replyHandler(DeckImageWork.shared.poll(id: id), nil) }
+            else { replyHandler(DeckImageWork.shared.poll(id: id, connection: modelConnections.get("magpie"), session: network), nil) }
         case "magpieImageRun" where obj["jobId"] != nil:
             guard let id = obj["jobId"] as? String, DeckImageJournal.validID(id) else {
                 replyHandler(nil, "image-invalid"); return

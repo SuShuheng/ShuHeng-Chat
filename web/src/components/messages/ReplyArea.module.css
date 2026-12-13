@@ -115,6 +115,7 @@
 
 .elapsed,
 .preview,
+.publicStatus,
 .liveStatus {
   margin-inline-end: 7px;
   font: var(--dsw-font-markdown-small);
@@ -130,7 +131,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-.preview {
+.publicStatus {
+  margin-inline-start: auto;
+}
+
+.preview,
+.publicStatus {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;

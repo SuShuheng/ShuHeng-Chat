@@ -57,6 +57,43 @@ import Foundation
         reserved = try journal.claim("corrupt")
         let corrupt = try journal.poll("corrupt", active: false)
         assert(!reserved && corrupt["state"] as? String == "unknown")
-        print("PASS native image journal: restart, durable result, partial commit, cancel/refusal, ACK, duplicate suppression")
+        let remote = "img_0123456789abcdef01234567"
+        assert(DeckMagpieImageWire.validID(remote))
+        assert(!DeckMagpieImageWire.validID(remote+"\n"))
+        reserved = try journal.claim("magpie-pending")
+        assert(reserved)
+        let expires = Date().addingTimeInterval(3600)
+        try journal.rememberRemote("magpie-pending",remoteID:remote,binding:"test-gateway-binding",count:2,expires:expires)
+        let restart=DeckImageJournal(directory:root)
+        let saved=restart.receipt("magpie-pending")
+        assert(saved?.phase == .pending && saved?.remoteID == remote && saved?.remoteCount == 2)
+        assert(saved?.remoteBinding == "test-gateway-binding" && saved?.remoteExpires == expires)
+        reserved = try restart.claim("magpie-pending")
+        assert(!reserved)
+        do {
+            try restart.rememberRemote("magpie-pending",remoteID:"another",binding:"test",count:1,expires:expires)
+            assertionFailure("Cannot replace accepted receipt")
+        } catch {}
+        try restart.fail("magpie-pending",code:"image-cancelled",uncertain:true)
+        assert(restart.receipt("magpie-pending")?.remoteID == nil)
+        let endpoint=URL(string:"https://gateway.example/prefix/mcp/magpie/image")!
+        let url="/prefix/mcp/magpie/image/files/0123456789abcdef0123456789abcdef.png?t=opaque"
+        assert(DeckMagpieImageWire.file(url,endpoint:endpoint)?.host == "gateway.example")
+        for bad in ["http://gateway.example"+url,"https://elsewhere.example"+url,
+                    "https://gateway.example:9443"+url,"https://na@gateway.example"+url,
+                    url+"#leak","https://gateway.example/v1/other.png",url.replacingOccurrences(of:"files",with:"files/%2e%2e")] {
+            assert(DeckMagpieImageWire.file(bad,endpoint:endpoint) == nil)
+        }
+        assert(DeckMagpieImageWire.acceptsSuccess([:]))
+        assert(DeckMagpieImageWire.acceptsSuccess(["isError":false]))
+        assert(!DeckMagpieImageWire.acceptsSuccess(["isError":true]))
+        for status in [408,425,429,502,503] { assert(DeckMagpieImageWire.retryableFileStatus(status)) }
+        assert(!DeckMagpieImageWire.retryableFileStatus(404))
+        let json = #"{"jsonrpc":"2.0","id":1,"result":{"isError":false,"_meta":{"usemagpie.ai/pending":"img_0123456789abcdef01234567"}}}"#
+        for payload in [json, "event: message\r\ndata: "+json+"\r\n\r\n"] {
+            assert((DeckMagpieImageWire.parse(Data(payload.utf8))?["_meta"] as? [String:String])?["usemagpie.ai/pending"] == remote)
+        }
+        assert(DeckMagpieImageWire.parse(Data(json.replacingOccurrences(of:"\"id\":1",with:"\"id\":2").utf8)) == nil)
+        print("PASS native image journal: restart, remote ticket, ACK, cancellation, duplicates, JSON/SSE, authorized file scope")
     }
 }

@@ -83,11 +83,16 @@ const server=http.createServer((req,res)=>{
                 {type:'response.output_item.added',output_index:0,item:{id:'reason-final',type:'reasoning'}},
                 {type:'response.reasoning_text.delta',output_index:0,item_id:'reason-final',delta:privateThought},
                 {type:'response.reasoning_summary_text.done',output_index:0,item_id:'reason-final',text:'已完成贴纸与代码排版。'},
-                {type:'response.output_text.delta',output_index:1,...(device.name==='iPhone'?{}:{item_id:'final'}),content_index:1,delta:'\n\n'+svg},
-                {type:'response.output_text.done',output_index:1,...(device.name==='iPhone'?{}:{item_id:'final'}),content_index:0,text:'正在排版的草稿'})
-              finish([{id:'reason-final',type:'reasoning',summary:[{type:'summary_text',text:'已完成贴纸与代码排版。'}],
+                {type:'response.output_text.delta',output_index:1,content_index:1,delta:'\n\n'+svg},
+                {type:'response.output_text.done',output_index:1,content_index:0,text:'正在排版的草稿'},
+                {type:'response.output_text.delta',output_index:3,...(device.name==='iPhone'?{item_id:'late-progress'}:{}),delta:'迟到标记的过程说明。'})
+              if(device.name==='Android')send({type:'response.output_text.delta',output_index:8,delta:'第二份临时草稿不得保留。'})
+              window.resolveFinalFixture=()=>finish([{id:'reason-final',type:'reasoning',summary:[{type:'summary_text',text:'已完成贴纸与代码排版。'}],
                 content:[{type:'reasoning_text',text:privateThought}]},
-                {id:'final',type:'message',role:'assistant',content:[part('贴纸和交互示例已完成。\n\n'+svg)]}])
+                {...msg('commentary-final',device.name==='iPhone'?'正在排版的草稿\n\n'+svg:'最终快照里的过程说明也不进正文。'),phase:'commentary'},
+                {...msg('final','贴纸和交互示例已完成。\n\n'+svg),phase:'final_answer'},
+                {id:'late-progress',type:'message',role:'assistant',phase:'commentary',...(device.name==='Android'&&{content:[part('迟到标记的过程说明。')]})},
+                ...(device.name==='Android'?[{...msg('final-two','第二个最终片段已经确认。'),phase:'final_answer'}]:[])])
             },35)
           }else{
             setTimeout(()=>{
@@ -100,7 +105,9 @@ const server=http.createServer((req,res)=>{
                   arguments:JSON.stringify({action:'generate',prompt:'Single simple sticker',n:1,size:'1:1'})}
                 send({type:'response.output_text.done',output_index:1,item_id:'intro',content_index:0,text:html},
                   {type:'response.output_item.added',output_index:2,item:{...call,arguments:''}},
-                {type:'response.function_call_arguments.delta',output_index:2,item_id:call.id,delta:call.arguments})
+                {type:'response.function_call_arguments.delta',output_index:2,item_id:call.id,delta:call.arguments},
+                  {type:'response.output_item.added',output_index:6,item:{...msg('commentary',''),phase:'commentary'}},
+                  {type:'response.output_text.delta',output_index:6,item_id:'commentary',delta:'这个过程说明不能写进正文。'})
                 if(device.name==='iPhone'){
                   finish([msg('intro',html.replace('离线卡片','已校正卡片'))])
                 }else{
@@ -129,6 +136,9 @@ const server=http.createServer((req,res)=>{
       await page.waitForFunction(()=>Boolean(window.releaseFixture))
       await page.evaluate(()=>window.releaseFixture())
       const body=reply.locator('.ds-assistant-message-main-content')
+      await page.waitForFunction(()=>Boolean(window.resolveFinalFixture))
+      assert.doesNotMatch(await reply.innerText(),/正在排版的草稿|迟到标记的过程说明|第二份临时草稿/)
+      await page.evaluate(()=>window.resolveFinalFixture())
       await body.getByText('贴纸和交互示例已完成。',{exact:true}).waitFor()
       await reply.locator('[data-final-images]').waitFor()
       assert.deepEqual(await page.evaluate(()=>[window.calls.length,window.imageCount]),[2,1])
@@ -148,6 +158,11 @@ const server=http.createServer((req,res)=>{
       if(out){fs.mkdirSync(out,{recursive:true});await page.screenshot({path:path.join(out,device.name+'-GPT-Responses.png')})}
       await reply.locator('[data-turn-process] > button').click()
       await reply.locator('[data-turn-tool=image]').waitFor()
+      await status.filter({hasText:'已完成贴纸与代码排版。'}).waitFor()
+      assert.ok(await status.evaluate(el=>el.getBoundingClientRect().width>0&&el.parentElement.scrollWidth<=el.parentElement.clientWidth+1))
+      assert.doesNotMatch(await body.innerText(),/过程说明|第二份临时草稿/)
+      if(device.name==='Android')await body.getByText('第二个最终片段已经确认。',{exact:true}).waitFor()
+      if(out)await page.screenshot({path:path.join(out,device.name+'-GPT-Responses-expanded.png')})
       assert.equal(await reply.locator('[data-turn-trace] [data-kind]').count(),0)
       assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
       await page.waitForFunction(async()=>{

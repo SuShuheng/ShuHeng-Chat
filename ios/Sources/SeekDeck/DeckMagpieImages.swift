@@ -56,8 +56,16 @@ enum DeckMagpieImages {
         // A single application POST only. A transport error after this point cannot prove that no generation occurred.
         let (status, bytes) = try await exchange(request, limit: maxReplyBytes, operation:request.url?.lastPathComponent == "edits" ? .imageEdit : .imageGenerate, using: session)
         guard status == 200 else { throw rejection(status) ?? Failure("image-outcome-uncertain") }
-        guard let body = try? JSONSerialization.jsonObject(with: bytes) as? JSON,
-              let results = body["data"] as? [JSON], !results.isEmpty else { throw Failure("image-result-unavailable") }
+        guard let body = try? JSONSerialization.jsonObject(with: bytes) as? JSON else { throw Failure("image-result-unavailable") }
+        return try decodeReply(body, count: count)
+    }
+
+    static func validImageResult(_ encoded:String) -> Bool {
+        autoreleasepool { decode(encoded,maximum:maxOutputBytes) != nil }
+    }
+
+    static func decodeReply(_ body: JSON, count: Int) throws -> JSON {
+        guard let results = body["data"] as? [JSON], !results.isEmpty else { throw Failure("image-result-unavailable") }
         var images: [JSON] = []
         for item in results.prefix(maxCount) {
             let image: Image? = autoreleasepool {
@@ -238,6 +246,25 @@ enum DeckMagpieImages {
         return (request, count)
     }
 
+    /// Validates the original request first; MCP has no mask argument.
+    static func mcpArguments(_ input: JSON, connection: ModelConnection) throws -> (JSON, Int)? {
+        guard input["mask"] == nil, input["region"] == nil else { return nil }
+        let (_, count) = try prepare(input, connection: connection)
+        var args: JSON = [
+            "model": input["model"] as? String ?? defaultModel,
+            "prompt": (input["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            "n": count,
+        ]
+        if let source = input["source"] as? String { args["reference_images"] = [source] }
+        if let size = input["size"] as? String {
+            if ["1K","2K","4K"].contains(size) { args["resolution"] = size }
+            else if size != "auto" { args["size"] = size }
+        }
+        if let bg = input["background"] as? String { args["background"] = bg }
+        if let complexity = input["complexity"] as? String { args["complexity"] = complexity }
+        return (args,count)
+    }
+
     private static func rejection(_ status: Int) -> Failure? {
         switch status {
         case 400, 405, 413, 415, 422: return Failure("image-rejected")
@@ -250,7 +277,7 @@ enum DeckMagpieImages {
         }
     }
 
-    private static func exchange(_ request: URLRequest, limit: Int, operation:DeckDiagnostics.Operation, using session: URLSession) async throws -> (Int, Data) {
+    static func exchange(_ request: URLRequest, limit: Int, operation:DeckDiagnostics.Operation, using session: URLSession) async throws -> (Int, Data) {
         do {
             let (stream, response) = try await DeckDiagnostics.network(operation,method:request.httpMethod.flatMap(DeckDiagnostics.Method.init(rawValue:))) { try await session.bytes(for:request) }
             // The shared session has an explicit NoRedirect delegate and no credential or cookie storage.

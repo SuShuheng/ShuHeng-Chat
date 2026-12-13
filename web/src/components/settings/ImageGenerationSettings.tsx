@@ -1,10 +1,12 @@
 import { SettingsDisclosure } from './SettingsDisclosure.js'
+import { SettingsSwitch } from './SettingsControls.js'
 import { SettingsSelect } from './SettingsSelect.js'
 import { useState } from 'react'
+import { isAndroid, isNative } from '../../services/api/nativeBridge.js'
 import { Button } from '../base/Button.js'
 import { listMagpieImages } from '../../services/models/magpieImageBridge.js'
 import {
-  DEFAULT_IMAGE_MODEL, IMAGE_SIZES, setImageModel, setImageResolution, useImageSettings, validImageModel,
+  DEFAULT_IMAGE_MODEL, IMAGE_SIZES, setImageBackgroundRecovery, setImageModel, setImageResolution, useImageSettings, validImageModel,
 } from '../../services/models/imageSettings.js'
 import { useImageSettingsLabels } from './imageSettingsLabels.js'
 import ui from './ModelSettings.module.css'
@@ -16,6 +18,7 @@ export const ImageGenerationSettings = () => {
   const t = useImageSettingsLabels()
   const model = useImageSettings(state => state.model)
   const size = useImageSettings(state => state.size)
+  const backgroundRecovery = useImageSettings(state => state.backgroundRecovery === true)
   const [directory, setDirectory] = useState<Model[]>([])
   const [manual, setManual] = useState('')
   const [status, setStatus] = useState<Status>()
@@ -94,5 +97,12 @@ export const ImageGenerationSettings = () => {
       <span className={ui.badge}>{t('modelDefault')}</span>
     </div>
     <p className={ui.detail}>{t('noThinkingOptions')}</p>
+    {isNative && !isAndroid && <div>
+      <label className={ui.row}><span>{t('backgroundRecovery')}</span>
+        <SettingsSwitch checked={backgroundRecovery}
+          onChange={event=>setImageBackgroundRecovery(event.target.checked)}/>
+      </label>
+      <p className={ui.detail}>{t('backgroundRecoveryNote')}</p>
+    </div>}
   </SettingsDisclosure>
 }

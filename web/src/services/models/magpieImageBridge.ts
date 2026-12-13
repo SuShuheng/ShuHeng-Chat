@@ -1,4 +1,5 @@
-import { isNative, sendNativeMessage, sendIOSChatOperation, saveYield, useNativeProvider } from '../api/nativeBridge.js'
+import { useImageSettings } from './imageSettings.js'
+import { isAndroid, isNative, sendNativeMessage, sendIOSChatOperation, saveYield, useNativeProvider } from '../api/nativeBridge.js'
 
 export type MagpieImageRequest = {
   model:string
@@ -120,6 +121,7 @@ export async function runMagpieImage(req: MagpieImageRequest, jobId?:string, sig
   }
   try {
     const result = await sendIOSChatOperation({ op:'magpieImageRun', ...(jobId&&{jobId}), model:req.model, prompt:req.prompt, n:req.n,
+      ...(!isAndroid && jobId && useImageSettings.getState().backgroundRecovery === true && {backgroundRecovery:true}),
       ...(req.size ? { size:req.size } : {}),
       ...(req.complexity && !req.model.toLowerCase().startsWith('codex/') ? { complexity:req.complexity } : {}),
       ...(req.background ? { background:req.background } : {}),

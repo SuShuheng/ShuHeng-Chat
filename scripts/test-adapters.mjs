@@ -74,8 +74,33 @@ for await (const ev of compatibleEvents('responses',events(
   'data: {"type":"response.reasoning_summary_text.delta","delta":"think"}\n\n',
   'data: {"type":"response.output_text.delta","delta":"done"}\n\n',
   'data: {"type":"response.completed"}\n\n'),signal,'model')) responseEvents.push(ev)
-assert.equal(responseEvents.filter(e=>e.type==='content_block_delta').length,2)
+assert.deepEqual(responseEvents.filter(e=>e.type==='response_summary').map(e=>e.summary),['think'])
+assert.deepEqual(responseEvents.filter(e=>e.type==='content_block_delta').map(e=>e.delta.text),['done'])
 assert.equal(responseEvents.at(-1).type,'message_stop')
+const unclassified=[]
+for await (const ev of compatibleEvents('responses',events(
+  'data: {"type":"response.output_text.delta","delta":"not a final answer"}\n\n',
+  'data: [DONE]\n\n'),signal,'codex/gpt-6.2')) unclassified.push(ev)
+assert.equal(unclassified.filter(e=>e.type==='content_block_delta').length,0)
+const revisedCommentary=[]
+for await (const ev of compatibleEvents('responses',events(
+  'data: {"type":"response.output_text.delta","output_index":0,"delta":"draft progress"}\n\n',
+  'data: {"type":"response.output_item.done","output_index":1,"item":{"id":"final","type":"message","phase":"final_answer","content":[{"type":"output_text","text":"the final"}]}}\n\n',
+  'data: {"type":"response.completed","response":{"output":[{"id":"process","type":"message","phase":"commentary","content":[{"type":"output_text","text":"revised progress"}]},{"id":"final","type":"message","phase":"final_answer","content":[{"type":"output_text","text":"the final"}]}]}}\n\n'),signal,'codex/gpt-6.2')) revisedCommentary.push(ev)
+assert.deepEqual(revisedCommentary.filter(e=>e.type==='content_block_delta').map(e=>e.delta.text),['the final'])
+const phaseOnlyFinal=[]
+for await (const ev of compatibleEvents('responses',events(
+  'data: {"type":"response.output_text.delta","output_index":0,"delta":"A"}\n\n',
+  'data: {"type":"response.output_text.delta","output_index":1,"delta":"draft progress"}\n\n',
+  'data: {"type":"response.completed","response":{"output":[{"id":"a","type":"message","phase":"final_answer"},{"id":"process","type":"message","phase":"commentary","content":[{"type":"output_text","text":"revised progress"}]},{"id":"b","type":"message","phase":"final_answer","content":[{"type":"output_text","text":"B"}]}]}}\n\n'),signal,'codex/gpt-6.2')) phaseOnlyFinal.push(ev)
+assert.deepEqual(phaseOnlyFinal.filter(e=>e.type==='content_block_delta').map(e=>e.delta.text),['A\n\nB'])
+const reindexedPhaseOnly=[]
+for await (const ev of compatibleEvents('responses',events(
+  'data: {"type":"response.output_text.delta","output_index":0,"delta":"progress"}\n\n',
+  'data: {"type":"response.output_text.delta","output_index":1,"delta":"A"}\n\n',
+  'data: {"type":"response.output_text.delta","output_index":2,"delta":"B"}\n\n',
+  'data: {"type":"response.completed","response":{"output":[{"id":"a","type":"message","phase":"final_answer"},{"id":"process","type":"message","phase":"commentary","content":[{"type":"output_text","text":"progress"}]},{"id":"b","type":"message","phase":"final_answer","content":[{"type":"output_text","text":"B"}]}]}}\n\n'),signal,'codex/gpt-6.2')) reindexedPhaseOnly.push(ev)
+assert.deepEqual(reindexedPhaseOnly.filter(e=>e.type==='content_block_delta').map(e=>e.delta.text),['A\n\nB'])
 let raw=[]
 for await (const e of readServerSentEvents(events('event: message_stop\r\n','data: {"type":"message_stop"}\r\n\r\n'))) raw.push(e)
 assert.equal(raw[0].event,'message_stop')
