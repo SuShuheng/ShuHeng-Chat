@@ -6,6 +6,7 @@ const http = require('node:http')
 const path = require('node:path')
 const [root, executablePath, out] = process.argv.slice(2)
 const visionHistory = process.env.IMAGE_CHAT_VISION === '1'
+const android = process.env.IMAGE_CHAT_ANDROID === '1'
 const mime = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.png':'image/png', '.svg':'image/svg+xml', '.woff2':'font/woff2' }
 const server = http.createServer((req,res) => {
   try {
@@ -29,7 +30,8 @@ const server = http.createServer((req,res) => {
    page.on('pageerror',e=>errors.push(e.message))
    await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
    await installTurnTitleFixture(page, '图片验收')
-   await page.addInitScript(({format,visionHistory})=>{
+   await page.addInitScript(({format,visionHistory,android})=>{
+    window.seekDeckAndroid=android
     const target=format==='messages'&&!visionHistory?'deepseek':'other'
     const model=target==='deepseek'?'deepseek-v4-pro':'test/chat'
     const bd={connectionId:target,modelId:model}
@@ -110,7 +112,7 @@ const server = http.createServer((req,res) => {
       },35)
       return true
     }}}}
-   },{format,visionHistory})
+   },{format,visionHistory,android})
    await page.goto(origin)
    const composer=page.locator('textarea:visible').first()
    const send=async t=>{await composer.fill(t);await composer.press('Enter')}
@@ -207,8 +209,46 @@ const server = http.createServer((req,res) => {
    assert.equal(unknown.n,8,'an uncertain dispatch must not be repeated')
    assert.equal(unknown.last.available,false)
    assert.equal(unknown.last.recovery,true)
+   // A new explicit paid request must still reach the planner in the same chat.
+   // The fixture selects a tool for this follow-up only if it receives the intent marker.
+   await send('再生成一套灯笼贴纸。')
+   await page.getByText('对话模型已为你完成图像任务。',{exact:true}).nth(6).waitFor()
+   assert.equal(await page.evaluate(()=>window.images.length),9)
+   await send('Now please generate another set of cloud stickers.')
+   await page.getByText('对话模型已为你完成图像任务。',{exact:true}).nth(7).waitFor()
+   assert.equal(await page.evaluate(()=>window.images.length),10)
+   await send('请不要再生成贴纸。')
+   await page.getByText('这是普通回复。',{exact:true}).nth(3).waitFor()
+   assert.equal(await page.evaluate(()=>window.images.length),10,'a negative request is not given an explicit image marker')
+   await send('再生成一套灯笼贴纸需要多少钱？')
+   await page.getByText('这是普通回复。',{exact:true}).nth(4).waitFor()
+   assert.equal(await page.evaluate(()=>window.images.length),10,'a pricing question is not given an explicit image marker')
+   let ordinaryCount=5
+   for (const prompt of [
+     '再生成一套灯笼贴纸的方案，不要真的生成。',
+     '重新画一张贴纸，但别调用工具。',
+     "Now generate another sticker only if it's free.",
+     'Generate another list of sticker ideas.',
+     "Generate another sticker if it's free.",
+     'Generate another sticker prompt.',
+     '再生成一张海报的方案。',
+     'Now generate another sticker idea.',
+     '再生成一套灯笼贴纸的创意文案。',
+     "Now generate another sticker only when it's free.",
+   ]) {
+     await send(prompt)
+     await page.waitForFunction(p=>JSON.stringify(window.chat.at(-1)?.body).includes(p),prompt)
+     await page.getByText('这是普通回复。',{exact:true}).nth(ordinaryCount++).waitFor()
+     const recent=await page.evaluate(()=>window.chat.at(-1))
+     assert.equal(recent.available,false,'non-executable continuation never exposes a paid tool')
+     assert(!JSON.stringify(recent.body).includes('User explicitly requests'))
+   }
+   assert.equal(await page.evaluate(()=>window.images.length),10)
+   await send('再生成一套灯笼贴纸。')
+   await page.getByText('对话模型已为你完成图像任务。',{exact:true}).nth(8).waitFor()
+   assert.equal(await page.evaluate(()=>window.images.length),11,'a fresh message with identical wording is eligible again')
    assert.deepEqual(errors,[])
-   console.log('PASS '+format+': tool wire/stream, guard, count, image context, usage and edit dimensions; vision gated by model')
+   console.log('PASS '+(android?'Android':'iOS')+' '+format+': tool wire/stream, guard, count, image context, usage and edit dimensions; vision gated by model')
    await page.close()
   }
  } finally {if(browser)await browser.close();server.close()}

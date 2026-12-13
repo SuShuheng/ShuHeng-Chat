@@ -1,3 +1,5 @@
+import {useId} from 'react'
+import {BillingAxis,billingScale} from './BillingCharts.js'
 import type {BillingCopy} from './BillingSettings.js'
 
 export type StackPart = {model:string; amount:number|undefined; tokens:number|undefined; usd:number|undefined; calls:number}
@@ -5,12 +7,12 @@ export type StackDay = {day:string; parts:StackPart[]}
 type Props = {
   days:StackDay[]; selectedDay:string; selectedModel:string; pagePartial:boolean; c:BillingCopy
   color:(model:string)=>string; modelName:(model:string)=>string
-  amount:(v:number|undefined)=>string; tokens:(v:number|undefined)=>string; cost:(v:number|undefined)=>string
+  axisValue:(v:number)=>string; amount:(v:number|undefined)=>string; tokens:(v:number|undefined)=>string; cost:(v:number|undefined)=>string
   count:(v:number)=>string; percent:(v:number)=>string
   choose:(day:string,model:string)=>void; viewRequests:(day:string,model:string)=>void
 }
 
-const COLORS=['#4c8df5','#ef963d','#42b9a7','#aa86ed','#f36e91','#65b9ed','#89bf48','#da71d3','#d4ad30','#8c9fdb','#ed8065','#59b7ce','#91a656']
+const COLORS=['#6576ee','#df8546','#13a18f','#a16bd4','#d7678c','#25a2d4','#86a441','#c260af','#b28328','#7e94e0','#d77459','#13a4b6','#679674']
 export function billingPalette(models:string[]) {
   const used=new Set<number>()
   return new Map([...models].sort().map(model=>{
@@ -25,17 +27,18 @@ export function billingPalette(models:string[]) {
   }))
 }
 
-export function BillingStacked({days,selectedDay,selectedModel,pagePartial,c,color,modelName,amount,tokens,cost,count,percent,choose,viewRequests}:Props) {
+export function BillingStacked({days,selectedDay,selectedModel,pagePartial,c,color,modelName,axisValue,amount,tokens,cost,count,percent,choose,viewRequests}:Props) {
   const W=640,H=180,top=19,bottom=154,left=26,right=614
   const columnDays=days.map(entry=>{
     const total=entry.parts.reduce((sum,p)=>sum+(p.amount??0),0)
     return {...entry,total,missing:entry.parts.some(p=>p.amount===undefined)}
   })
   const max=Math.max(0,...columnDays.map(entry=>entry.total))
-  const plotMax=max||1
+  const clipID=useId()
+  const plotMax=billingScale(max)||1
   const step=(right-left)/Math.max(columnDays.length-1,1)
   const x=(i:number)=>columnDays.length===1?(left+right)/2:left+step*i
-  const width=Math.min(42,step*.6)
+  const width=Math.min(62,step*.55)
   // Default to a useful day, without applying an implicit filter to the ledger.
   const day=columnDays.find(entry=>entry.day===selectedDay)??columnDays.at(-1)
   const active=selectedDay===day?.day?day?.parts.find(part=>part.model===selectedModel):undefined
@@ -44,6 +47,8 @@ export function BillingStacked({days,selectedDay,selectedModel,pagePartial,c,col
       <span>{columnDays.at(0)?.day}{columnDays.length>1?' → '+columnDays.at(-1)?.day:''}</span>
       <strong>{columnDays.some(entry=>entry.parts.some(p=>p.amount!==undefined))?c.peak+' '+amount(max):c.unknown}</strong>
     </div>
+    <div className="bill-chart-frame">
+    <BillingAxis max={max?plotMax:0} format={axisValue} top={top/H*100} bottom={bottom/H*100}/>
     <div className="bill-trend-scroll">
       <div className="bill-trend-canvas" style={{minInlineSize:(columnDays.length*44)+'px'}}>
         <div className="bill-trend-plot">
@@ -51,7 +56,12 @@ export function BillingStacked({days,selectedDay,selectedModel,pagePartial,c,col
             {[top,(top+bottom)/2,bottom].map(y=><line key={y} className="bill-gridline" x1={left} x2={right} y1={y} y2={y}/>)}
             {columnDays.map((entry,index)=>{
               let sum=0
+              const height=entry.total/plotMax*(bottom-top)
+              const clip=clipID+'-'+index
               return <g key={entry.day}>
+                {selectedDay===entry.day&&<line className="bill-chart-guide" x1={x(index)} x2={x(index)} y1={top} y2={bottom}/>}
+                <defs><clipPath id={clip}><rect x={x(index)-width/2} y={bottom-height} width={width} height={height} rx={Math.min(7,width/3,height/2)}/></clipPath></defs>
+                <g clipPath={'url(#'+clip+')'}>
                 {entry.parts.map(part=>{
                   if(part.amount===undefined||part.amount<=0)return null
                   const h=part.amount/plotMax*(bottom-top)
@@ -66,6 +76,7 @@ export function BillingStacked({days,selectedDay,selectedModel,pagePartial,c,col
                     <title>{entry.day} · {modelName(part.model)} · {amount(part.amount)}</title>
                   </rect>
                 })}
+                </g>
               </g>
             })}
           </svg>
@@ -76,7 +87,7 @@ export function BillingStacked({days,selectedDay,selectedModel,pagePartial,c,col
             style={{left:(100*x(index)/W)+'%'}} onClick={()=>choose(entry.day,'')}>{entry.day.slice(5)}{entry.missing?'*':''}</button>)}
         </div>
       </div>
-    </div>
+    </div></div>
     {day&&<div className="bill-stack-day">
       <header><strong>{day.day}</strong><span>{c.stackDayCaption}</span></header>
       {(day.missing||pagePartial)&&<p className="bill-note">{c.stackScope}</p>}

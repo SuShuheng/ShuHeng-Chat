@@ -23,6 +23,7 @@ export type BillingPage = {
   summary?: BillingSummary
   received: number
   dropped: boolean
+  total?: number
 }
 
 const object = (value: unknown): Record<string, unknown> | undefined =>
@@ -60,6 +61,7 @@ export function parseMagpieBilling(raw: unknown, offset = 0): BillingPage {
     if(summary.unpriced===undefined||(calls>0&&summary.unpriced===calls))delete summary.costUsd
     return {status:'available',rows:[],quotas,hasMore:false,summary,received:0,dropped:false}
   }
+  if (status === 'available' && (!Array.isArray(value.rows) || typeof value.hasMore !== 'boolean')) return offline()
   const received = Array.isArray(value.rows) ? value.rows.length : 0
   const rows = Array.isArray(value.rows) ? value.rows.slice(0, billingPageSize).flatMap((raw): BillingRow[] => {
     const row = object(raw)
@@ -73,7 +75,7 @@ export function parseMagpieBilling(raw: unknown, offset = 0): BillingPage {
   const nextOffset = value.hasMore === true && expectedOffset < maxBillingOffset &&
     (value.nextOffset === undefined || value.nextOffset === expectedOffset) ? expectedOffset : undefined
   return {status, reason, rows, quotas, received, hasMore: value.hasMore === true, nextOffset,
-    dropped: value.partial === true || rows.length < received}
+    total: billingNumber(value.total, true), dropped: value.partial === true || rows.length < received}
 }
 
 export async function getMagpieBilling(period: BillingPeriod, offset: number): Promise<BillingPage> {
@@ -108,7 +110,40 @@ export const groupBillingRows = (rows: BillingRow[], identity: (row: BillingRow)
   return groups
 }
 
+// Only native-confirmed, complete, first-page emptiness represents zero usage.
+export const emptyBillingPeriod = (page: BillingPage | null, offset = 0) =>
+  offset === 0 && page?.status === 'available' && !page.summary &&
+  page.received === 0 && !page.rows.length && !page.hasMore && !page.dropped
+
 export const knownCost = (rows: BillingRow[]) => {
   const priced = rows.filter(row => row.costUsd !== undefined)
   return {value: priced.length ? billingNumber(priced.reduce((sum,row)=>sum + row.costUsd!,0)) : undefined, count: priced.length}
+}
+
+// Read one logical result set, without fetching in parallel or retaining any
+// raw ledger response. Never mix a new credential or changed totals into it.
+export async function getMagpieBillingHistory(period:BillingPeriod, isCurrent:()=>boolean,
+  onPage:(page:BillingPage)=>void):Promise<BillingPage|null> {
+  let page=await getMagpieBilling(period,0)
+  if(!isCurrent())return null
+  if(page.status!=='available'||page.summary)return page
+  const rows=page.rows.slice()
+  let received=page.received, dropped=page.dropped
+  const total=page.total
+  while(page.nextOffset!==undefined){
+    onPage({...page,rows:rows.slice(),received,dropped,nextOffset:undefined})
+    const next=await getMagpieBilling(period,page.nextOffset)
+    if(!isCurrent())return null
+    // A privilege error discards the whole dataset, not just the current page.
+    if(next.status!=='available'){
+      if(next.reason!=='transient')return next
+      return {...page,rows,received,dropped:true,nextOffset:undefined}
+    }
+    if(next.summary||next.total!==total)return {...page,rows,received,dropped:true,nextOffset:undefined}
+    rows.push(...next.rows)
+    received+=next.received
+    dropped ||= next.dropped
+    page=next
+  }
+  return {...page,rows,received,dropped}
 }

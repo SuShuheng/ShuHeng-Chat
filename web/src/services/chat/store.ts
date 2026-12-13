@@ -6,7 +6,7 @@ import { requestTurnTitle } from './turnTitle.js'
 import { diagnosticFeature, trackDiagnostic } from "../diagnosticActions.js"
 import { getImageSettings } from '../models/imageSettings.js'
 import { acknowledgeMagpieImage, cancelMagpieImage, isDurableImageEnabled, MagpieImageError, recoverMagpieImage, runMagpieImage } from '../models/magpieImageBridge.js'
-import { allGeneratedImages, imageBatches, classifyImageIntent, hasImageCommand, stripImageCommand, isImageMaskRegion, explicitImageSize, IMAGE_TOOL, IMAGE_TOOL_NAME, resolveImageCall, type ImageAsset, type ImageJob, type ImageJobRequest, type ImageMaskRegion, type ImageSource } from './imageJobs.js'
+import { allGeneratedImages, imageBatches, classifyImageIntent, imageGenerationFollowUp, hasImageCommand, stripImageCommand, isImageMaskRegion, explicitImageSize, IMAGE_TOOL, IMAGE_TOOL_NAME, resolveImageCall, type ImageAsset, type ImageJob, type ImageJobRequest, type ImageMaskRegion, type ImageSource } from './imageJobs.js'
 import { buildImageHistorySources, exactHistoryImageReference, imageSourceMetadata } from './imageHistorySources.js'
 import { buildImageNarrationMessages, imageFinalSelectionInstruction, imageNarrationInstruction } from './imageToolNarration.js'
 import { captureAppTool, completeToolInput, getFinalImageCall, latestBatchSelection, SELECT_IMAGES_TOOL,
@@ -957,7 +957,7 @@ export const sendMessage = (targetSessionId: string | null) => {
   persist(sessionId)
   clearSentDraft(targetSessionId)
   const preparedPDFs = new Map(files.flatMap(file=>file.preparedPDF ? [[file.id,file.preparedPDF] as const] : []))
-  void streamReply(sessionId, reply, { history, question, preparedPDFs })
+  void streamReply(sessionId, reply, { history, question, preparedPDFs, freshUserTurn:true })
   runNewTurnTitle(sessionId, question, reply.id)
   return true
 }
@@ -1317,7 +1317,7 @@ export const editMessage = (sessionId: string, messageId: string, content: strin
     updatedAt: Date.now(),
   }))
   persist(sessionId)
-  void streamReply(sessionId, reply, { history: path.slice(0, index), question })
+  void streamReply(sessionId, reply, { history: path.slice(0, index), question, freshUserTurn:true })
   runNewTurnTitle(sessionId, question, reply.id)
   return true
 }
@@ -1361,7 +1361,7 @@ export const retryUpload = (sessionId: string, messageId: string) => {
   void streamReply(sessionId, reply, { history: path.slice(0, index - 1), question })
 }
 
-type Request = { preparedPDFs?:VisionInputs; history: Message[]; question: UserMessage; prefix?: AssistantMessage; imageEdit?:ImageJobRequest; imageParent?:string }
+type Request = { freshUserTurn?:true; preparedPDFs?:VisionInputs; history: Message[]; question: UserMessage; prefix?: AssistantMessage; imageEdit?:ImageJobRequest; imageParent?:string }
 
 /**
  * 将 serverId 写回所有引用同一附件的消息。传入 null 会清除超限旧图的 ID，触发补传。
@@ -1628,7 +1628,9 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
   const imageIntent = request.prefix ? undefined : classifyImageIntent(request.question.content)
   const explicitImage = !request.prefix && (hasImageCommand(request.question.content) || Boolean(request.imageEdit))
   const justImageLabel = /^[\s“”‘’「」『』"'。，、.!?！？]*[图圖]像生成[\s“”‘’「」『』"'。，、.!?！？]*$/u.test(request.question.content)
-  const allowImageTool = Boolean(!request.prefix && !justImageLabel && isNative &&
+  const imageFollowUp = imageGenerationFollowUp(request.question.content)
+  const allowImageTool = Boolean(!request.prefix && !justImageLabel &&
+    (explicitImage || imageFollowUp!=='non-executable') && isNative &&
     useModelCatalog.getState().connections.some(item=>item.kind==='magpie'&&item.hasKey))
   const searchPlan = resolveSearchPlan(useSearchRouting.getState(), useModelCatalog.getState().connections,
     {connectionId:resolved?.connectionId,official:mode==='official',model}, native?.officialKeyReady===true)
@@ -1824,8 +1826,10 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
         reply = { ...reply, latestReminder }
         updateReply(sessionId, reply)
         persist(sessionId)
-        const payloadQuestion = explicitImage ? {...prepared.question,content:
-          '[User explicitly requests using the image tool for this turn. Interpret the request, refine its prompt, and ask if essential information is missing.]\n'+promptText}
+        const allowThisImageCall=toolBudget.remaining()>0 && canRepairImage() && (successfulImageCalls===0 || multipleImagesAuthorized)
+        const explicitFollowUp = request.freshUserTurn && successfulImageCalls===0 && imageFollowUp==='requested'
+        const payloadQuestion = allowImageTool && (explicitImage || (allowThisImageCall && explicitFollowUp)) ? {...prepared.question,content:
+          '[User explicitly requests using the image tool for this turn. Interpret the latest request as a new image task, even if an earlier turn already delivered an image. Refine the tool prompt; ask if essential information is missing.]\n'+promptText}
           : prepared.question
         // Do not replay old official image file_ids as pixels to a text-only model.
         const stripUndecodable = (user:UserMessage):UserMessage => isNative && !visual ?
@@ -1868,7 +1872,6 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
             (request.imageEdit?' Use edit on pinned image #1. Do not change the target. Visible strokes, if any, mark the intended edit region; preserve the rest.':'')+
             ' '+imageSourceMetadata(imageSources,promptText)
           : ''
-        const allowThisImageCall=toolBudget.remaining()>0 && canRepairImage() && (successfulImageCalls===0 || multipleImagesAuthorized)
         const allowThisSearchCall=toolBudget.remaining()>0 && agentSearch && searchAvailable
         const allowImageSelection=candidateCount>1
         const applicationFeedback = [...toolFeedback,...imageFeedback.map(f=>f.report)].filter(Boolean)

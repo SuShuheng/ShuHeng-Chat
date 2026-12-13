@@ -80,7 +80,8 @@ enum DeckProviderBudget {
             if !Billing.scoped(limit) || !Billing.reviewedGateway(identity) {
                 return offset == 0 ? Billing.summary(identity, period: period, quotas: quotas) : Billing.unavailable("unscoped")
             }
-            page.queryItems = [URLQueryItem(name: "period", value: Billing.gatewayPeriod(period)), URLQueryItem(name: "offset", value: String(offset)),
+            let wirePeriod = Billing.gatewayPeriod(period, identity: identity)
+            page.queryItems = [URLQueryItem(name: "period", value: wirePeriod), URLQueryItem(name: "offset", value: String(offset)),
                                URLQueryItem(name: "limit", value: String(Billing.limit))]
             guard let url = page.url else { return Billing.unavailable("unavailable", quotas: quotas) }
             let read = try await fetch(url, key: key, timeout: 12, operation: .magpieBillingRead, using: session)
@@ -91,7 +92,7 @@ enum DeckProviderBudget {
             guard checked.code == 200, let checkedLimit = checked.content as? JSON, Billing.scoped(checkedLimit) else {
                 return Billing.unavailable("unscoped", quotas: quotas)
             }
-            return Billing.page(body, period: period, offset: offset, quotas: Billing.quotas(checkedLimit, model: model))
+            return Billing.page(body, period: period, offset: offset, quotas: Billing.quotas(checkedLimit, model: model), wirePeriod: wirePeriod)
         } catch let error as URLError where [.timedOut, .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost].contains(error.code) {
             return Billing.unavailable("transient", quotas: quotas)
         } catch { return Billing.unavailable("unavailable", quotas: quotas) }

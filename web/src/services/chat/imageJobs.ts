@@ -45,21 +45,34 @@ export const IMAGE_COMMAND = '/图像生成'
 const slashPattern = /^\s*\/(?:图像生成|圖像生成)(?=\s|[:：]|$)[\s:：]*/u
 export const hasImageCommand = (input: string) => slashPattern.test(input)
 export const stripImageCommand = (input: string) => input.replace(slashPattern, '')
+const stripImagePoliteness = (clause:string) => clause.replace(/^(?:小八[，,：:\s]*|请(?:你)?|麻烦(?:你)?|帮我|给我|替我|please\s+|(?:could|can|would)\s+you\s+|(?:I want you to|I'd like you to)\s+|(?:幫我|請(?:你)?|給我))+/iu,'').trim()
 const explicitImageIntent = (input:string): ImageIntent | undefined => {
   const text = input.trim().slice(0,16000)
   if (hasImageCommand(text)) return 'manual'
   const clause = text.split(/[\n。！？；.!?;]/u,1)[0].trim()
   if (!clause || /^(?:[“"'>]|例如|比如|如果|假如|不要|不用|先别|先別|先不|能否支持|是否支持|如何|怎么|介绍|解释|分析|描述|识别|参考案例|for example|if |do not |don't |how |why |describe |analy[sz]e |explain )/iu.test(clause)) return
   if (/提示[词詞]|prompt(?:s)?\s+(?:to|for)|(?:a|the)\s+(?:prompt|guide)\b|教程|怎么用|如何使用/iu.test(clause)) return
-  const short = clause.replace(/^(?:小八[，,：:\s]*|请(?:你)?|麻烦(?:你)?|帮我|给我|替我|please\s+|(?:could|can|would)\s+you\s+|(?:I want you to|I'd like you to)\s+|(?:幫我|請(?:你)?|給我))+/iu,'').trim()
+  const short = stripImagePoliteness(clause)
   if (/^(?:(?:把|将|將|给|給)(?:这|這|那|图|圖|上|第|原|刚|剛|选|選|附件|图片|圖片).{0,72}(?:改|修|换|換|去掉|删除|刪除|添加|加上|调|調|扩|擴|裁|压|壓|变|變)|[编辑編輯修改重绘重繪]{2}(?:这|這|图|圖|原|那|上|第|刚|剛|一|下|附件|选|選)|(?:edit|modify|retouch|redraw|recolor|crop|resize)\s+(?:this|that|the|image|photo|picture)|(?:change|replace|remove|add)\b.+\b(?:image|photo|picture|background)\b)/iu.test(short)) return 'edit'
   if (/^(?:把|将|將|给|給|用|编辑|編輯|修改|重绘|重繪).{0,80}(?:改成|改為|改为|去掉|删除|刪除|换成|換成|加上|调亮|調亮|裁剪|扩图|擴圖|抠图|摳圖|调色|調色)/u.test(short) &&
       hasHistoryImageReference(short,[])) return 'edit'
   if (/^(?:生[图圖]|画|畫|绘制|繪製|出[图圖]|做.{0,5}[图圖]|(?:生成|创[建作]|創[建作]|制作|製作|设计|設計).{0,44}(?:张|張|幅|[图圖]|贴纸|貼紙|插画|插畫|海报|海報|壁纸|壁紙|[图圖]标|[图圖]標)|(?:generate|create|draw|make|illustrate|render|design)\b.{0,95}\b(?:images?|pictures?|photos?|illustrations?|stickers?|posters?|wallpapers?|icons?|logo|logos)\b)/iu.test(short)) return 'generate'
   if (/^基[于於].{0,45}(?:生成|创建|創建|创作|創作|绘制|繪製|画|畫)/u.test(short)) return 'generate'
+  if (imageGenerationFollowUp(text)==='requested') return 'generate'
   return undefined
 }
 export const classifyImageIntent = explicitImageIntent
+/** The narrow follow-up form lets us distinguish a paid action from a question about it. */
+export const imageGenerationFollowUp = (input:string):'requested'|'non-executable'|undefined => {
+  const text=input.trim().slice(0,16000)
+  const first=stripImagePoliteness(text.split(/[\n。！；.!;]/u,1)[0]).replace(/^(?:now|again)\s+/iu,'')
+  const request = /^(?:再(?:次)?|重新|继续|繼續|接着|接著)(?:帮我|幫我|给我|給我)?\s*(?:生成|制作|製作|创作|創作|绘制|繪製|画|畫).{0,44}(?:贴纸|貼紙|插画|插畫|海报|海報|壁纸|壁紙|头像|頭像|图标|圖標|图像|圖像|图片|圖片|照片|一[张張幅].{0,12}[图圖])/iu.test(first) ||
+    /^(?:please\s+)?(?:generate|create|draw|make|illustrate|design)\b.{0,72}\b(?:another|again)\b.{0,72}\b(?:images?|pictures?|photos?|illustrations?|stickers?|posters?|wallpapers?|icons?|logos?)\b/iu.test(first)
+  if (!request) return undefined
+  if (/[？?]|(?:能否|是否|可不可以|需不需要|多少钱|多少錢|会不会|會不會)|\b(?:how much|what if|can you|could you)\b/iu.test(first) ||
+      /(?:不要|不用|别|別|无需|無需)(?:真的?|实际|實際|立即|直接|再次|再|去|先|现在|現在|帮我|幫我|\s){0,4}(?:生成|生[图圖]|出[图圖]|[画畫]|(?:调用|調用)(?:.{0,8})工具)|如果|仅当|僅當|除非|提示[词詞]|教程|方案|计划|計劃|草案|创意|創意|文案|思路|\b(?:if|unless|only when|prompts?|ideas?|(?:do not|don't)\s+(?:actually\s+)?(?:generate|create|draw|call|use)|(?:description|list|guide)\s+(?:of|for|to))\b/iu.test(text)) return 'non-executable'
+  return 'requested'
+}
 export const validImageSize = (s:string) =>
   /^(?:auto|[124]K)$/i.test(s) || /^(?:[1-9]\d{0,2}:[1-9]\d{0,2}|[1-9]\d{1,3}x[1-9]\d{1,3})$/i.test(s)
 const dimensions = (input:string) => [...input.matchAll(/(\d{2,4})\s*[x×*]\s*(\d{2,4})/giu)].at(-1)

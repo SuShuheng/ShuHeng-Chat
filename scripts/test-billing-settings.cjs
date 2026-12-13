@@ -27,9 +27,10 @@ const devices = [
     for (const {label,phone,android,...options} of devices) {
       const page=await browser.newPage({...options,locale:'zh-CN',isMobile:true,hasTouch:true})
       const errors=[]
+      const themeDemo=process.env.BILLING_THEME_ONLY==='1'
       page.on('pageerror',error=>errors.push(String(error)))
       await page.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort())
-      await page.addInitScript(android => {
+      await page.addInitScript(({android, themeDemo}) => {
         if(android){window.seekDeckAndroid=true;window.seekDeckAndroidSmallestWidth=412}
         window.billingOps=[]
         window.billingRetryable=true
@@ -48,31 +49,49 @@ const devices = [
           if(msg.op==='location')return{status:'denied'}
           if(msg.op==='magpieBillingRead'){
             const quotas=[{label:'day',unit:'USD',limit:15,remaining:10,usedPercent:33,resetAt:Date.parse('2026-12-13T00:00:00Z')}]
+            if(themeDemo) {
+              const catalog=['codex/gpt-6-luna','deepseek/deepseek-v4-flash','anthropic/claude-sonnet','qwen/qwen-plus']
+              const parts=[[0,1],[0,3],[1,2],[0,1,2],[1,3],[0,1,2,3],[0,2,3]]
+              const volumes=[[3900,1500],[7100,1750],[4700,2100],[5600,1200,2600],[3300,1000],[7800,2100,3100,1250],[4200,2300,1400]]
+              const all=parts.flatMap((items,i)=>items.map((m,j)=>{
+                const n=volumes[i][j];return {model:catalog[m],day:'2026-12-'+String(i+7).padStart(2,'0'),
+                  input:Math.floor(n*.52),output:Math.floor(n*.36),cacheRead:Math.floor(n*.12),cacheWrite:0,
+                  costUsd:Math.round(n*(1+m*.2))/100000,status:200}
+              })).reverse()
+              const [a='',b='9999-12-31']=msg.period.includes('..')?msg.period.split('..'):[]
+              const rows=all.filter(r=>r.day>=a&&r.day<=b)
+              return {status:'available',rows,quotas,hasMore:false,total:rows.length}
+            }
+            if(window.emptyHistory) return {status:'available',rows:[],quotas,hasMore:false};
             if(window.summaryOnly) return {status:'available',rows:[],quotas,hasMore:false,
               summary:{calls:9,input:12,output:3,cacheRead:5,cacheWrite:0,costUsd:0.012,
                 ...(window.pricingCoverage==='missing'?{}:{unpriced:window.pricingCoverage==='all-missing'?9:2})}};
-            if(msg.period==='30d') return {status:'unavailable',reason:'unscoped',rows:[],quotas,hasMore:false}
-            if(msg.period==='today') {
-              await new Promise(r=>setTimeout(r,600))
-              return {status:'available',rows:[{model:'should-not-render',day:'2026-12-12',input:250,costUsd:0.3}],quotas,hasMore:false}
-            }
+            if(msg.period==='2026-10-01..2026-11-30') return {status:'available',rows:[
+              {model:'qwen/astral',day:'2026-10-01',input:120,output:31,cacheRead:10,cacheWrite:0,costUsd:0.015,status:200},
+              {model:'deepseek/deepseek-flash',day:'2026-11-30',input:250,output:100,cacheRead:0,cacheWrite:0,costUsd:0.004,status:200},
+            ],quotas,hasMore:false,total:2}
+            if(msg.period==='2026-09-01..2026-09-30') return {status:'available',rows:[],quotas,hasMore:false,total:0}
+            if(msg.period!=='all') return {status:'unavailable',reason:'unscoped',rows:[],quotas,hasMore:false}
             if(window.overviewFail && !msg.offset) return {status:'unavailable',reason:'transient',rows:[],quotas:[],hasMore:false}
-            if(msg.offset===50) return {status:'unavailable',reason:window.billingRetryable?'transient':'forbidden',rows:[],quotas,hasMore:false}
-            // Live inserts caused the last row from the first page to move to page two.
-            if(msg.offset===25) return {status:'available',rows:[
-              {model:'qwen/astral',day:'2026-12-11',input:100,output:50,cacheRead:25,costUsd:0.0025,status:200},
-              {model:'qwen/astral',day:'2026-12-11',input:900,output:150,costUsd:0.1},
-            ],quotas,hasMore:true,nextOffset:50}
+            if(msg.offset===25) {
+              if(window.billingRetryable===false)return {status:'unavailable',reason:'forbidden',rows:[],quotas:[],hasMore:false}
+              if(window.billingLaterFail)return {status:'unavailable',reason:'transient',rows:[],quotas:[],hasMore:false}
+              if(window.billingHistory) return {status:'available',rows:[
+                {model:'oldest-model',day:'2026-08-01',input:8,output:5,cacheRead:0,cacheWrite:0,costUsd:0.01,status:200},
+              ],quotas,hasMore:false,total:5}
+              return {status:'available',rows:[],quotas,hasMore:false,total:4}
+            }
             return {status:'available',rows:[
               {model:'qwen/astral',day:'2026-12-11',input:100,output:50,cacheRead:25,costUsd:0.0025,status:200,headers:'leaked-headers'},
               {model:'deepseek/deepseek-flash',day:'2026-12-10',input:250,output:100,cacheRead:0,cacheWrite:3,costUsd:0.0035,status:200},
               {model:'hidden.example/SECRET',day:'2026-12-10',status:499,input:25,output:5,cacheRead:10,cacheWrite:0,costUsd:0},
               {model:'must-not-render',day:'2026-02-31',input:999999},
-            ],quotas,hasMore:true,nextOffset:25}
+            ],quotas,hasMore:true,nextOffset:25,total:window.billingHistory?5:4}
           }
           return true
         }}}}
-      }, Boolean(android))
+      }, {android:Boolean(android), themeDemo})
+      if(themeDemo)await page.emulateMedia({colorScheme:label==='Android'?'dark':'light'})
       await page.goto(origin)
       const open = async () => {
         if(phone) await page.getByRole('button',{name:'打开边栏'}).click()
@@ -82,12 +101,119 @@ const devices = [
       }
       const ui = await open()
       page.setDefaultTimeout(8000)
+      if(themeDemo){
+        if(out) fs.mkdirSync(out,{recursive:true})
+        const scheme=label==='Android'?'dark':'light'
+        const shot=async(name)=>{if(out)await page.screenshot({path:path.join(out,label+'-'+name+'.png')})}
+        assert.equal(await ui.evaluate(el=>getComputedStyle(el).colorScheme),scheme)
+        assert.equal(await ui.locator('input[type=date]').count(),0)
+        await ui.getByRole('button',{name:'查看详细账单',exact:false}).waitFor()
+        await shot('Ledger-home')
+        await ui.getByRole('button',{name:'查看详细账单',exact:false}).click()
+        const report=page.locator('dialog.bill-report[open]')
+        const reportScroll=report.locator('.bill-report-scroll')
+        const stack=report.locator('.bill-stack')
+        const month=report.getByRole('button',{name:'时间范围',exact:true})
+        assert.equal(await report.evaluate(el=>getComputedStyle(el).colorScheme),scheme)
+        const style=await report.evaluate(el=>({bg:getComputedStyle(el).backgroundColor,pageWidth:el.querySelector('.bill-report-scroll').scrollWidth,width:el.clientWidth}))
+        assert.equal(style.bg,scheme==='dark'?'rgb(19, 20, 31)':'rgb(246, 247, 252)')
+        assert.ok(style.pageWidth<=style.width+1)
+        assert.equal(await stack.locator('.bill-stack-axis button').count(),7)
+        assert.ok(await stack.locator('rect.bill-stack-segment').count()>10)
+        assert.equal(await stack.locator('.bill-axis-plot span:not(.bill-axis-width)').count(),3)
+        assert.equal(await stack.locator('clipPath rect').count(),7)
+        if(label==='iPad') await shot('Ledger-light-stacks')
+        await month.click()
+        assert.equal(await month.getAttribute('aria-expanded'),'true')
+        const monthTitle=report.locator('.bill-date-month strong')
+        const initial=await monthTitle.innerText()
+        await report.getByRole('button',{name:'上个月'}).click()
+        assert.notEqual(await monthTitle.innerText(),initial)
+        await report.getByRole('button',{name:'下个月'}).click()
+        assert.equal(await monthTitle.innerText(),initial)
+        if(initial.includes('2026')&&initial.includes('12')){
+          await report.getByRole('button',{name:/2026年12月6日/}).focus()
+          await page.keyboard.press('ArrowRight')
+          assert.equal(await page.evaluate(()=>document.activeElement.dataset.date),'2026-12-07')
+          await page.keyboard.press('Enter')
+          await report.getByRole('button',{name:/2026年12月12日/}).click()
+        }else{
+          await report.getByLabel('开始日期',{exact:true}).fill('2026-12-07')
+          await report.getByLabel('结束日期',{exact:true}).fill('2026-12-12')
+        }
+        if(label==='iPhone')await shot('Ledger-light-calendar')
+        await report.getByRole('button',{name:'应用筛选',exact:true}).click()
+        await report.getByText('MAGPIE / 2026-12-07 → 2026-12-12').waitFor()
+        assert.equal(await stack.locator('.bill-stack-axis button').count(),6)
+        assert.equal(await month.getAttribute('aria-expanded'),'false')
+        if(label==='Android'){
+          await reportScroll.evaluate(el=>{el.scrollTop=el.querySelector('.bill-panels').offsetTop-68})
+          await shot('Ledger-dark-stacks')
+        }
+        await report.getByRole('button',{name:'折线',exact:true}).click()
+        const line=report.locator('.bill-trend')
+        assert.equal(await line.locator('polyline').count(),1)
+        assert.equal(await line.locator('.bill-axis-plot span:not(.bill-axis-width)').count(),3)
+        await line.getByRole('button',{name:/按日期筛选 2026-12-10/}).click()
+        assert.equal(await line.locator('.bill-chart-guide').count(),1)
+        if(label==='iPhone' || label==='Android'){
+          await reportScroll.evaluate(el=>{el.scrollTop=el.querySelector('.bill-panels').offsetTop-68})
+          await shot('Ledger-'+scheme+'-line')
+        }
+        await page.emulateMedia({colorScheme:scheme==='dark'?'light':'dark'})
+        await page.waitForFunction(scheme=>getComputedStyle(document.querySelector('dialog.bill-report')).colorScheme===scheme,scheme==='dark'?'light':'dark')
+        assert.equal(await line.locator('.bill-chart-guide').count(),1)
+        assert.deepEqual(errors,[])
+        console.log('PASS billing appearance, calendar and both interactive charts: '+label)
+        await page.close()
+        continue
+      }
       const summaryCost = ui.getByText(/^(?:US)?\$0\.006$/)
       await summaryCost.waitFor()
       assert.equal(await ui.locator('details').count(),0)
       assert.match(await ui.innerText(),/部分记录，未覆盖整个时段/)
       const detailed = ui.getByRole('button',{name:'查看详细账单',exact:false})
       if(out) fs.mkdirSync(out,{recursive:true})
+      if(process.env.BILLING_HISTORY_ONLY==='1'){
+        const historyReport = page.locator('dialog.bill-report[open]')
+        assert.equal(await ui.getByRole('button',{name:/最近 7 天|最近 30 天|^今天$/}).count(),0)
+        assert.deepEqual(await page.evaluate(()=>window.billingOps.filter(m=>m.op==='magpieBillingRead').map(m=>[m.period,m.offset||0])),[['all',0],['all',25]])
+        await page.evaluate(()=>{window.billingHistory=true})
+        await ui.getByRole('button',{name:'刷新',exact:true}).click()
+        await ui.getByText(/^(?:US)?\$0\.016$/).waitFor()
+        await detailed.click()
+        await historyReport.locator('.bill-records').getByText('oldest-model',{exact:true}).waitFor()
+        assert.equal(await historyReport.locator('.bill-kpis strong').nth(2).innerText(),'4')
+        if(out)await page.screenshot({path:path.join(out,label+'-Billing-All.png')})
+        const openDates=async(container)=>container.getByRole('button',{name:'时间范围',exact:true}).click()
+        const dates=async(container,from,to)=>{
+          await openDates(container)
+          await container.getByLabel('开始日期',{exact:true}).fill(from)
+          await container.getByLabel('结束日期',{exact:true}).fill(to)
+          await container.getByRole('button',{name:'应用筛选',exact:true}).click()
+        }
+        await dates(historyReport,'2026-10-01','2026-11-30')
+        await historyReport.getByText('MAGPIE / 2026-10-01 → 2026-11-30').waitFor()
+        assert.match(await historyReport.locator('.bill-kpis strong').first().innerText(),/\$0\.019/)
+        assert.equal(await historyReport.locator('.bill-kpis strong').nth(2).innerText(),'2')
+        assert.equal(await historyReport.locator('.bill-records').getByText('oldest-model').count(),0)
+        if(out)await page.screenshot({path:path.join(out,label+'-Billing-Custom.png')})
+        await dates(historyReport,'2026-09-01','2026-09-30')
+        await historyReport.getByText('这个时间范围内没有记录。',{exact:true}).waitFor()
+        assert.equal(await historyReport.locator('.bill-kpis strong').nth(1).innerText(),'0')
+        await openDates(historyReport)
+        await historyReport.getByRole('button',{name:'全部日期',exact:true}).click()
+        await historyReport.locator('.bill-records').getByText('oldest-model',{exact:true}).waitFor()
+        await historyReport.getByRole('button',{name:'返回账单设置'}).click()
+        await page.evaluate(()=>{window.billingRetryable=false})
+        await ui.getByRole('button',{name:'刷新',exact:true}).click()
+        await ui.getByText(/当前 Magpie 密钥无权读取/).waitFor()
+        assert.doesNotMatch(await ui.innerText(),/0\.016|oldest-model/)
+        assert.deepEqual(errors,[])
+        console.log('PASS all-history pagination, custom date ranges, empty and permission loss: '+label)
+        await page.close()
+        continue
+      }
       if(out) await page.screenshot({path:path.join(out,label+'-Billing-Home.png')})
       await detailed.click()
       const report = page.locator('dialog.bill-report[open]')
@@ -155,19 +281,10 @@ const devices = [
         await report.locator('.bill-records').scrollIntoViewIfNeeded()
         await page.screenshot({path:path.join(out,label+'-Billing-Records.png')})
       }
-      const next=report.locator('footer').getByRole('button',{name:'下一页'})
-      await next.click()
-      await report.getByText('网关第 2 批',{exact:true}).waitFor()
-      // Home figures remain stable while browsing another window.
-      assert.equal(await summaryCost.count(),1)
-      assert.equal(await report.getByText('deepseek/deepseek-flash',{exact:true}).count(),0)
-      await next.click()
-      await report.getByRole('status').filter({hasText:/仍显示上次结果/}).waitFor()
-      await report.getByText('网关第 2 批',{exact:true}).waitFor()
       if(android) {
         assert.equal(await page.evaluate(()=>document.dispatchEvent(new Event('seekdeck:android-back',{cancelable:true}))),false)
       } else {
-        await page.keyboard.press('Escape')
+        await report.getByRole('button',{name:'返回账单设置'}).click()
       }
       await report.waitFor({state:'detached'})
       await summaryCost.waitFor()
@@ -179,14 +296,8 @@ const devices = [
       await report.getByRole('status').filter({hasText:/仍显示上次结果/}).waitFor()
       await report.getByRole('button',{name:'返回账单设置'}).click()
       await stale.waitFor()
-      await page.evaluate(()=>{window.overviewFail=false})
-      await detailed.click()
-      await report.waitFor()
-      await next.click()
-      await report.getByText('网关第 2 批',{exact:true}).waitFor()
-      await page.evaluate(()=>{window.billingRetryable=false})
-      await next.click()
-      await report.waitFor({state:'detached'})
+      await page.evaluate(()=>{window.overviewFail=false;window.billingRetryable=false})
+      await ui.getByRole('button',{name:'刷新',exact:true}).click()
       await ui.getByText(/当前 Magpie 密钥无权读取/).waitFor()
       assert.equal(await summaryCost.count(),0)
       await detailed.click()
@@ -198,6 +309,7 @@ const devices = [
       assert.equal(await titleLedger.getByText('other-model',{exact:true}).count(),5)
       assert.doesNotMatch(await titleLedger.innerText(),/hidden[.]example|SecretABC123|SecretOtherABC|SecretThirdABC|SecretFourthABC/)
       await report.getByRole('button',{name:'返回账单设置'}).click()
+      await page.evaluate(()=>{window.billingRetryable=true})
       await ui.getByRole('button',{name:'刷新',exact:true}).click()
       await summaryCost.waitFor()
       await detailed.click()

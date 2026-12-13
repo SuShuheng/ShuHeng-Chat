@@ -17,7 +17,7 @@ enum DeckMagpieBillingPayload {
         return value.doubleValue
     }
     static func options(_ object: JSON) -> (String, Int)? {
-        guard let p = object["period"] as? String, ["today", "7d", "30d"].contains(p),
+        guard let p = object["period"] as? String, validPeriod(p),
               let o = object["offset"].map({ integer($0, min: 0, max: maxOffset) }) ?? 0,
               o % limit == 0 else { return nil }
         return (p, o)
@@ -25,7 +25,8 @@ enum DeckMagpieBillingPayload {
     static func unavailable(_ reason: String, quotas: [JSON] = []) -> JSON {
         ["status": "unavailable", "reason": reason, "rows": [JSON](), "quotas": reason == "transient" ? quotas : [], "hasMore": false]
     }
-    // Reviewed at upstream tag v0.1.6343 (3e5d6c017baca9132da41f349a7cca3a47e0c835).
+    // v0.1.5560 serves the same authenticated held-key ledger handler as v0.1.6343.
+    // https://github.com/yetone/magpie/blob/v0.1.5560/internal/gateway/usage_api.go
     // https://github.com/yetone/magpie/blob/v0.1.6343/internal/gateway/usage_api.go
     // https://github.com/yetone/magpie/blob/v0.1.5988/internal/gateway/usage_api.go
     // /me authenticates a real named gateway key but does not return its ID. Use it
@@ -33,7 +34,7 @@ enum DeckMagpieBillingPayload {
     static func reviewedGateway(_ body: JSON) -> Bool {
         guard let version = body["version"] as? String,
               version.range(of: "^v?0[.]1[.][0-9]{4}$", options: .regularExpression) != nil,
-              let build = Int(version.suffix(4)), (5988...6343).contains(build),
+              let build = Int(version.suffix(4)), (build == 5560 || (5988...6343).contains(build)),
               ownSummaryShape(body) else { return false }
         return true
     }
@@ -62,16 +63,43 @@ enum DeckMagpieBillingPayload {
     }
 
 
-    // Wire names for Magpie's window selector and authenticated /me summary.
-    static func gatewayPeriod(_ period: String) -> String {
+    static func validPeriod(_ value: String) -> Bool {
+        if ["today", "7d", "30d", "all"].contains(value) { return true }
+        guard value.utf8.count == 22,
+              value.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}[.][.][0-9]{4}-[0-9]{2}-[0-9]{2}$"#, options: .regularExpression) != nil else { return false }
+        let days = value.components(separatedBy: "..")
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.calendar = Calendar(identifier: .gregorian)
+        format.timeZone = TimeZone(secondsFromGMT: 0)
+        format.dateFormat = "yyyy-MM-dd"
+        format.isLenient = false
+        return days[0] <= days[1] && days.allSatisfy { day in
+            guard day >= "2000-01-01", let date = format.date(from: day) else { return false }
+            return format.string(from: date) == day
+        }
+    }
+
+    private static func alias(_ period: String) -> String {
         period == "7d" ? "week" : period == "30d" ? "month" : period
+    }
+    // v0.1.5560 silently maps unknown selectors to 30d. Choose an alias
+    // only when the authenticated /me explicitly advertises that shape.
+    static func gatewayPeriod(_ period: String, identity: JSON = [:]) -> String {
+        if period == "today" || ["0.1.5560","v0.1.5560"].contains(identity["version"] as? String ?? "") { return period }
+        guard let usage = identity["usage"] as? JSON else { return period }
+        if summaryWindow(usage, period) != nil { return period }
+        return summaryWindow(usage, alias(period)) != nil ? alias(period) : period
+    }
+    private static func summaryWindow(_ usage: JSON, _ name: String) -> (JSON, Int)? {
+        guard let value = usage[name] as? JSON, let calls = integer(value["calls"], min: 0, max: 1_000_000_000) else { return nil }
+        return (value, calls)
     }
     // /v1/magpie/me scopes usage by the authenticated caller key, even when
     // that key can access a wider request ledger. Never synthesize dated rows.
     static func summary(_ body: JSON, period: String, quotas: [JSON]) -> JSON {
         guard ownSummaryShape(body), let usage = body["usage"] as? JSON,
-              let window = usage[gatewayPeriod(period)] as? JSON,
-              let calls = integer(window["calls"], min: 0, max: 1_000_000_000) else {
+              let (window, calls) = summaryWindow(usage, period) ?? summaryWindow(usage, alias(period)) else {
             return unavailable("unscoped")
         }
         var result: JSON = ["calls": calls]
@@ -87,8 +115,10 @@ enum DeckMagpieBillingPayload {
         return ["status":"available","rows":[JSON](),"quotas":quotas,"hasMore":false,"summary":result]
     }
 
-    static func page(_ body: JSON, period: String, offset: Int, quotas: [JSON]) -> JSON {
-        guard body["period"] as? String == gatewayPeriod(period),
+    static func page(_ body: JSON, period: String, offset: Int, quotas: [JSON], wirePeriod: String? = nil) -> JSON {
+        let expected = wirePeriod ?? period
+        guard expected == period || expected == alias(period),
+              body["period"] as? String == expected,
               let total = integer(body["total"], min: 0, max: 1_000_000_000),
               integer(body["offset"], min: 0, max: maxOffset) == min(offset, total) else {
             return unavailable("unavailable", quotas: quotas)
@@ -121,7 +151,7 @@ enum DeckMagpieBillingPayload {
         let hasFurtherRows = offset + raw.count < total
         let hasMore = hasFurtherRows && offset < maxOffset
         var result: JSON = ["status": "available", "rows": rows, "quotas": quotas, "hasMore": hasMore,
-                            "partial": rows.count < raw.count || (hasFurtherRows && !hasMore)]
+                            "total": total, "partial": rows.count < raw.count || (hasFurtherRows && !hasMore)]
         if hasMore { result["nextOffset"] = offset + limit }
         return result
     }

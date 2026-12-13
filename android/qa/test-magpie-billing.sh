@@ -68,11 +68,14 @@ public class Test {
     static JSONArray a(Object... x){return new JSONArray(x);}
     static JSONObject ledger(Object... rows){return obj("period","today","offset",0,"total",rows.length,"rows",a(rows));}
     static JSONObject request(JSONObject args, int http, JSONObject limit, JSONObject ledger) throws Exception {
+        return request(args,http,limit,ledger,ledger==null?"v0.1.6344":"v0.1.5988",obj("week",obj("calls",0),"month",obj("calls",0)));
+    }
+    static JSONObject request(JSONObject args, int http, JSONObject limit, JSONObject ledger, String version, JSONObject usage) throws Exception {
         requests.clear(); responses.clear();
         FakeConnection first=new FakeConnection(http,limit.toString());
         responses.add(first);
         FakeConnection me = http!=200 ? null : new FakeConnection(200,
-            obj("version",ledger==null?"v0.1.6344":"v0.1.5988","readOnly",false,"usage",obj(),"limits",a()).toString());
+            obj("version",version,"readOnly",false,"usage",usage,"limits",a()).toString());
         if(me!=null)responses.add(me);
         FakeConnection second=ledger==null?null:new FakeConnection(200,ledger.toString());
         FakeConnection last=ledger==null?null:new FakeConnection(200,limit.toString());
@@ -121,6 +124,31 @@ public class Test {
         check(week.getString("status").equals("available")&&requests.get(2).contains("period=week&"));
         JSONObject month=request(obj("period","30d"),200,held,ledger(row).put("period","month"));
         check(month.getString("status").equals("available")&&requests.get(2).contains("period=month&"));
+        JSONObject legacyUsage=obj("today",obj("calls",0),"7d",totals,"30d",obj("calls",0));
+        JSONObject legacy=obj("version","v0.1.5560","readOnly",false,"usage",legacyUsage,"limits",a());
+        check(MagpieBilling.reviewedGateway(legacy));
+        check(!MagpieBilling.reviewedGateway(new JSONObject(legacy.toString()).put("version","v0.1.5561")));
+        check(!MagpieBilling.reviewedGateway(new JSONObject(legacy.toString()).put("version","v0.1.5559")));
+        check(MagpieBilling.summary(legacy,"7d",a()).getJSONObject("summary").getLong("calls")==9);
+        check(MagpieBilling.summary(legacy,"30d",a()).getJSONObject("summary").getLong("calls")==0);
+        for(String period : new String[]{"7d","30d"}) {
+            JSONObject history=request(obj("period",period),200,held,ledger(row).put("period",period),"v0.1.5560",legacyUsage);
+            check(history.getString("status").equals("available")&&history.getJSONArray("rows").length()==1);
+            check(requests.get(2).contains("period="+period+"&"));
+            JSONObject empty=request(obj("period",period),200,held,ledger().put("period",period),"v0.1.5560",legacyUsage);
+            check(empty.getString("status").equals("available")&&empty.getJSONArray("rows").length()==0);
+        }
+        JSONObject missingRows = obj("period","7d","offset",0,"total",0);
+        check(MagpieBilling.page(missingRows,"7d",0,a()).getString("status").equals("unavailable"));
+        missingRows.put("rows",JSONObject.NULL);
+        check(MagpieBilling.page(missingRows,"7d",0,a()).getString("status").equals("available"));
+        JSONObject malformedPreferred = obj("readOnly",false,"limits",a(),"usage",obj("7d",obj(),"week",totals));
+        check(MagpieBilling.summary(malformedPreferred,"7d",a()).getJSONObject("summary").getLong("calls")==9);
+        check(MagpieBilling.gatewayPeriod("7d",malformedPreferred).equals("week"));
+        JSONObject wrongPeriod=request(obj("period","7d"),200,held,ledger(row).put("period","30d"),"v0.1.5560",legacyUsage);
+        check(wrongPeriod.getString("status").equals("unavailable"));
+        JSONObject keySummary=request(obj("period","30d"),200,full,null,"v0.1.5560",legacyUsage);
+        check(requests.size()==2&&keySummary.getJSONObject("summary").getLong("calls")==0);
         check(out.getString("status").equals("available")&&out.getBoolean("partial")&&!out.getBoolean("hasMore"));
         check(MagpieBilling.unavailable("forbidden",out.getJSONArray("quotas")).getJSONArray("quotas").length()==0);
         check(MagpieBilling.unavailable("unscoped",out.getJSONArray("quotas")).getJSONArray("quotas").length()==0);

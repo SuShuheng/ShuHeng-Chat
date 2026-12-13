@@ -1,10 +1,11 @@
 import {useEffect, useRef, useState} from 'react'
 import {useNativeProvider} from '../../services/api/nativeBridge.js'
 import {useSettings} from '../../services/settings.js'
-import {type BillingPeriod, billingPeriods} from '../../services/models/billingFields.js'
-import {billingPageSize, getMagpieBilling, knownCost, type BillingPage} from '../../services/models/magpieBilling.js'
+import {type BillingPeriod} from '../../services/models/billingFields.js'
+import {emptyBillingPeriod, getMagpieBillingHistory, knownCost, type BillingPage} from '../../services/models/magpieBilling.js'
 import {useBillingAssistance} from '../../services/chat/titleBilling.js'
 import {BillingReport} from './BillingReport.js'
+import {BillingDateFilter,BillingGlyph} from './BillingDateFilter.js'
 import {billingStrings} from './billingStrings.js'
 import './billingSettings.css'
 
@@ -17,11 +18,11 @@ export function BillingSettings() {
 
 function BillingView({epoch, locale}: {epoch?:string; locale:keyof typeof billingStrings}) {
   const c = billingStrings[locale]
-  const [period, setPeriod] = useState<BillingPeriod>('7d')
+  const [period, setPeriod] = useState<BillingPeriod>('all')
   const [home, setHome] = useState<BillingPage | null>(null)
-  const [report, setReport] = useState<{page:BillingPage;offset:number;cachedOverview?:true} | null>(null)
+  const [report, setReport] = useState(false)
+  const loadedPeriod=useRef<BillingPeriod>()
   const [homeError, setHomeError] = useState('')
-  const [reportError, setReportError] = useState('')
   const hasTitleCosts=useBillingAssistance(s=>s.entries.length>0)
   const [busy,setBusy] = useState(true)
   const token = useRef(0)
@@ -36,92 +37,67 @@ function BillingView({epoch, locale}: {epoch?:string; locale:keyof typeof billin
 
   const read = async (range:BillingPeriod) => {
     const id=++token.current
+    const current=()=>id===token.current && epoch===useNativeProvider.getState().status?.epoch
+    const samePeriod=loadedPeriod.current===range
+    setPeriod(range)
+    if(!samePeriod)setHome(null)
+    setHomeError('')
     setBusy(true)
-    const next=await getMagpieBilling(range,0)
-    if (id!==token.current || epoch!==useNativeProvider.getState().status?.epoch) return
+    const next=await getMagpieBillingHistory(range,current,progress=>{
+      if(current()){loadedPeriod.current=range;setHome(progress)}
+    })
+    if(!next || !current()) return
     setBusy(false)
     if(next.status!=='available'){
       setHomeError(errorText(next))
-      if(next.reason!=='transient') {
+      if(next.reason!=='transient' || !samePeriod) {
         setHome(null)
-        setReport(null)
+        loadedPeriod.current=undefined
       }
       return
     }
-    setHomeError('')
+    loadedPeriod.current=range
     setHome(next)
   }
   useEffect(()=>{
-    void read('7d')
+    void read('all')
     return ()=>{token.current++}
   // This component remounts for a changed native credential epoch.
   },[])
   const close=()=>{
-    // Leave an in-flight authorization check valid, so a late denial still
-    // clears the overview. Closing is disabled only for navigation state, not security.
-    setReport(null)
-    ++reportGeneration.current
+    setReport(false)
     requestAnimationFrame(()=>opener.current?.focus({preventScroll:true}))
   }
-  const reportGeneration=useRef(0)
-  const guardedPage=(offset:number)=>{
-    if(!report || busy) return
-    const range=period
-    const generation=reportGeneration.current
-    const id=++token.current
-    setReportError('')
-    setBusy(true)
-    void getMagpieBilling(range,offset).then(next=>{
-      if(id!==token.current || epoch!==useNativeProvider.getState().status?.epoch) return
-      setBusy(false)
-      if(next.status!=='available' && next.reason!=='transient') {
-        setHome(null)
-        setReport(null)
-        setHomeError(errorText(next))
-      } else if(generation===reportGeneration.current) {
-        if(next.status==='available')setReport({page:next,offset})
-        else setReportError(c.keepPage)
-      }
-    })
-  }
   const ownSummary=home?.summary
+  const isEmpty=emptyBillingPeriod(home)
   const summary=knownCost(home?.rows??[])
   const quota=home?.quotas[0]
   const incomplete=home?.hasMore || home?.dropped
   return <div className="billing-settings" data-billing-settings>
-    <p className="bill-note">{c.scope}</p>
-    <div role="group" aria-label={c.range} className="bill-range">
-      {billingPeriods.map(item=><button type="button" key={item} aria-pressed={item===period} disabled={busy} onClick={()=>{
-        if(item===period)return
-        setPeriod(item)
-        setHome(null)
-        setHomeError('')
-        void read(item)
-      }}>{c.periods[item]}</button>)}
-      <button type="button" disabled={busy} onClick={()=>void read(period)}>{c.refresh}</button>
+    <div className="bill-home-heading"><span className="bill-app-badge"><BillingGlyph name="wallet"/>Magpie</span><p className="bill-note">{c.scope}</p></div>
+    <div className="bill-toolbar">
+      <BillingDateFilter c={c} locale={locale} busy={busy} period={period} onChange={read} />
+      <button className="bill-refresh" type="button" aria-label={c.refresh} title={c.refresh} disabled={busy} onClick={()=>void read(period)}><BillingGlyph name="refresh"/></button>
     </div>
     {!report && <div role="status" className="bill-note">
       {busy && c.loading}{!busy && homeError && (home ? c.keepPage : homeError)}
     </div>}
     <div className="bill-home-card">
-      <span>{c.known}</span><strong>{cost(ownSummary ? ownSummary.costUsd : summary.value)}</strong>
+      <span className="bill-card-label"><BillingGlyph name="wallet"/>{c.known}</span><strong>{cost(ownSummary ? ownSummary.costUsd : isEmpty ? 0 : summary.value)}</strong>
       {ownSummary&&<p className="bill-note">{c.keySummary} · {c.apiCalls} {number.format(ownSummary.calls)}
         {ownSummary.unpriced ? ' · '+c.priced.replace('{n}',number.format(ownSummary.calls-ownSummary.unpriced)) : ''}</p>}
-      {home && !ownSummary && <p className="bill-note">{c.count.replace('{n}',number.format(home.rows.length))}{incomplete?' · '+c.partial:''}
+      {home && !ownSummary && <p className="bill-note">{c.count.replace('{n}',number.format(home.rows.length))}{incomplete&&home.total!==undefined?' / '+number.format(home.total):''}{incomplete?' · '+c.partial:''}
         {summary.count<home.rows.length?' · '+c.priced.replace('{n}',number.format(summary.count)):''}</p>}
-      {home && !ownSummary && !home.rows.length && !incomplete && <p>{c.empty}</p>}
+      {isEmpty && <p>{c.empty}</p>}
       {quota && <div className="bill-home-quota">
         <span>{c.remaining}<b>{quotaValue(quota.remaining,quota.unit)}</b></span>
         <span>{c.reset}<b>{quotaReset(quota.resetAt)}</b></span>
       </div>}
     </div>
-    <button ref={opener} className="bill-primary" type="button" disabled={busy || (!home && !hasTitleCosts)} onClick={()=>{
-      setReportError('')
-      if(home)setReport({page:home,offset:0,cachedOverview:true})
-      else if(hasTitleCosts)setReport({offset:0,page:{status:'unavailable',rows:[],quotas:[],hasMore:false,received:0,dropped:false}})
-    }}>{c.detail}<span aria-hidden="true">↗</span></button>
-    {report && <BillingReport c={c} locale={locale} period={period} page={report.page} offset={report.offset}
-      busy={busy} error={reportError || (report.cachedOverview && homeError ? c.keepPage : '')} homeError={homeError} onClose={close} onPage={guardedPage} cost={cost} quotaValue={quotaValue} quotaReset={quotaReset}
-      gatewayPageSize={billingPageSize} />}
+    <button ref={opener} className="bill-primary" type="button" disabled={busy || (!home && !hasTitleCosts)}
+      onClick={()=>setReport(true)}>{c.detail}<BillingGlyph name="arrow"/></button>
+    {report && <BillingReport c={c} locale={locale} period={period} page={home??{status:'unavailable',rows:[],quotas:[],hasMore:false,received:0,dropped:false}}
+      dateFilter={<BillingDateFilter c={c} locale={locale} busy={busy} period={period} onChange={read} />}
+      busy={busy} homeError={homeError} onClose={close} cost={cost} quotaValue={quotaValue} quotaReset={quotaReset} />}
   </div>
 }

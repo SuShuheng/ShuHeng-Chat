@@ -5,7 +5,9 @@ import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.Set;
 import org.json.JSONArray;
@@ -20,13 +22,22 @@ final class MagpieBilling {
         return Double.isFinite(n) && n == Math.rint(n) && n >= min && n <= max ? (long)n : -1;
     }
     static boolean validPage(String period, long offset) {
-        return ("today".equals(period) || "7d".equals(period) || "30d".equals(period))
+        return validPeriod(period)
             && offset >= 0 && offset <= MAX_OFFSET && offset % LIMIT == 0;
+    }
+    static boolean validPeriod(String period) {
+        if ("today".equals(period) || "7d".equals(period) || "30d".equals(period) || "all".equals(period)) return true;
+        if (period == null || period.length() != 22 || !period.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}[.][.][0-9]{4}-[0-9]{2}-[0-9]{2}")) return false;
+        try {
+            LocalDate from = LocalDate.parse(period.substring(0,10)), to = LocalDate.parse(period.substring(12));
+            return from.getYear() >= 2000 && !to.isBefore(from);
+        } catch (DateTimeParseException invalid) { return false; }
     }
     static JSONObject unavailable(String reason, JSONArray quotas) {
         return obj("status", "unavailable", "reason", reason, "rows", new JSONArray(), "quotas", "transient".equals(reason) ? quotas : new JSONArray(), "hasMore", false);
     }
-    // Reviewed upstream v0.1.5988 and v0.1.6343 (3e5d6c017baca9132da41f349a7cca3a47e0c835):
+    // The v0.1.5560 held-key ledger handler matches reviewed v0.1.6343:
+    // https://github.com/yetone/magpie/blob/v0.1.5560/internal/gateway/usage_api.go
     // internal/gateway/usage_api.go forces caller key scope for held keys.
     // /me authenticates the existing key; it doesn't expose the key ID.
     static boolean reviewedGateway(JSONObject body) {
@@ -35,7 +46,7 @@ final class MagpieBilling {
         String version = (String)raw;
         if (!version.matches("v?0[.]1[.][0-9]{4}")) return false;
         int build = Integer.parseInt(version.substring(version.length()-4));
-        return build >= 5988 && build <= 6343 && ownSummaryShape(body);
+        return (build == 5560 || build >= 5988 && build <= 6343) && ownSummaryShape(body);
     }
     private static boolean ownSummaryShape(JSONObject body) {
         return body.opt("readOnly") instanceof Boolean && body.optJSONObject("usage") != null
@@ -62,14 +73,27 @@ final class MagpieBilling {
         return out;
     }
 
-    static String gatewayPeriod(String period) {
+    private static String alias(String period) {
         return "7d".equals(period) ? "week" : "30d".equals(period) ? "month" : period;
+    }
+    static String gatewayPeriod(String period, JSONObject proof) {
+        String version = proof.optString("version");
+        if ("today".equals(period) || "v0.1.5560".equals(version) || "0.1.5560".equals(version)) return period;
+        JSONObject usage = proof.optJSONObject("usage");
+        if (usage == null || summaryWindow(usage, period) != null) return period;
+        return summaryWindow(usage, alias(period)) != null ? alias(period) : period;
+    }
+    private static JSONObject summaryWindow(JSONObject usage, String name) {
+        JSONObject value = usage.optJSONObject(name);
+        return value != null && integer(value.opt("calls"), 0, 1_000_000_000L) >= 0 ? value : null;
     }
     // Magpie /me returns the authenticated key's own usage even for full keys.
     // It does not provide dated request rows, so nothing here becomes a row.
     static JSONObject summary(JSONObject proof, String period, JSONArray quotas) throws Exception {
         if (!ownSummaryShape(proof)) return unavailable("unscoped", quotas);
-        JSONObject selected = proof.getJSONObject("usage").optJSONObject(gatewayPeriod(period));
+        JSONObject usage = proof.getJSONObject("usage");
+        JSONObject selected = summaryWindow(usage, period);
+        if (selected == null) selected = summaryWindow(usage, alias(period));
         long calls = selected == null ? -1 : integer(selected.opt("calls"), 0, 1_000_000_000L);
         if (calls < 0) return unavailable("unscoped", quotas);
         JSONObject clean = obj("calls", calls);
@@ -90,10 +114,14 @@ final class MagpieBilling {
     }
 
     static JSONObject page(JSONObject body, String period, long offset, JSONArray quotas) throws Exception {
+        return page(body,period,offset,quotas,period);
+    }
+    static JSONObject page(JSONObject body, String period, long offset, JSONArray quotas, String wirePeriod) throws Exception {
+        if (!period.equals(wirePeriod) && !alias(period).equals(wirePeriod)) return unavailable("unavailable", quotas);
         long total = integer(body.opt("total"), 0, 1_000_000_000);
-        if (total < 0 || !gatewayPeriod(period).equals(body.opt("period")) || integer(body.opt("offset"), 0, MAX_OFFSET) != Math.min(offset, total)) return unavailable("unavailable", quotas);
+        if (total < 0 || !wirePeriod.equals(body.opt("period")) || integer(body.opt("offset"), 0, MAX_OFFSET) != Math.min(offset, total)) return unavailable("unavailable", quotas);
         JSONArray raw = body.optJSONArray("rows"), rows = new JSONArray();
-        if (raw == null && JSONObject.NULL.equals(body.opt("rows")) && total <= offset) raw = new JSONArray();
+        if (raw == null && body.has("rows") && JSONObject.NULL.equals(body.opt("rows")) && total <= offset) raw = new JSONArray();
         if (raw == null || raw.length() != Math.min(LIMIT, Math.max(0, total - offset))) return unavailable("unavailable", quotas);
         String owner = null;
         JSONArray keys = body.optJSONArray("callerKeys");
@@ -117,7 +145,7 @@ final class MagpieBilling {
         }
         boolean further = offset + raw.length() < total, more = further && offset < MAX_OFFSET;
         JSONObject result = obj("status", "available", "rows", rows, "quotas", quotas,
-            "hasMore", more, "partial", rows.length() < raw.length() || (further && !more));
+            "hasMore", more, "total", total, "partial", rows.length() < raw.length() || (further && !more));
         if (more) result.put("nextOffset", offset + LIMIT);
         return result;
     }
@@ -208,11 +236,12 @@ final class MagpieBilling {
             JSONObject proof = fetch(route(cfg, "magpie/me"), key);
             if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
             if (!scoped(ownLimit) || !reviewedGateway(proof)) return offset == 0 ? summary(proof, period, quotas) : unavailable("unscoped", quotas);
-            JSONObject ledger = fetch(route(cfg, "magpie/usage/requests") + "?period=" + gatewayPeriod(period) + "&offset=" + offset + "&limit=" + LIMIT, key);
+            String wirePeriod = gatewayPeriod(period, proof);
+            JSONObject ledger = fetch(route(cfg, "magpie/usage/requests") + "?period=" + wirePeriod + "&offset=" + offset + "&limit=" + LIMIT, key);
             if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
             JSONObject checked = fetch(route(cfg, "magpie/limit"), key);
             if (!scoped(checked)) return unavailable("unscoped", quotas);
-            return page(ledger, period, offset, quotas(checked, model));
+            return page(ledger, period, offset, quotas(checked, model), wirePeriod);
         } catch (ReadFailure e) { return unavailable(e.reason, quotas); }
           catch (SocketTimeoutException | UnknownHostException | ConnectException e) { return unavailable("transient", quotas); }
           catch (Exception e) { return unavailable("unavailable", quotas); }

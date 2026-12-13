@@ -1,5 +1,11 @@
-export const billingPeriods = ['today', '7d', '30d'] as const
-export type BillingPeriod = typeof billingPeriods[number]
+export type BillingPeriod = 'all' | 'today' | '7d' | '30d' | `${string}..${string}`
+export const billingDateRange = (from:string, to:string): BillingPeriod|undefined =>
+  billingDay(from) && billingDay(to) && from >= '2000-01-01' && from <= to ? `${from}..${to}` : undefined
+export const billingInPeriod = (day:string, period:BillingPeriod):boolean => {
+  if (!period.includes('..')) return true
+  const [from,to] = period.split('..')
+  return day >= (from ?? '') && day <= (to ?? '')
+}
 export const billingMetricKeys = ['input', 'output', 'cacheRead', 'cacheWrite', 'costUsd'] as const
 export type BillingMetrics = Partial<Record<typeof billingMetricKeys[number], number>>
 export const billingModel = (value: unknown): string | undefined =>
