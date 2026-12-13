@@ -58,7 +58,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)
     .join('\n\n')
-  const waiting = !imageJob && streaming && view.steps.length === 0 && !view.answer && !message.thinking
+  const waiting = !imageJob && streaming && view.steps.length === 0 && !view.answer && !message.thinking && !message.responses
   const summaryEntry = `${message.id}-summary`
   return (
     <div className={styles.message} data-conversation-message={message.id} data-model-reply

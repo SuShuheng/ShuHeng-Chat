@@ -214,6 +214,7 @@ export type OutputBlockStart = TextBlock | ThinkingBlock | ServerToolBlock | Too
 
 export type ContentBlockDelta =
   | { type: 'text_delta'; text: string }
+  | { type: 'text_replace'; text: string }
   | { type: 'thinking_delta'; thinking: string }
   | { type: 'signature_delta'; signature: string }
   | { type: 'citations_delta'; citation: TextCitation }
@@ -222,12 +223,13 @@ export type ContentBlockDelta =
 /** 流式事件：SSE 的 event 名与 JSON 的 type 相同，以 message_stop 结束，不发送 [DONE] */
 export type MessageStreamEvent =
   | { type:'tool_stream_progress'; hasToken:boolean }
+  | { type:'response_summary'; summary?:string }
   | {
       type: 'message_start'
       /** id 为不带 msg_ 前缀的 UUID，等于响应头 x-ds-request-id */
-      message: { id: string; model: string; usage?: MessageUsage; modelReported?: boolean }
+      message: { id: string; model: string; usage?: MessageUsage; modelReported?: boolean; wire?: 'responses' }
     }
-  | { type: 'content_block_start'; index: number; content_block: OutputBlockStart }
+  | { type: 'content_block_start'; index: number; content_block: OutputBlockStart; responseStart?:boolean }
   | { type: 'content_block_delta'; index: number; delta: ContentBlockDelta }
   | { type: 'content_block_stop'; index: number }
   | {

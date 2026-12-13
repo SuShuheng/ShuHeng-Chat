@@ -977,7 +977,10 @@ const chatPriceOptions = (resolved?:ReturnType<typeof conversationRoute>):Pricin
 const completeImageSelection = (reply:AssistantMessage, selection:CapturedSelection):AssistantMessage => ({
   ...reply,selectedImageIndices:selection.indices,imageSelectionByModel:true,imageSummary:undefined,stopReason:'end_turn',stopDetails:undefined,
   error:undefined,status:'done',prefix:false,
-  ...(selection.answer&&{blocks:[...reply.blocks.filter(block=>block.type!=='text'),{type:'text',text:selection.answer}]}),
+  ...(selection.answer&&(!reply.responses||!getReplyText(reply).trim().endsWith(selection.answer.trim()))&&{
+    blocks:[...(reply.responses?reply.blocks:reply.blocks.filter(block=>block.type!=='text')),
+      {type:'text',text:(reply.responses&&getReplyText(reply).trim()?'\n\n':'')+selection.answer}],
+  }),
 })
 
 /** Finish the image-tool turn with the same conversation model and no generating tools. */
@@ -993,7 +996,7 @@ const narrateImageResult = async (
   const model=reply.model ?? resolved?.modelId ?? native?.model ?? MODEL
   const unavailable = (partial:AssistantMessage):AssistantMessage =>
     keepLatestImageBatch({...partial,chatRecovery:undefined,imageSummary:'unavailable',status:'done',prefix:false})
-  const base=reply.blocks.filter(block=>block.type!=='text')
+  const base=reply.responses?reply.blocks:reply.blocks.filter(block=>block.type!=='text')
   let partial:AssistantMessage={...reply,blocks:base,status:'streaming',stopReason:undefined,stopDetails:undefined,
     error:undefined,usage:undefined,imageSummary:'pending',prefix:false}
   if (signal.aborted || (registryEnabled()&&!resolved) || (resolved && resolved.modelId!==model)) return unavailable(partial)
@@ -1050,7 +1053,7 @@ const narrateImageResult = async (
       performance:sample.finish(usage,thinking,true,partial.stopReason==='refusal')}
     const selection=canSelect && finished.stopReason==='tool_use' ? getFinalImageCall(selections,candidateCount) : undefined
     if(selection) return completeImageSelection(finished,selection)
-    return getReplyText(finished).trim() && finished.stopReason!=='tool_use'
+    return getReplyText({...finished,blocks:finished.blocks.slice(base.length)}).trim() && finished.stopReason!=='tool_use'
       ? keepLatestImageBatch({...finished,imageSummary:undefined}) : unavailable(finished)
   } catch {
     return unavailable(settleReply({...partial,...(usage&&{billing:[...prev,price(usage,Date.now(),responseModel,responseModelConfirmed)]})},'done',Date.now()))
@@ -1901,11 +1904,12 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
           target && resolved ? { target, kind:resolved.kind, effort, thinkingAdaptive:resolved.thinkingAdaptive, offWireEffort:resolved.offWireEffort } : undefined,
           transportId
         )
+        const phaseBaseBlocks=reply.blocks.length
         const blockIndexes = new Map<number, number>()
         for await (const event of events) {
           if (allowThisImageCall||allowThisSearchCall||allowImageSelection) captureAppTool(toolCalls,event)
           metric.event(event,replyEventText(reply,event,blockIndexes),performance.now())
-          receivedContent ||= event.type === 'content_block_start' || event.type === 'tool_stream_progress'
+          receivedContent ||= event.type === 'content_block_start' || event.type === 'tool_stream_progress' || event.type === 'response_summary'
           if (event.type === 'message_start' && typeof event.message.model === 'string' && event.message.model) {
             billingModel = event.message.model
             billingModelConfirmed = event.message.modelReported!==false
@@ -1990,17 +1994,19 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
           if(useDirectNarration){
             narratedDirectly=true
             speech.defer()
-            speechFirstBlock=reply.blocks.filter(block=>block.type!=='text').length
+            speechFirstBlock=reply.responses?reply.blocks.length:reply.blocks.filter(block=>block.type!=='text').length
             reply=await narrateImageResult(sessionId,{...reply,performance:metric.finish(metricUsage,wireThinking,metricCompleted)},
               prepared.question,messages,controller.signal,id=>narrationIDs.push(id))
             break
           }
           reply={...reply,error:undefined,stopReason:undefined,stopDetails:undefined,prefix:false,status:'streaming',
-            blocks:reply.blocks.filter(block=>block.type!=='text')}
+            blocks:reply.responses?reply.blocks:reply.blocks.filter(block=>block.type!=='text')}
           updateReply(sessionId,reply)
           await persist(sessionId)
           continue
-        } else if (imageFeedback.length && (!getReplyText(reply).trim() || reply.stopReason==='tool_use')) {
+        } else if (imageFeedback.length && (!(reply.responses
+          ? getReplyText({...reply,blocks:reply.blocks.slice(phaseBaseBlocks)})
+          : getReplyText(reply)).trim() || reply.stopReason==='tool_use')) {
           throw new ApiError('protocol',{key:imageFeedback.at(-1)!.key})
         }
         break

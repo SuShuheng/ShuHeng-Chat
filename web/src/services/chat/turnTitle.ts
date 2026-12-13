@@ -8,6 +8,7 @@ export const titleInstruction = 'Produce a concise chat title for the quoted lat
 type Selection = Parameters<typeof streamMessage>[4]
 export async function requestTurnTitle(apiKey: string, model: ChatModel, selection: Selection, latestText: string,
   locale: string, signal: AbortSignal) {
+  const parts = new Map<number,string>()
   let result = ''
   let denied = false
   let usage:MessageUsage|undefined
@@ -29,8 +30,14 @@ export async function requestTurnTitle(apiKey: string, model: ChatModel, selecti
     tools: [],
     safety_check: { level:'high' },
   }, signal, undefined, selection, undefined, 'turnTitle')) {
-    if (event.type === 'content_block_start' && event.content_block.type === 'text') result += event.content_block.text
-    if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') result += event.delta.text
+    if (event.type === 'content_block_start' && event.content_block.type === 'text') {
+      parts.set(event.index,event.content_block.text)
+      result=[...parts.values()].join('')
+    }
+    if (event.type === 'content_block_delta' && (event.delta.type === 'text_delta' || event.delta.type === 'text_replace')) {
+      parts.set(event.index,event.delta.type==='text_replace'?event.delta.text:(parts.get(event.index)??'')+event.delta.text)
+      result=[...parts.values()].join('')
+    }
     if (event.type === 'message_start' && event.message.model) {
       responseModel=event.message.model
       modelConfirmed=event.message.modelReported!==false

@@ -47,7 +47,7 @@ const server = http.createServer((req,res) => {
      ctx.fillStyle='#263342';ctx.font='bold 22px sans-serif';ctx.fillText(String(i+1),65,55)
      return {dataUrl:c.toDataURL(),width:144,height:96}
     })
-    const db=await new Promise((resolve,reject)=>{const req=indexedDB.open('chat-demo',11);req.onsuccess=()=>resolve(req.result);req.onerror=reject})
+    const db=await new Promise((resolve,reject)=>{const req=indexedDB.open('chat-demo');req.onsuccess=()=>resolve(req.result);req.onerror=reject})
     const now=Date.now()
     const row={id:'trace-demo',title:'工具轨迹测试',createdAt:now,updatedAt:now,modelBinding:{connectionId:'deepseek',modelId:'deepseek-flash'}}
     const thought=(thinking,startedAt)=>({type:'thinking',thinking,startedAt,endedAt:startedAt+2100})
@@ -166,6 +166,8 @@ const server = http.createServer((req,res) => {
    assert.equal(originalAnswer,16)
    assert.equal(originalTool,14)
    await openSettings()
+   const appearance=page.getByTestId('general-appearance')
+   if(!(await scale.isVisible()))await appearance.locator('summary').click()
    assert.equal(await scale.inputValue(),'100')
    await scale.selectOption('85')
    assert(Math.abs(await font(answer)-originalAnswer*.85)<.1)

@@ -1,3 +1,4 @@
+import { cleanResponseSummary } from './responseSummary.js'
 import { normalizeBillingUsage } from "../chat/billingUsage.js"
 import { readServerSentEvents } from './sse.js'
 import type { CreateMessageRequest, InlineImageParam, TextBlockParam, MessageStreamEvent, StopReason, WebSearchResult } from './types.js'
@@ -64,10 +65,15 @@ export const compatibleBody = (format: Format, body: CreateMessageRequest, sourc
   case 'messages':
     return { model: body.model, system, messages: turns, max_tokens: body.max_tokens ?? 4096, stream: true, ...toolOptions,
       ...(effort === 'off' ? { thinking:{type:'disabled'} } : effort ? { output_config:{effort}, ...(adaptive && {thinking:{type:'adaptive'}}) } : {}) }
-  case 'responses':
+  case 'responses': {
+    // Only ask for the documented public summary on known GPT reasoning routes.
+    // Do not add a new field to title, disabled-thinking, or arbitrary provider requests.
+    const publicSummary=!title&&body.thinking.type==='enabled'&&effort!=='off'&&
+      /(?:^|\/)(?:gpt-(?:5|6)(?:[.\-]|$)|o3(?:[-.]|$)|o4-mini(?:[-.]|$))/i.test(body.model)
     return { model: body.model, instructions: system, input: turns, stream: true, ...toolOptions,
       ...(body.max_tokens !== undefined && {max_output_tokens:body.max_tokens}),
-      ...(value && { reasoning:{ effort:value } }) }
+      ...((value||publicSummary) && { reasoning:{...(value&&{effort:value}),...(publicSummary&&{summary:'auto'})} }) }
+  }
   case 'completions':
     return { model: body.model, messages: [{role: 'system', content: system}, ...turns], stream: true, ...toolOptions,
       ...(!title && body.max_tokens !== undefined && {max_tokens:body.max_tokens}),
@@ -75,9 +81,13 @@ export const compatibleBody = (format: Format, body: CreateMessageRequest, sourc
   }
 }
 
+type ResponsePart = {type?:string;text?:unknown;refusal?:unknown}
+type ResponseItem = {type?:string;role?:string;name?:string;call_id?:string;id?:string;arguments?:string;
+  content?:ResponsePart[]; summary?:ResponsePart[]}
 type Chunk = {
   id?: string; model?: string; type?: string; delta?: string
-  output_index?:number; item?: {type?:string; name?:string; call_id?:string; id?:string; arguments?:string}; arguments?:string
+  output_index?:number; content_index?:number; summary_index?:number; item_id?:string; item?:ResponseItem
+  part?:ResponsePart; text?:unknown; refusal?:unknown; arguments?:string
   message?: string
   error?: { message?: string }
   usage?: unknown
@@ -105,20 +115,118 @@ export async function* compatibleEvents(
   let text: number | undefined, thinking: number | undefined
   let finish: StopReason | undefined
   let usage: ReturnType<typeof normalizeBillingUsage>
+  const responseItems=new Map<number,ResponseItem>()
+  const responseTexts=new Map<number,{parts:Map<number,string>}>()
+  const finishedCalls=new Set<number>()
+  let reconcilingTerminal=false
+  let responseTextIndex:number|undefined
+  let shownResponseText=''
+  const summaries=new Map<string,string>()
+  let lastSummary:string|undefined
+  const findItem=(id:string)=>{
+    for(const [index,item] of responseItems)if(item.id===id)return index
+    return undefined
+  }
+  const itemIndex=(n:number|undefined,id?:string)=>{
+    if(id){const index=findItem(id);if(index!==undefined)return index}
+    if(typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=4096) {
+      const known=responseItems.get(n)?.id
+      return !id||!known||id===known?n:undefined
+    }
+    return n===undefined?0:undefined
+  }
+  const partIndex=(n:number|undefined)=>n===undefined?0:
+    Number.isSafeInteger(n)&&n>=0&&n<=4096?n:undefined
+  const joinParts=(parts:Map<number,string>)=>[...parts].sort(([a],[b])=>a-b).map(([,v])=>v).join('')
+  function* emitText(index:number,part:number,raw:unknown,snapshot=false):Generator<MessageStreamEvent> {
+    const item=responseItems.get(index)
+    if(item&&(item.type!=='message'||(item.role&&item.role!=='assistant')))return
+    if(typeof raw!=='string'||(!snapshot&&!raw.length))return
+    let current=responseTexts.get(index)
+    if(!current) {
+      if(!raw.length)return
+      current={parts:new Map()}
+      responseTexts.set(index,current)
+    }
+    current.parts.set(part,snapshot?raw:(current.parts.get(part)??'')+raw)
+    if(!reconcilingTerminal)yield* emitCombinedText()
+  }
+  function* emitCombinedText(order=[...responseTexts.keys()].sort((a,b)=>a-b)):Generator<MessageStreamEvent> {
+    const merged=order.map(i=>joinParts(responseTexts.get(i)!.parts)).filter(Boolean).join('\n\n')
+    const old=shownResponseText
+    if(old===merged)return
+    if(responseTextIndex===undefined){
+      responseTextIndex=next++
+      yield {type:'content_block_start',index:responseTextIndex,content_block:{type:'text',text:''},responseStart:true}
+    }
+    shownResponseText=merged
+    yield {type:'content_block_delta',index:responseTextIndex,delta:merged.startsWith(old)?
+      {type:'text_delta',text:merged.slice(old.length)}:{type:'text_replace',text:merged}}
+  }
+  function* emitSummary(index:number,part:number,raw:unknown,snapshot=false):Generator<MessageStreamEvent> {
+    const item=responseItems.get(index)
+    if((item&&item.type!=='reasoning')||typeof raw!=='string'||!raw.length)return
+    const key=index+':'+part
+    const merged=(snapshot?raw:(summaries.get(key)??'')+raw).slice(0,16_384)
+    summaries.set(key,merged)
+    const summary=cleanResponseSummary(merged)
+    if(summary!==lastSummary) {
+      lastSummary=summary
+      yield {type:'response_summary',summary}
+    }
+  }
+  function rememberItem(index:number,item:ResponseItem) {
+    const existing=responseItems.get(index)
+    if(existing?.id&&item.id&&existing.id!==item.id)return false
+    if(existing?.type&&item.type&&existing.type!==item.type)return false
+    responseItems.set(index,{id:item.id??existing?.id,type:item.type??existing?.type,role:item.role??existing?.role})
+    return true
+  }
+  function* emitItem(index:number,item:ResponseItem,authoritative=true):Generator<MessageStreamEvent>{
+    if(!rememberItem(index,item))return
+    if(item.type==='message'&&Array.isArray(item.content)) {
+      const priorReconciling=reconcilingTerminal
+      if(authoritative)reconcilingTerminal=true
+      const liveParts=new Set<number>()
+      for(const [part,value] of item.content.entries()){
+        if(value?.type==='output_text'&&typeof value.text==='string'){
+          liveParts.add(part)
+          yield* emitText(index,part,value.text,true)
+        }else if(value?.type==='refusal'&&typeof value.refusal==='string'){
+          liveParts.add(part)
+          yield* emitText(index,part,value.refusal,true)
+        }
+      }
+      // Some relays consolidate deltas into a single final part. Keep a
+      // nonempty authoritative list, not both that list and its old parts.
+      const existing=responseTexts.get(index)
+      if(authoritative&&liveParts.size&&existing){
+        for(const part of existing.parts.keys())if(!liveParts.has(part))existing.parts.delete(part)
+
+      }
+      reconcilingTerminal=priorReconciling
+      if(authoritative&&!reconcilingTerminal)yield* emitCombinedText()
+    }else if(item.type==='reasoning'&&Array.isArray(item.summary)){
+      for(const [part,value] of item.summary.entries())
+        if(value?.type==='summary_text') yield* emitSummary(index,part,value.text,true)
+    }
+  }
   for await (const entry of readServerSentEvents(body, signal)) {
     if (signal.aborted) throw signal.reason
-    if (entry.data === '[DONE]') { finish ??= 'end_turn'; break }
+    if (entry.data === '[DONE]') { finish ??= format==='responses'&&finishedCalls.size?'tool_use':'end_turn'; break }
     let data: Chunk
     try { data = JSON.parse(entry.data) as Chunk } catch {
       if (entry.event === 'error') throw new Error('服务商返回错误流。')
       continue
     }
+    if(!data||typeof data!=='object')continue
+    if(format==='responses' && !data.type && entry.event?.startsWith('response.'))data.type=entry.event
     if (data.error || data.type === 'error' || data.type === 'response.failed' || entry.event === 'error')
       throw new Error(data.error?.message ?? data.response?.error?.message ?? data.message ?? '服务商返回错误。')
     if (!appeared) {
       appeared = true
       const reported=data.model ?? data.response?.model
-      yield {type:'message_start',message:{id:data.id ?? data.response?.id ?? 'stream',model:reported ?? model,...(!reported&&{modelReported:false})}}
+      yield {type:'message_start',message:{id:data.id ?? data.response?.id ?? 'stream',model:reported ?? model,...(!reported&&{modelReported:false}),...(format==='responses'&&{wire:'responses' as const})}}
     }
     const rawUsage = format === 'responses' ? data.response?.usage : data.usage
     if (rawUsage && typeof rawUsage === 'object') {
@@ -127,23 +235,55 @@ export async function* compatibleEvents(
     }
     const choice = data.choices?.[0]
     if (format === 'responses') {
-      const index = data.output_index ?? 0
-      if ((data.type === 'response.output_item.added' || data.type === 'response.output_item.done') && data.item?.type === 'function_call') {
-        appendCall(index,data.item.call_id ?? data.item.id,data.item.name,data.item.arguments,true)
-      } else if (data.type === 'response.function_call_arguments.delta') {
-        appendCall(index,undefined,undefined,data.delta)
-      } else if (data.type === 'response.function_call_arguments.done') {
-        appendCall(index,undefined,undefined,data.arguments,true)
+      const index = itemIndex(data.output_index,data.item_id??data.item?.id)
+      if(index!==undefined){
+        const type=data.type
+        if ((type==='response.output_item.added'||type==='response.output_item.done') && data.item) {
+          if(rememberItem(index,data.item)){
+            if(data.item.type==='function_call'){
+              appendCall(index,data.item.call_id??data.item.id,data.item.name,data.item.arguments,true)
+              if(type==='response.output_item.done')finishedCalls.add(index)
+            }
+            else yield* emitItem(index,data.item,type==='response.output_item.done')
+          }
+        } else if((!responseItems.has(index)||responseItems.get(index)?.type==='function_call') &&
+            (type==='response.function_call_arguments.delta'||type==='response.function_call_arguments.done')){
+          if(type==='response.function_call_arguments.done'){
+            appendCall(index,undefined,undefined,data.arguments,true)
+            finishedCalls.add(index)
+          } else appendCall(index,undefined,undefined,data.delta)
+        }
+        const part=partIndex(data.content_index)
+        const statusPart=partIndex(data.summary_index)
+        // A relay may omit output_item.added but still name a text/summary
+        // item in the stream. Bind its ID before terminal output can reindex it.
+        const textItem=type?.startsWith('response.output_text.')||type?.startsWith('response.refusal.')||
+          (type==='response.content_part.done'&&(data.part?.type==='output_text'||data.part?.type==='refusal'))
+        const summaryItem=type?.startsWith('response.reasoning_summary_')
+        if((textItem||summaryItem)&&!rememberItem(index,{id:data.item_id,type:textItem?'message':'reasoning'}))continue
+        if(part!==undefined){
+          if(type==='response.output_text.delta'||type==='response.refusal.delta')yield* emitText(index,part,data.delta)
+          else if(type==='response.output_text.done')yield* emitText(index,part,data.text,true)
+          else if(type==='response.refusal.done')yield* emitText(index,part,data.refusal,true)
+          else if(type==='response.content_part.done' && data.part){
+            if(data.part.type==='output_text')yield* emitText(index,part,data.part.text,true)
+            else if(data.part.type==='refusal')yield* emitText(index,part,data.part.refusal,true)
+          }
+        }
+        if(statusPart!==undefined){
+          if(type==='response.reasoning_summary_text.delta')yield* emitSummary(index,statusPart,data.delta)
+          else if(type==='response.reasoning_summary_text.done')yield* emitSummary(index,statusPart,data.text,true)
+          else if(type==='response.reasoning_summary_part.done' && data.part?.type==='summary_text')
+            yield* emitSummary(index,statusPart,data.part.text,true)
+        }
       }
     } else {
       for (const call of Array.isArray(choice?.delta?.tool_calls) ? choice.delta.tool_calls : []) {
         appendCall(call.index ?? 0,call.id,call.function?.name,call.function?.arguments)
       }
     }
-    const reasoning = format === 'responses' ?
-      ((data.type === 'response.reasoning_summary_text.delta' || data.type === 'response.reasoning_text.delta') ? data.delta : undefined) :
-      choice?.delta?.reasoning_content ?? choice?.delta?.reasoning
-    const answer = format === 'responses' ? (data.type === 'response.output_text.delta' || data.type === 'response.refusal.delta' ? data.delta : undefined) : choice?.delta?.content
+    const reasoning = format==='responses'?undefined:choice?.delta?.reasoning_content??choice?.delta?.reasoning
+    const answer = format==='responses'?undefined:choice?.delta?.content
     if (typeof reasoning === 'string' && reasoning) {
       if (thinking === undefined) {
         thinking = next++
@@ -173,10 +313,67 @@ export async function* compatibleEvents(
       yield {type:'content_block_delta',index:text,delta:{type:'text_delta',text:answer}}
     }
     if (format === 'responses' && (data.type === 'response.completed' || data.type === 'response.incomplete')) {
-      if (Array.isArray(data.response?.output)) data.response.output.forEach((item,index)=>{
-        if (item?.type==='function_call') appendCall(index,item.call_id ?? item.id,item.name,item.arguments,true)
-      })
-      finish = data.response?.incomplete_details?.reason === 'max_output_tokens' ? 'max_tokens' : calls.size && data.type === 'response.completed' ? 'tool_use' : 'end_turn'
+      const terminalTextOrder=new Set<number>()
+      const output=Array.isArray(data.response?.output)?data.response.output:[]
+      const isMessage=(item:ResponseItem)=>item?.type==='message'&&(!item.role||item.role==='assistant')&&
+        Array.isArray(item.content)&&item.content.some(p=>p?.type==='output_text'||p?.type==='refusal')
+      const bodySnapshot=(item:ResponseItem)=>item.content?.map(p=>p?.type==='output_text'?p.text:p?.type==='refusal'?p.refusal:'').join('')??''
+      const anonymous=new Set([...responseTexts.keys()].filter(index=>!responseItems.get(index)?.id))
+      const matches=new Map<number,number>()
+      const remaining:number[]=[]
+      for(const [position,item] of output.entries()){
+        if(!item||!isMessage(item))continue
+        const snapshot=bodySnapshot(item)
+        if(!snapshot)continue
+        const byId=item.id?findItem(item.id):undefined
+        if(byId!==undefined){matches.set(position,byId);anonymous.delete(byId);continue}
+        const exact=[...anonymous].filter(index=>joinParts(responseTexts.get(index)!.parts)===snapshot)
+        if(exact.length===1&&exact[0]!==undefined){
+          matches.set(position,exact[0])
+          anonymous.delete(exact[0])
+        }else remaining.push(position)
+      }
+      if(remaining.length===1&&anonymous.size===1){
+        const [position]=remaining, [index]=anonymous
+        if(position!==undefined&&index!==undefined)matches.set(position,index)
+      }
+      reconcilingTerminal=true
+      for(const [position,item] of output.entries()){
+        if(!item)continue
+        const callIndex=item.type==='function_call'&&item.call_id
+          ? [...calls].find(([,c])=>c.id===item.call_id)?.[0]:undefined
+        const matched=callIndex??matches.get(position)??(item.id?findItem(item.id):undefined)
+        const existing=responseItems.get(position)
+        const collision=existing&&((existing.id&&item.id&&existing.id!==item.id)||
+          (existing.type&&item.type&&existing.type!==item.type))
+        const index=matched??(collision?4097+position:position)
+        if(!rememberItem(index,callIndex!==undefined?{...item,id:responseItems.get(index)?.id}:item))continue
+        if(item.type==='function_call'){
+          appendCall(index,item.call_id??item.id,item.name,item.arguments,true)
+          finishedCalls.add(index)
+        } else {
+          yield* emitItem(index,item)
+          if(item.type==='message'&&responseTexts.has(index))terminalTextOrder.add(index)
+        }
+      }
+      reconcilingTerminal=false
+      // Treat the terminal snapshot as one text update; observers never see
+      // duplicated intermediate slots as message/part order is reconciled.
+      const ordered=[...terminalTextOrder]
+      for(const index of [...responseTexts.keys()].sort((a,b)=>a-b)){
+        if(terminalTextOrder.has(index))continue
+        const before=ordered.findIndex(other=>other>index)
+        if(before<0)ordered.push(index)
+        else ordered.splice(before,0,index)
+      }
+      yield* emitCombinedText(ordered)
+      if(data.type==='response.completed'){
+        // Some compatible gateways omit function items from the terminal output. A genuine
+        // completed envelope can finalize calls with a known function item;
+        // a transport-only [DONE] cannot finalize pending argument deltas.
+        for(const [index,item] of responseItems)if(item.type==='function_call')finishedCalls.add(index)
+      }
+      finish = data.response?.incomplete_details?.reason === 'max_output_tokens' ? 'max_tokens' : finishedCalls.size && data.type === 'response.completed' ? 'tool_use' : 'end_turn'
       break
     }
     if (format === 'completions' && typeof choice?.finish_reason === 'string') {
@@ -188,10 +385,17 @@ export async function* compatibleEvents(
   if (!finish) return
   if (thinking !== undefined) yield {type:'content_block_stop',index:thinking}
   if (text !== undefined) yield {type:'content_block_stop',index:text}
-  if (finish === 'tool_use') for (const call of calls.values()) {
+  if(responseTextIndex!==undefined)yield {type:'content_block_stop',index:responseTextIndex}
+  const usedCallIds=new Set<string>()
+  if (finish === 'tool_use') for (const [position,call] of (format==='responses'?[...calls].sort((a,b)=>a[0]-b[0]):calls)) {
+    if(format==='responses'&&!finishedCalls.has(position))continue
     if (!call.name || call.args.length > 16000) continue
     let input: unknown
     try { input = JSON.parse(call.args) } catch { continue }
+    if(format==='responses'&&call.id){
+      if(usedCallIds.has(call.id))continue
+      usedCallIds.add(call.id)
+    }
     const index = next++
     yield {type:'content_block_start',index,content_block:{type:'tool_use',id:call.id || 'call_'+index,name:call.name,input}}
     yield {type:'content_block_stop',index}

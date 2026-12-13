@@ -1,3 +1,4 @@
+import { cleanResponseSummary } from '../api/responseSummary.js'
 import { allGeneratedImages } from './imageJobs.js'
 import { imageOutputKey, legacyImageInputKey, type VisionInputs, type VisionPart } from './visionFiles.js'
 import type {
@@ -81,23 +82,31 @@ export const applyEvent = (
     reply.status === 'streaming' ? reply : { ...reply, status: 'streaming' }
   switch (event.type) {
     case 'message_start':
-      return { ...next, usage: event.message.usage ?? next.usage }
+      return { ...next, usage: event.message.usage ?? next.usage, ...(event.message.wire === 'responses' && {responses:true as const,responseStatusActive:true}) }
+    case 'response_summary':
+      return next.responses ? {...next,responseSummary:cleanResponseSummary(event.summary),responseStatusActive:true} : next
     case 'content_block_start': {
+      const phase = next.responses && event.content_block.type==='text' ? {...next,responseStatusActive:false} : next
       blockIndexes.delete(event.index)
       const block = toReplyBlock(event.content_block, now)
       const type = event.content_block.type
       // Providers can start the next phase without a distinct thinking-stop frame.
       const followingPhase = type === 'text' || type === 'tool_use' || type === 'server_tool_use' ||
         type === 'web_search_tool_result' || type === 'web_fetch_tool_result'
-      const base = followingPhase && next.blocks.some(b=>b.type==='thinking' && b.startedAt!==undefined && b.endedAt===undefined)
-        ? {...next,blocks:next.blocks.map(b=>b.type==='thinking' && b.startedAt!==undefined && b.endedAt===undefined
-          ? {...b,endedAt:now} : b)} : next
+      const base = followingPhase && phase.blocks.some(b=>b.type==='thinking' && b.startedAt!==undefined && b.endedAt===undefined)
+        ? {...phase,blocks:phase.blocks.map(b=>b.type==='thinking' && b.startedAt!==undefined && b.endedAt===undefined
+          ? {...b,endedAt:now} : b)} : phase
       if (!block) {
         // 客户端工具内容不保存；未完成的工具往返也不能作为续写前缀。
         return type === 'tool_use' ? { ...base, prefix: false } : base
       }
-      blockIndexes.set(event.index, base.blocks.length)
-      return { ...base, blocks: [...base.blocks, block] }
+      // Distinct Responses message items or passes of the tool loop must not
+      // glue a closing code fence to the next sentence.
+      const separator: ReplyBlock[] = base.responses&&event.responseStart&&block.type==='text'&&
+        base.blocks.some(b=>b.type==='text'&&b.text&&!b.isTemplate)
+        ? [{type:'text',text:'\n\n',citations:[]}] : []
+      blockIndexes.set(event.index, base.blocks.length+separator.length)
+      return { ...base, blocks: [...base.blocks, ...separator, block] }
     }
     case 'content_block_delta': {
       const index = blockIndexes.get(event.index)
@@ -105,9 +114,11 @@ export const applyEvent = (
         return next
       }
       const { delta } = event
-      return updateBlock(next, index, (block) => {
-        if (block.type === 'text' && delta.type === 'text_delta') {
-          return { ...block, text: block.text + delta.text }
+      const phase=next.responses&&(delta.type==='text_delta'||delta.type==='text_replace')
+        ? {...next,responseStatusActive:false}:next
+      return updateBlock(phase, index, (block) => {
+        if (block.type === 'text' && (delta.type === 'text_delta' || delta.type === 'text_replace')) {
+          return { ...block, text: delta.type==='text_replace' ? delta.text : block.text + delta.text }
         }
         if (block.type === 'thinking' && delta.type === 'thinking_delta') {
           return { ...block, thinking: block.thinking + delta.thinking }
@@ -158,6 +169,8 @@ export const settleReply = (
   ...reply,
   status,
   error,
+  ...(reply.responses&&{responseStatusActive:undefined}),
+  ...(reply.stopReason==='refusal'&&{responseSummary:undefined}),
   blocks: reply.blocks.flatMap((block): ReplyBlock[] => {
     if (reply.stopReason === 'refusal' && (block.type === 'thinking' || block.type === 'text')) {
       return []

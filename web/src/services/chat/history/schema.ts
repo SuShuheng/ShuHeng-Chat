@@ -1,3 +1,4 @@
+import { cleanResponseSummary } from '../../api/responseSummary.js'
 import { validateBillingHistory } from '../billingHistory.js'
 import { titleText } from '../turnTitleText.js'
 import { validateImageJob } from '../imageJobs.js'
@@ -256,6 +257,8 @@ const message: Read<ChatMessage> = (value) => {
       shuheng_earlier_image_jobs:Array.isArray(item.shuheng_earlier_image_jobs)?item.shuheng_earlier_image_jobs.slice(0,7)
         .flatMap(job=>{const checked=validateImageJob(job);return checked?[checked]:[]}):undefined,
       shuheng_billing_review:item.shuheng_billing_review===true ? true : undefined,
+      shuheng_responses:item.shuheng_responses===true ? true : undefined,
+      shuheng_response_summary:item.shuheng_responses===true ? cleanResponseSummary(item.shuheng_response_summary) : undefined,
       shuheng_image_selection_by_model:item.shuheng_image_selection_by_model===true || undefined,
       shuheng_selected_image_indices:Array.isArray(item.shuheng_selected_image_indices)
         ? [...new Set(item.shuheng_selected_image_indices.filter((i):i is number=>typeof i==='number'&&Number.isSafeInteger(i)&&i>=0&&i<32))].slice(0,32)

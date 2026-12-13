@@ -39,7 +39,7 @@ export const validateReplyPerformance = (value: unknown): ReplyPerformance | und
 const visible = (text: string) => /[^\s\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/u.test(text)
 export const replyEventText = (reply: AssistantMessage, event: MessageStreamEvent, indexes: Map<number,number>) => {
   if (event.type === 'content_block_start' && event.content_block.type === 'text') return event.content_block.text
-  if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+  if (event.type === 'content_block_delta' && (event.delta.type === 'text_delta' || event.delta.type === 'text_replace')) {
     const i = indexes.get(event.index)
     if (i !== undefined && reply.blocks[i]?.type === 'text' && !reply.blocks[i]?.isTemplate) return event.delta.text
   }
@@ -81,7 +81,8 @@ export const createReplyPerformance = (startedAt: number | undefined, previous?:
       const delta = event.type === 'content_block_delta' ? event.delta : undefined
       const toolInput = start?.type === 'tool_use' || start?.type === 'server_tool_use' ? start.input : undefined
       customToolSeen ||= event.type === 'tool_stream_progress'
-      const token = Boolean((event.type === 'tool_stream_progress' && event.hasToken) || text?.length || (start?.type === 'thinking' && start.thinking.length) ||
+      thinkingSeen ||= event.type === 'response_summary'
+      const token = Boolean((event.type === 'response_summary' && event.summary) || (event.type === 'tool_stream_progress' && event.hasToken) || text?.length || (start?.type === 'thinking' && start.thinking.length) ||
         (delta?.type === 'thinking_delta' && delta.thinking.length) ||
         (delta?.type === 'input_json_delta' && delta.partial_json.length) ||
         (toolInput && typeof toolInput === 'object' && Object.keys(toolInput).length))

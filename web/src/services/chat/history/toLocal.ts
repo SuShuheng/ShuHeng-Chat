@@ -1,3 +1,4 @@
+import { cleanResponseSummary } from '../../api/responseSummary.js'
 import { normalizeBillingUsage } from '../billingUsage.js'
 import { isWebUrl } from '../../../utils/url.js'
 import type {
@@ -230,6 +231,7 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
     ].map(job=>({mode:'custom' as const, model:job.request.model,
       purpose:job.request.source?'image-edit' as const:'image-generation' as const,usage:normalizeBillingUsage('responses',job.usage)}))}),
     ...(message.shuheng_selected_image_indices && {selectedImageIndices:message.shuheng_selected_image_indices}),
+    ...(message.shuheng_responses && {responses:true as const,responseSummary:cleanResponseSummary(message.shuheng_response_summary)}),
     ...(message.shuheng_billing_review && {billingReview:true as const}),
     ...(message.shuheng_image_selection_by_model && {imageSelectionByModel:true}),
     ...(message.shuheng_performance && {performance:message.shuheng_performance}),

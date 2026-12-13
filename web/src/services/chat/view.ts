@@ -220,7 +220,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   }
 
   const flushPreamble = () => {
-    if (pendingText.length === 0) {
+    if (reply.responses || pendingText.length === 0) {
       return
     }
     const { markdown } = joinTextBlocks(pendingText, registry)

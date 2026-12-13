@@ -1,3 +1,4 @@
+import { cleanResponseSummary } from '../../api/responseSummary.js'
 import type { ServerToolUseBlock } from '../../api/types.js'
 import { getVisibleMessages, normalizeSession } from '../branches.js'
 import { describeReply } from '../describe.js'
@@ -254,6 +255,7 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
     return {
       ...tree,
       shuheng_message_key: message.id,
+      ...(message.role==='assistant' && message.responses && {shuheng_responses:true as const,shuheng_response_summary:cleanResponseSummary(message.responseSummary)}),
       ...(message.role === 'user' && message.turnTitle && {shuheng_turn_title:message.turnTitle}),
       ...(message.role === 'assistant' && message.imageJob && {shuheng_image_job:message.imageJob.state==='pending'?{...message.imageJob,state:'unknown' as const}:message.imageJob}),
       ...(message.role === 'assistant' && message.earlierImageJobs?.length && {shuheng_earlier_image_jobs:message.earlierImageJobs}),

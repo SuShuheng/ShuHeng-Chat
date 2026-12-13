@@ -66,6 +66,8 @@ export type ChatMessage = {
   shuheng_earlier_image_jobs?: ImageJob[]
   shuheng_selected_image_indices?: number[]
   shuheng_billing_review?: true
+  shuheng_responses?: true
+  shuheng_response_summary?: string
   shuheng_image_selection_by_model?: boolean
   /** 会话内自增 */
   id: number

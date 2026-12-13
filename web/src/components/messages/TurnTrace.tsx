@@ -114,7 +114,8 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   const t=labels[useSettings(s=>s.locale)]
   const entries=timeline(message,view)
   const fakeView={...view,steps:[]}
-  if(!entries.length) return <ReplyArea unified message={message} view={fakeView} streaming={streaming} hasResponse={hasResponse}/>
+  if(!entries.length) return <ReplyArea unified message={message} view={fakeView} streaming={streaming}
+    hasResponse={hasResponse && !(message.responses && streaming && message.responseStatusActive)}/>
   const chosenIds=message.imageSelectionByModel ? message.selectedImageIndices?.map(i=>i+1) : undefined
   const rows:ReactNode[]=entries.map((entry,i)=>{
     if(entry.kind==='think') {
@@ -178,7 +179,8 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   const liveThought = latestWork?.kind==='think' && latestWork.step.blocks.at(-1)?.endedAt===undefined &&
     latestWork.step.blocks.at(-1)?.elapsedSeconds===undefined
   return <ReplyArea unified message={message} view={view}
-    streaming={streaming || pendingImage} hasResponse={hasResponse && !pendingImage}
+    streaming={streaming || pendingImage} hasResponse={hasResponse && !pendingImage &&
+      !(message.responses && streaming && (message.responseStatusActive || liveStatus))}
     liveStatus={liveStatus} showThoughtPreview={liveThought}>
     <div className="turn-trace turn-trace-inner" data-turn-trace>{assembled}</div>
   </ReplyArea>
