@@ -2,7 +2,7 @@ import {installChatSync} from '../services/chat/sync/runtime.js'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
-import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
+import { isTabletDevice, useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
 import {
   bindChatPersistence,
   initChat,
@@ -78,7 +78,11 @@ export const App = () => {
   const preview = useCodePreview(state => state.preview)
   const previewSelected = useCodePreview(state => state.active === 'preview')
   const [expandedArtifact, setExpandedArtifact] = useState<string | null>(null)
-  const page:Page = settingsOpen ? 'settings' : leftDrawerOpen ? 'history' :
+  const tabletHistoryOpen = isTabletDevice && leftDrawerOpen
+  const pagesRef = useRef<HTMLDivElement>(null)
+  const historyRef = useRef<HTMLElement>(null)
+  const returnFocusRef = useRef<HTMLElement | null>(null)
+  const page:Page = settingsOpen ? 'settings' : leftDrawerOpen && !isTabletDevice ? 'history' :
     searchEntry || (session && detailsOpen) || (!activeId && emptyTree) ? 'tree' : 'chat'
   const showDetails = page==='tree' && !searchEntry && detailsOpen
   const expanded = Boolean(showDetails && previewSelected && preview && expandedArtifact===preview.id)
@@ -150,7 +154,12 @@ export const App = () => {
   }, [openDetails, activeId])
 
   const go = useCallback((next:Page) => {
-    if (next===page) return
+    if (isTabletDevice && next==='history') {
+      if (useMobileSider.getState().open) closeMobileSider()
+      else openMobileSider()
+      return
+    }
+    if (next===page) { if (isTabletDevice) closeMobileSider(); return }
     if (settingsOpen) closeSettings()
     closeSearchPanel()
     closeMobileSider()
@@ -160,6 +169,45 @@ export const App = () => {
     if (next==='settings') openSettings()
     if (next==='tree') openDetails()
   }, [page,settingsOpen,openDetails])
+
+  const showSelectedChat = useCallback(() => {
+    go('chat')
+  }, [go])
+
+  useLayoutEffect(() => {
+    const panes = pagesRef.current
+    if (!panes) return
+    if (tabletHistoryOpen) {
+      returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      historyRef.current?.focus({preventScroll:true})
+      panes.inert = true
+    } else {
+      panes.inert = false
+      const previous = returnFocusRef.current
+      returnFocusRef.current = null
+      if (previous && document.activeElement === document.body) {
+        if (previous.isConnected && previous.getClientRects().length &&
+            !previous.closest('[hidden],[aria-hidden=true],[inert]')) previous.focus({preventScroll:true})
+        else frameRef.current?.querySelector<HTMLButtonElement>('[data-glass-tab=history]')?.focus({preventScroll:true})
+      }
+    }
+  }, [tabletHistoryOpen, frameRef])
+
+  useEffect(() => {
+    if (!tabletHistoryOpen) return
+    const dismiss = (event:Event) => {
+      if (event.defaultPrevented || (event instanceof KeyboardEvent && event.key!=='Escape') ||
+          document.querySelector('dialog[open],[aria-modal=true],[role=menu],[role=listbox]')) return
+      event.preventDefault()
+      closeMobileSider()
+    }
+    document.addEventListener('keydown',dismiss,true)
+    document.addEventListener('seekdeck:android-back',dismiss,true)
+    return () => {
+      document.removeEventListener('keydown',dismiss,true)
+      document.removeEventListener('seekdeck:android-back',dismiss,true)
+    }
+  }, [tabletHistoryOpen])
 
   useEffect(() => {
     if (page!=='history' && page!=='tree') return
@@ -180,8 +228,8 @@ export const App = () => {
   }, [page,go,showDetails,expanded,exitPreview])
 
   useLayoutEffect(() => {
-    if (page !== 'chat') document.dispatchEvent(new Event('seekdeck:leave-chat'))
-  }, [page])
+    if (page !== 'chat' || tabletHistoryOpen) document.dispatchEvent(new Event('seekdeck:leave-chat'))
+  }, [page, tabletHistoryOpen])
   usePreventPageScroll(isMobile)
 
   useEffect(() => {
@@ -209,6 +257,7 @@ export const App = () => {
     <>
       <div ref={frameRef} data-pane-frame className={styles.frame+' '+styles.mobileFrame+' glass-app'} data-page={page}>
         <div className="glass-stage">
+        <div ref={pagesRef} className="glass-panes">
         {page==='history' && <div data-layout-pane="left" data-mobile-drawer="left" className="glass-page"><Sider mobile /></div>}
         <main className={styles.main+' glass-page'} data-layout-pane="chat" tabIndex={-1} aria-hidden={page!=='chat'}>
           {session && !isAndroid ? <button ref={treeButtonRef} type="button" id="open-conversation-tree"
@@ -283,7 +332,16 @@ export const App = () => {
         </div>}
         <SettingsDialog />
         </div>
-        {!expanded && <GlassDock page={page} go={go} />}
+        {tabletHistoryOpen && <div className="glass-tablet-history" data-tablet-history>
+          <div className="glass-history-scrim" data-history-scrim onClick={closeMobileSider} aria-hidden="true" />
+          <aside ref={historyRef} id="tablet-history-panel" className="glass-history-panel glass-surface"
+            data-layout-pane="left" data-mobile-drawer="left" tabIndex={-1}
+            aria-label={locale==='en-US'?'Conversation history':locale==='zh-TW'?'對話歷史':'对话历史'}>
+            <Sider mobile glass onOpenChat={showSelectedChat} />
+          </aside>
+        </div>}
+        </div>
+        {!expanded && <GlassDock page={page} go={go} historyExpanded={isTabletDevice ? tabletHistoryOpen : undefined} />}
       </div>
       <SessionDeletionDialog />
       <AppUpdatePrompt ready={ready && androidChatSettled} />

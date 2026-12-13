@@ -137,9 +137,9 @@
 }
 
 .liveStatus {
-  flex: 0 1 auto;
+  flex: 1 1 0;
   min-width: 0;
-  max-inline-size: 34%;
+  text-align: right;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -155,7 +155,7 @@
   min-inline-size: 0;
   margin-inline: 7px 0;
 }
-.title:disabled { cursor: default; }
+.title:disabled { cursor: default; opacity: 1; }
 .preview,
 .publicStatus {
   min-width: 0;
@@ -175,7 +175,15 @@
   mask-image: linear-gradient(to right, transparent, black 10px);
 }
 .title :is(.preview, .publicStatus) > bdi { flex: none; }
-.thinkingSteps [data-response-summary-detail],
+/* Keep the live text next to the orb and disclosure at the trailing edge. */
+.title[data-work-active] :is(.preview, .publicStatus, .liveStatus) {
+  justify-content: flex-start;
+  margin-inline: 0;
+  text-align: start;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.title[data-work-active] > .chevron { margin-inline-start: auto; }
 .thinkingSteps [data-thinking-waiting] {
   font: var(--dsw-font-markdown-small);
   overflow-wrap: anywhere;
@@ -489,4 +497,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .title .shimmer {
+    animation: none;
+    background: none;
+    color: inherit;
+  }
 }

@@ -22,7 +22,7 @@ import styles from './Sider.module.css'
 let lastRevealedActive: string | null | undefined
 
 /** 展开的侧边栏：名称与收起按钮、开启新对话、按时间分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
-export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
+export const Sider = ({ mobile = false, glass = false, onOpenChat }: { mobile?: boolean; glass?: boolean; onOpenChat?: () => void }) => {
   const t = useTranslate()
   const sessions = useChatStore((state) => state.sessions)
   const activeId = useChatStore((state) => state.activeId)
@@ -105,9 +105,14 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   }, [])
 
   return (
-    <div className={clsx(styles.sider, mobile && styles.mobile)}>
+    <div data-history-glass={glass || undefined} className={clsx(styles.sider, mobile && styles.mobile)}>
       <div className={styles.top}>
         <div className={selection ? styles.selectionTitle : styles.appName}>
+          {glass && !selection && <span className={styles.glassMark} aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 2.1c.35 3.4 2.1 5.15 5.5 5.5-3.4.35-5.15 2.1-5.5 5.5-.35-3.4-2.1-5.15-5.5-5.5 3.4-.35 5.15-2.1 5.5-5.5Z"/>
+            </svg>
+          </span>}
           {selection ? labels.select : t('appName')}
         </div>
         {selection ? (
@@ -126,8 +131,9 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         type="button"
         className={styles.newChat}
         onClick={() => {
+          const close = onOpenChat ?? closeMobileSider
           newChat()
-          closeMobileSider()
+          close()
         }}
       >
         <span className={styles.newChatIcon}>
@@ -160,6 +166,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                   selected={selection?.has(session.id)}
                   onToggle={() => toggleItem(session.id)}
                   onDelete={() => requestSessionDeletion([session.id])}
+                  onOpenChat={onOpenChat}
                 />
               ))}
             </div>

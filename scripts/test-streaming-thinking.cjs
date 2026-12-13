@@ -107,15 +107,91 @@ const server=http.createServer((req,res)=>{
           },marker)
           assert.deepEqual(result,{inside:true,fits:true,displayed:true},'newest characters are actually inside the visible preview')
         }
-        await heading.waitFor()
-        const waitingEnabled=await heading.isEnabled()
+        const connecting=page.locator('[data-turn-connecting]')
+        await connecting.waitFor()
+        assert.equal(await connecting.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)')
+        assert.equal(await area.count(),0,'metadata and hidden reasoning are not displayable tokens')
+        await screenshot('connecting')
         const phase=area.locator('[data-narrow-thinking] > button')
-        assert.equal(await phase.count(),1)
-        assert.equal(await phase.getAttribute('aria-expanded'),'true')
-        if(config.display==='expanded')await pane.locator('[data-thinking-waiting]').waitFor()
-        await page.evaluate(()=>window.pushThinking('正在规划车轮转速。'))
+        const summary=format==='responses'
+        assert.equal(await phase.count(),0)
+        await page.evaluate(()=>{
+          const selector='[data-turn-process] > button bdi'
+          window.framesSeen=[]
+          new MutationObserver(()=>{
+            const frame=document.querySelector(selector)?.textContent
+            if(frame&&frame!==window.framesSeen.at(-1))window.framesSeen.push(frame)
+          }).observe(document.querySelector('[data-model-reply]'),{childList:true,subtree:true,characterData:true})
+          window.pushThinking('正在规划车轮转速。')
+        })
+        if(summary){
+          await connecting.waitFor({state:'hidden'})
+          await header.getByText('正在规划车轮转速。',{exact:true}).waitFor()
+          const noDetails=async()=>{
+            assert.equal(await heading.isDisabled(),true)
+            assert.equal(await heading.getAttribute('aria-expanded'),null)
+            assert.equal(await pane.count(),0)
+            assert.equal(await phase.count(),0)
+          }
+          await noDetails()
+          await heading.locator('[data-work-orb=working]:not([data-work-paused])').waitFor()
+          await page.waitForFunction(()=>window.framesSeen.some((frame,i,all)=>i&&frame.length<all[i-1].length))
+          await header.getByText('正在规划车轮转速。',{exact:true}).waitFor()
+          await screenshot('summary-only-active')
+          await page.evaluate(()=>window.endFixture())
+          await page.locator('.ds-assistant-message-main-content').getByText('动画设计已完成。',{exact:true}).waitFor()
+          await noDetails()
+          assert.match((await heading.innerText()).trim(),/^耗时 \d+ 秒$/)
+          assert.equal(await header.count(),0)
+          assert.equal(await heading.locator('[data-work-paused] circle').count(),19)
+          await screenshot('summary-only-finished')
+          await page.evaluate(()=>{window.endFixture=undefined})
+          await input.fill('只回复正文，不调用工具。')
+          await input.press('Enter')
+          await page.waitForFunction(()=>!!window.endFixture)
+          const plain=page.locator('[data-model-reply]').last()
+          await plain.locator('[data-turn-connecting]').waitFor()
+          assert.equal(await plain.locator('[data-turn-process]').count(),0)
+          await page.evaluate(()=>window.endFixture())
+          await plain.locator('.ds-assistant-message-main-content').waitFor()
+          const plainHeading=plain.locator('[data-turn-process] > button')
+          assert.equal(await plainHeading.isDisabled(),true)
+          assert.equal(await plainHeading.getAttribute('aria-expanded'),null)
+          assert.match((await plainHeading.innerText()).trim(),/^耗时 \d+ 秒$/)
+          assert.equal(await plain.locator('[data-response-public-status], [data-testid=thinking-steps]').count(),0)
+
+          assert.deepEqual(errors,[])
+          console.log('PASS '+device.name+' summary without tools is never expandable')
+          continue
+        }
+        await heading.locator('[data-work-orb=working]').waitFor()
         await header.filter({hasText:'正在规划车轮转速。'}).waitFor()
+        assert.equal(await phase.count(),summary?0:1)
+        if(!summary)assert.equal(await phase.getAttribute('aria-expanded'),'true')
+        assert.equal(await header.getAttribute('aria-label'),'正在规划车轮转速。')
+        assert.equal(await header.locator('bdi').getAttribute('aria-hidden'),'true')
         if(out)await screenshot('first')
+        if(device.name==='iPhone'||device.name==='iPad'){
+          const frames=await page.evaluate(()=>window.framesSeen)
+          assert.ok(frames.length>=3,'multiple visible typewriter frames: '+JSON.stringify(frames))
+          await page.waitForTimeout(1340)
+          assert.equal(await page.evaluate(()=>window.framesSeen.length),frames.length,'plain thought never loops')
+        }
+        if(device.name==='iPhone'){
+          // Bursts faster than the typewriter's clock must not continuously
+          // defer the first character or force a replay of earlier text.
+          const samples=await page.evaluate(async()=>{
+            const frames=new Set()
+            for(const char of '正在检查骑车动画，核对下一帧的车轮和车架是否能衔接，调整背景。RAPID97'){
+              window.pushThinking(char)
+              await new Promise(r=>setTimeout(r,12))
+              frames.add(document.querySelector('[data-turn-process] > button bdi')?.textContent)
+            }
+            return frames.size
+          })
+          assert.ok(samples>=4,'header moves during rapid deltas')
+          await expectTail('RAPID97')
+        }
         const initial=await heading.getAttribute('aria-expanded')
         const toggle=await heading.isEnabled()
         await page.evaluate(()=>{
@@ -123,22 +199,19 @@ const server=http.createServer((req,res)=>{
           for(let i=0;i<24;i++) window.pushThinking('Checking motion timing and the alignment of the wheel. '.repeat(16))
           window.pushThinking('确认轮胎位置 A77')
         })
-        await page.waitForTimeout(250)
-        await screenshot('long')
-        console.log(device.name,format,{waitingEnabled,initial,toggle,firstTail:(await header.textContent()).slice(-8)})
         await expectTail('A77')
-        assert.equal(waitingEnabled,true)
-        assert.equal(toggle,true)
-        assert.equal(initial,String(config.display==='expanded'))
-        assert.equal(await pane.isVisible(),config.display==='expanded')
+        await screenshot('long')
+        assert.equal(toggle,!summary)
+        assert.equal(initial,summary?null:String(config.display==='expanded'))
+        assert.equal(await pane.isVisible(),!summary&&config.display==='expanded')
         if(initial==='true')await heading.tap()
         assert.equal(await pane.isVisible(),false)
         await page.evaluate(()=>window.pushThinking(' · 已确认车轮转速 B90'))
         await expectTail('B90')
         assert.equal(await pane.isVisible(),false)
         await screenshot('collapsed')
-        await heading.tap()
-        assert.equal(await pane.isVisible(),true)
+        if(!summary)await heading.tap()
+        assert.equal(await pane.isVisible(),!summary)
         await page.evaluate(()=>window.pushThinking(
           '\n\n动画使用统一的时间轴，让车轮和脚踏板保持同步。'+
           '\n\n将自行车拆成车架、车轮和脚踏板三组。车架与骑手整体平移，两个车轮各自绕轮心旋转。'+
@@ -146,29 +219,32 @@ const server=http.createServer((req,res)=>{
           '\n\n缩放画布时保留左右留白，确保手机竖屏也能看到完整路线。'+
           '\n\n正在校对最终动画 C91'))
         await expectTail('C91')
-        await pane.getByText(/最终动画 C91/).first().waitFor()
-        assert.equal(await area.locator('[data-narrow-thinking]').count(),1)
         assert.doesNotMatch(await area.innerText(),/PRIVATE_MARKER/)
-        if(format==='responses'){
-          assert.match(await phase.innerText(),/思考摘要/)
-          await area.locator('[data-response-summary-detail]').filter({hasText:'C91'}).waitFor()
-        }
-        await page.waitForFunction(()=>{
+        assert.equal(await area.locator('[data-response-summary-detail]').count(),0)
+        assert.equal(await phase.count(),summary?0:1)
+        if(!summary)await pane.getByText(/最终动画 C91/).first().waitFor()
+        if(!summary)await page.waitForFunction(()=>{
           const pane=document.querySelector('[data-narrow-thinking] [data-testid=narrow-thinking-steps]')
           return pane && pane.scrollHeight-pane.clientHeight-pane.scrollTop<3
         })
         if(out)await page.waitForTimeout(180)
         await screenshot('expanded')
-        if(format==='responses'){
-          await page.evaluate(()=>{
-            for(let i=1;i<20;i++)window.pushThinking('核对下一帧 '+i,i)
-            window.pushThinking('旧的内容',2)
-          })
-          await expectTail('19')
-        }
         await page.evaluate(()=>window.endFixture())
         await page.locator('.ds-assistant-message-main-content').getByText('动画设计已完成。',{exact:true}).waitFor()
         assert.equal(await pane.isVisible(),false)
+        assert.match((await heading.innerText()).trim(),/耗时 \d+ 秒/)
+        const restOrb=heading.locator('[data-work-orb=working][data-work-paused]')
+        assert.equal(await restOrb.evaluate(el=>getComputedStyle(el).animationPlayState),'paused')
+        assert.ok(await restOrb.locator('circle').evaluateAll(dots=>{
+          const key=dot=>[dot.getAttribute('r'), dot.getAttribute('opacity')].join('/')
+          const points=dots.map(dot=>[Number(dot.getAttribute('cx')),Number(dot.getAttribute('cy'))])
+          return dots.length===19 && new Set(dots.map(key)).size===1 && points.every(([x,y],i)=>{
+            const nearest=Math.min(...points.flatMap(([a,b],j)=>i===j?[]:Math.hypot(a-x,b-y)))
+            return Math.abs(nearest-4)<.001
+          })
+        }),'the stopped dots have uniform radius, opacity and spacing')
+        await screenshot('resting')
+
         await heading.tap()
         assert.equal(await pane.isVisible(),true)
         assert.equal(await phase.getAttribute('aria-expanded'),'false')

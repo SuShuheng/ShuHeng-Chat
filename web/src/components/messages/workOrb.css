@@ -1,0 +1,30 @@
+.work-connecting {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-markdown-small);
+}
+.work-orb {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: currentColor;
+  animation: work-orb-spin 2.1s linear infinite;
+}
+.work-orb[data-work-orb="working"] {
+  width: 16px;
+  height: 16px;
+  animation-duration: 1.45s;
+}
+.work-orb[data-work-paused] { animation-play-state: paused; }
+@keyframes work-orb-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .work-orb { animation: none; }
+}

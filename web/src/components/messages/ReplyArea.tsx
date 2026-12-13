@@ -15,7 +15,9 @@ import {
   IconThinkOutline16,
 } from '../base/icons.js'
 import { useSettings } from '../../services/settings.js'
-import type { AssistantMessage, ResponseSummaryPhase } from '../../services/chat/types.js'
+import type { AssistantMessage } from '../../services/chat/types.js'
+import { ThinkingPreview } from './ThinkingPreview.js'
+import { WorkOrb } from './WorkOrb.js'
 import { processSeconds } from '../../services/chat/processDuration.js'
 import {
   getAreaTitle,
@@ -72,8 +74,6 @@ export const ReplyArea = memo(function ReplyArea({
   unified = false,
   nested = false,
   liveStatus,
-  summaryPhase,
-  awaitingThought,
   children,
 }: {
   message: AssistantMessage
@@ -83,18 +83,17 @@ export const ReplyArea = memo(function ReplyArea({
   unified?: boolean
   nested?: boolean
   liveStatus?: string
-  summaryPhase?: ResponseSummaryPhase
-  awaitingThought?: boolean
   children?: ReactNode
 }) {
   const t = useTranslate()
   const sectionId = useId()
   const thinkingDisplay = useSettings(state => state.thinkingDisplay)
+  const locale = useSettings(state => state.locale)
   const scrollRef = useRef<HTMLDivElement>(null)
   // Respect explicit thinking mode, but still show thinking that a provider
   // returned without a matching request flag.
   const thinkingSteps = view.steps.filter((step): step is Extract<Step, { type: 'thinking' }> => step.type === 'thinking')
-  const thinking = message.thinking === true || thinkingSteps.length > 0 || !!summaryPhase || awaitingThought
+  const thinking = message.thinking === true || thinkingSteps.length > 0
   const lastStep = view.steps.at(-1)
   const lastThought = thinkingSteps.at(-1)?.blocks.at(-1)
   const currentThought = lastStep?.type === 'thinking' && lastThought
@@ -108,13 +107,13 @@ export const ReplyArea = memo(function ReplyArea({
   // Responses only exposes its public summary. Never use raw Responses
   // reasoning as a fallback, even for a legacy/imported message.
   const publicStatus = unified && message.responses ? message.responseSummary : undefined
-  const pending = awaitingThought || (nested && running && lastThought && !lastThought.thinking.trim())
-  const expandable = Boolean(children || view.steps.length || summaryPhase || pending)
+  const pending = (nested && running && lastThought && !lastThought.thinking.trim())
+  const expandable = Boolean(children || view.steps.length || pending)
   const defaultOpen = running && expandable && (nested || thinkingDisplay === 'expanded')
   const [expansion, setExpansion] = useState<{running:boolean; open:boolean}>()
   const open = expansion?.running === running ? expansion.open : defaultOpen
   if (expansion && expansion.running !== running) setExpansion(undefined)
-  useTicker(running && (unified || !open), 1000)
+  useTicker(running && !unified && !open, 1000)
   const followRef = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     const scroller = scrollRef.current
@@ -126,59 +125,62 @@ export const ReplyArea = memo(function ReplyArea({
       followRef.current = null
     }
   }, [open, running])
-  useLayoutEffect(() => { followRef.current?.() }, [view.steps, children, summaryPhase])
-  if (!expandable) { return null }
+  useLayoutEffect(() => { followRef.current?.() }, [view.steps, children])
   const now = Date.now()
-  const processCount = unified ? running ? processSeconds(message.createdAt,now) : message.processElapsedSeconds : undefined
+  const compactWork = unified && running
+  const processCount = unified ? message.processElapsedSeconds : undefined
   const phaseCount = nested && !running && thoughtEnded ? getTotalThinkingSeconds(view.steps, now) : null
+  const workLabel = locale === 'en-US' ? 'Work details' : locale === 'zh-TW' ? '工作詳情' : '工作详情'
+  const workDone = (seconds?:number) => locale === 'en-US'
+    ? seconds === undefined ? 'Duration unavailable' : 'Took ' + seconds + 's'
+    : seconds === undefined ? locale === 'zh-TW' ? '未記錄耗時' : '未记录耗时' : '耗时 ' + seconds + ' 秒'
   const title = unified
-    ? running ? open ? t('messageThinking') : t('turnActiveDuration', {count:processCount ?? 0})
-      : !hasResponse && !streaming && message.status!=='done' ? t('messageThinkStopped')
-      : processCount!==undefined ? t('turnActiveDuration',{count:processCount})
-      : thinkingSteps.length ? getAreaTitle(view, false, now, true) : t('turnProcessCompleted')
-    : summaryPhase ? running || summaryPhase.endedAt === undefined ? t('messagePublicReasoningSummary')
-      : t('messagePublicReasoningSummary')+' · '+t('turnActiveDuration',{count:processSeconds(summaryPhase.startedAt,summaryPhase.endedAt)})
+    ? running ? workLabel
+      : !hasResponse && !streaming && message.status!=='done'
+        ? locale === 'en-US' ? 'Work stopped' : locale === 'zh-TW' ? '工作已停止' : '工作已停止'
+        : workDone(processCount ?? getTotalThinkingSeconds(view.steps, now) ?? undefined)
     : phaseCount !== null ? t('turnActiveDuration', {count: phaseCount})
     : thinking ? getAreaTitle(view, streaming, now, !running && (hasResponse || (streaming && thoughtEnded))) : null
   const stopped = !streaming && !hasResponse
   const count = running && !open && !unified
     ? (thinkingSteps.length ? getTotalThinkingSeconds(view.steps, now) : null) ??
-      processSeconds(summaryPhase?.startedAt ?? message.createdAt, now)
+      processSeconds(message.createdAt, now)
     : null
-  const latestLine = !message.responses && (unified || (running && !open && !liveStatus))
+  const newest = unified ? message.blocks.at(-1) : lastThought
+  const waitingForLine = running && newest?.type === 'thinking' && !newest.thinking.trim()
+  const latestLine = !message.responses && !waitingForLine && running && (unified || (!open && !liveStatus))
     ? latestThoughtLine(thinkingSteps) : undefined
   const preview = latestLine && !unified ? latestLine + '…' : latestLine
   return (
     <div className={clsx(styles.area, title && styles.areaThinking)} data-thinking-area data-turn-process={unified || undefined} data-narrow-thinking={nested || undefined}>
       {title ? (
         <button type="button" className={styles.title} disabled={!expandable}
+          data-work-active={compactWork || undefined}
+          aria-label={compactWork ? [workLabel, publicStatus || liveStatus || preview].filter(Boolean).join(': ') : undefined}
           aria-expanded={expandable ? open : undefined} aria-controls={expandable ? sectionId : undefined}
           onClick={() => setExpansion({ running, open: !open })}>
           <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)} aria-hidden="true">
-            {nested ? <NarrowBrainIcon /> : <IconThinkOutline16 />}
+            {nested ? <NarrowBrainIcon /> : unified ? <WorkOrb mode="working" paused={!running} /> : <IconThinkOutline16 />}
           </span>
-          <span className={styles.titleMeta}>
+          {!compactWork && <span className={styles.titleMeta}>
             <span className={clsx(styles.titleText, running && styles.shimmer)} title={title}>{title}</span>
-            {unified && running && open && processCount!==undefined
-              ? <span className={styles.elapsed}>{t('messageThinkElapsed', {count:processCount})}</span>
-              : count !== null ? <span className={styles.elapsed}>{t('messageThinkElapsed', { count })}</span> : null}
-          </span>
-          {running && !open && liveStatus ? <span className={styles.liveStatus} title={liveStatus} data-turn-live-state>{liveStatus}</span> : null}
-          {publicStatus ? <span className={styles.publicStatus} title={publicStatus} data-response-public-status><bdi>{publicStatus}</bdi></span> :
-            preview ? <span className={clsx(styles.preview, unified && styles.thoughtHeaderPreview)}
-              title={unified ? preview : undefined}
-              data-testid={unified ? 'turn-thought-preview' : 'thinking-preview'}><bdi>{preview}</bdi></span> : null}
+            {count !== null ? <span className={styles.elapsed}>{t('messageThinkElapsed', { count })}</span> : null}
+          </span>}
+          {compactWork && publicStatus ? <ThinkingPreview loop active={running} leading={compactWork} className={styles.publicStatus} text={publicStatus}/> :
+            running && liveStatus ? <span className={styles.liveStatus} title={liveStatus} data-turn-live-state>{liveStatus}</span> :
+            unified && preview ? <ThinkingPreview loop={false} active={running && thoughtRunning} leading={compactWork}
+              className={clsx(styles.preview,styles.thoughtHeaderPreview)} text={preview}/> :
+            preview ? <span className={styles.preview} data-testid="thinking-preview"><bdi>{preview}</bdi></span> : null}
           {expandable && <span className={styles.chevron}>
             {open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
           </span>}
         </button>
       ) : null}
-      <div id={title ? sectionId : undefined} hidden={Boolean(title && !open)}
+      {expandable && <div id={title ? sectionId : undefined} hidden={Boolean(title && !open)}
         ref={title ? scrollRef : undefined}
         tabIndex={title && open ? 0 : undefined}
         className={title ? styles.thinkingSteps : undefined}
         data-testid={title ? nested ? 'narrow-thinking-steps' : 'thinking-steps' : undefined}>
-        {open && summaryPhase && <div data-response-summary-detail><bdi>{summaryPhase.summary}</bdi></div>}
         {open && pending && <div data-thinking-waiting>{t('messageThinkingPending')}</div>}
         {children ?? (!pending && (open || !title) ? view.steps.map((step, index) => (
           <StepItem
@@ -190,7 +192,7 @@ export const ReplyArea = memo(function ReplyArea({
             isLast={index === view.steps.length - 1}
           />
         )) : null)}
-      </div>
+      </div>}
     </div>
   )
 })

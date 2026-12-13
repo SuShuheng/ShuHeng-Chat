@@ -81,7 +81,8 @@ const server = http.createServer((req,res) => {
     }
     const tab=async id=>{
       await page.locator('[data-glass-tab="'+id+'"]').click()
-      await page.locator('[data-pane-frame][data-page="'+id+'"]').waitFor()
+      if(id==='history' && platform==='ipad') await page.locator('[data-tablet-history]').waitFor()
+      else await page.locator('[data-pane-frame][data-page="'+id+'"]').waitFor()
       const metrics=await page.evaluate(()=>{
         const dock=document.querySelector('.glass-dock').getBoundingClientRect()
         const stage=document.querySelector('.glass-stage').getBoundingClientRect()

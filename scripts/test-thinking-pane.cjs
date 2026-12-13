@@ -93,14 +93,17 @@ const server=http.createServer((req,res)=>{
       const thinking=phases.first()
       const steps=page.getByTestId('narrow-thinking-steps').first()
       await page.waitForFunction(()=>!!window.beginThought)
-      await steps.locator('[data-thinking-waiting]').waitFor()
+      await page.locator('[data-turn-connecting]').waitFor()
+      assert.equal(await whole.count(),0,'an empty provider event is not a first token')
+      await page.evaluate(()=>window.beginThought())
+      await steps.getByText('当前最新一句').waitFor()
+      assert.equal(await page.locator('[data-turn-connecting]').count(),0)
       assert.equal(await whole.getAttribute('aria-expanded'),'true')
       assert.equal(await phases.count(),1)
       assert.equal(await thinking.getAttribute('aria-expanded'),'true')
       await whole.tap()
       assert.equal(await steps.isVisible(),false)
       await whole.tap()
-      await page.evaluate(()=>window.beginThought())
       await steps.getByText('当前最新一句').waitFor()
       const headerPreview=whole.getByTestId('turn-thought-preview')
       await headerPreview.getByText('当前最新一句',{exact:true}).waitFor()
@@ -198,26 +201,37 @@ const server=http.createServer((req,res)=>{
       assert.equal(await whole.getAttribute('aria-expanded'),'true','a narrow thought closes independently')
       assert.equal(await steps.isVisible(),false)
       assert.equal(await page.getByText('正式回答',{exact:true}).count(),0)
+      const toolStartedAt = Date.now()
       await page.evaluate(()=>window.startSearch())
       const seconds = async () => {
         const match = (await whole.innerText()).match(/(\d+)\s*秒/)
         assert(match,'the broad timer is visible')
         return Number(match[1])
       }
-      const awaitNextSecond = n => page.waitForFunction(before => {
-        const text = document.querySelector('[data-turn-process] > button')?.textContent
-        return Number(text?.match(/(\d+)\s*秒/)?.[1]) > before
-      }, n, {timeout:2600})
-      await awaitNextSecond(await seconds()) // expanded and idle awaiting the tool
+      const assertCompact = async () => {
+        assert.equal(await whole.innerText(),'正在搜索网页')
+        assert.equal(await whole.locator('[data-work-orb=working]').count(),1)
+        assert.ok(await whole.evaluate(el=>{
+          const icon=el.querySelector('[data-work-orb]').getBoundingClientRect()
+          const status=el.querySelector('[data-turn-live-state]').getBoundingClientRect()
+          return status.left-icon.right>=0 && status.left-icon.right<12
+        }),'the status starts right next to the orb')
+      }
+      await whole.locator('[data-turn-live-state]').getByText('正在搜索网页',{exact:true}).waitFor()
+      assert.equal(await headerPreview.count(),0,'expanded search replaces the previous thought')
+      if(out && [390,1024].includes(size.width)) await page.screenshot({
+        path:path.join(out,(size.mobile?'iPhone':'iPad')+'-Search-Expanded.png')})
+      await assertCompact()
+      await page.waitForTimeout(1100) // fixture tool remains pending
       await whole.click()
       await whole.locator('[data-turn-live-state]').getByText('正在搜索网页',{exact:true}).waitFor()
-      await awaitNextSecond(await seconds()) // no tool result between these ticks
-      const waitedSeconds = await seconds()
+      await assertCompact()
+      await page.waitForTimeout(1100)
+      const waitedSeconds = Math.floor((Date.now()-toolStartedAt)/1000)
       if(out && [390,1024].includes(size.width)) await page.screenshot({
         path:path.join(out,(size.mobile?'iPhone':'iPad')+'-Thinking-Tool-Wait.png')})
-      await headerPreview.getByText('实时追加的最后一句',{exact:true}).waitFor()
-      assert(await headerPreview.evaluate(el=>el.clientWidth>0&&el.parentElement.scrollWidth<=el.parentElement.clientWidth+1))
-      assert.match(await whole.innerText(),/已思考 \d+ 秒/)
+      assert.equal(await headerPreview.count(),0,'collapsed search replaces the previous thought')
+      assert(await whole.locator('[data-turn-live-state]').evaluate(el=>el.clientWidth>0&&el.parentElement.scrollWidth<=el.parentElement.clientWidth+1))
       await page.evaluate(()=>window.finishSearch())
       await whole.locator('[data-turn-live-state]').waitFor({state:'hidden'})
       await whole.click()
@@ -251,11 +265,14 @@ const server=http.createServer((req,res)=>{
       await page.getByText('正式回答',{exact:true}).waitFor()
       const finalSeconds=await seconds()
       assert(finalSeconds>=waitedSeconds,'final duration includes the whole tool wait')
+      assert.match(await completed.innerText(),/^耗时 \d+ 秒$/)
+      assert.equal(await completed.locator('[data-work-orb=working]').evaluate(el=>getComputedStyle(el).animationPlayState),'paused')
+
       if(size.width===390) {
         await page.waitForTimeout(1200)
         assert.equal(await seconds(),finalSeconds,'the timer freezes while the answer is still streaming')
       }
-      await headerPreview.getByText('最后核对出发时刻',{exact:true}).waitFor()
+      assert.equal(await headerPreview.count(),0,'finished work does not show the live preview')
       assert.equal(await steps.isVisible(),false)
       if(out && [390,1024].includes(size.width)) await page.screenshot({
         path:path.join(out,(size.mobile?'iPhone':'iPad')+'-Thinking-Collapsed.png')})
@@ -267,7 +284,7 @@ const server=http.createServer((req,res)=>{
       assert.equal(await thinking.innerText(),firstPhaseTitle)
       if(out && [390,1024].includes(size.width)) await page.screenshot({
         path:path.join(out,(size.mobile?'iPhone':'iPad')+'-Thinking-Phases-Done.png')})
-      await headerPreview.getByText('最后核对出发时刻',{exact:true}).waitFor()
+      assert.equal(await headerPreview.count(),0,'finished work does not show the live preview')
       assert.equal(await steps.isVisible(),false)
       await thinking.click()
       await steps.getByText('实时追加的最后一句').waitFor()
@@ -303,7 +320,7 @@ const server=http.createServer((req,res)=>{
         await page.reload()
         await page.locator('[data-glass-tab=history]').click()
         await page.locator('[data-session-id="'+restoredID+'"]').click()
-        await headerPreview.getByText('最后核对出发时刻',{exact:true}).waitFor()
+        assert.equal(await headerPreview.count(),0,'finished work does not show the live preview')
         await whole.click()
         assert.deepEqual(await phases.allInnerTexts(),['已思考 1 秒','已思考 2 秒','已思考 3 秒'])
         await phases.nth(1).click()
@@ -333,7 +350,7 @@ const server=http.createServer((req,res)=>{
         await page.evaluate(()=>{window.endThought();window.writeFinal()})
         await page.waitForFunction(()=>{
           const last = Array.from(document.querySelectorAll('[data-testid=thinking-steps]')).at(-1)
-          return last?.hidden && last.previousElementSibling?.textContent.includes('已思考')
+          return last?.hidden && last.previousElementSibling?.textContent.includes('耗时')
         })
         await page.evaluate(()=>window.finishReply())
         await page.getByText('正式回答',{exact:true}).last().waitFor()

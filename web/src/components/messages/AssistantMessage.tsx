@@ -15,7 +15,7 @@ import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
 import { ReplyActions } from './ReplyActions.js'
-import { deliveredImageSlots, expectsThinking, TurnTrace } from './TurnTrace.js'
+import { deliveredImageSlots, TurnTrace } from './TurnTrace.js'
 import { useReplyView } from './useReplyView.js'
 import {
   BranchSwitcher,
@@ -23,6 +23,7 @@ import {
   type SelectMessageVersion,
 } from './BranchSwitcher.js'
 import styles from './AssistantMessage.module.css'
+import { WorkOrb } from './WorkOrb.js'
 
 const TOP_UP_URL = 'https://platform.deepseek.com/top_up'
 
@@ -58,13 +59,17 @@ export const AssistantMessage = memo(function AssistantMessage({
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)
     .join('\n\n')
-  const waiting = !imageJob && streaming && view.steps.length === 0 && !view.answer && !expectsThinking(message) && !message.responseSummary && !message.blocks.some(b=>b.type==='thinking')
+  const waiting = streaming && !imageJob && !answer && !message.responseSummary &&
+    !message.blocks.some(block => block.type === 'server_tool_use' ||
+      (block.type === 'text' && !!block.text.trim()) ||
+      (block.type === 'thinking' && !message.responses && !!block.thinking.trim()))
+  const connecting = locale === 'en-US' ? 'Connecting....' : locale === 'zh-TW' ? '連線中…' : '连接中…'
   const summaryEntry = `${message.id}-summary`
   return (
     <div className={styles.message} data-conversation-message={message.id} data-model-reply
       style={{'--reply-text-scale': replyTextSize / 100} as CSSProperties}>
       {billingAnswer && streaming && !answer && <p role="status" className={styles.notice}>{locale==='en-US'?'Reviewing the redacted billing summary…':locale==='zh-TW'?'正在分析脫敏帳單…':'正在分析脱敏账单…'}</p>}
-      {refused || billingAnswer ? null : (
+      {refused || billingAnswer || waiting ? null : (
         <TurnTrace message={message} view={view} streaming={streaming}
           sessionId={sessionId} busy={busy} hasResponse={!!responseText} />
       )}
@@ -86,13 +91,9 @@ export const AssistantMessage = memo(function AssistantMessage({
           : (locale==='en-US'?'The image is available, but the chat reply did not finish.':locale==='zh-TW'?'圖片已返回，但對話模型未完成正文回覆。':'图片已返回，但对话模型未完成正文回复。')}
       </div> : null}
       {!answer && slots ? Object.entries(slots).map(([key,value])=><div key={key}>{value}</div>) : null}
-      {waiting ? (
-        <div className={styles.waiting}>
-          {[0, 1, 2].map((index) => (
-            <span key={index} className={styles.waitingDot} />
-          ))}
-        </div>
-      ) : null}
+      {waiting && !billingAnswer && <div className="work-connecting" role="status" data-turn-connecting>
+        <WorkOrb mode="connecting" /><span>{connecting}</span>
+      </div>}
       {notice?.presentation === 'response' ? (
         <Markdown
           className="ds-assistant-message-main-content"

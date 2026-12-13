@@ -81,7 +81,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
       const y=Math.max(0,rect.top)
       const width=Math.min(rect.right,window.innerWidth)-x
       const height=Math.min(rect.bottom,window.innerHeight)-y
-      const covered=Array.from(document.querySelectorAll('dialog[open], [role="dialog"]:not([hidden]), [role="menu"], [role="listbox"]'))
+      const covered=element.closest('[inert]') || Array.from(document.querySelectorAll('dialog[open], [role="dialog"]:not([hidden]), [role="menu"], [role="listbox"]'))
         .some(other=>!other.contains(element)&&other.getClientRects().length>0)
       if(covered || width<8 || height<8 || getComputedStyle(element).visibility==='hidden'){hide();return}
       // Native always draws its own accessible handle at the left of its
@@ -114,7 +114,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
     // portal elements (settings/share menus) participate independently.
     const mutations=new MutationObserver(schedule)
     for(let parent:HTMLElement|null=element;parent;parent=parent.parentElement)
-      mutations.observe(parent,{attributes:true,attributeFilter:['class','style','hidden','aria-hidden','data-expanded-preview']})
+      mutations.observe(parent,{attributes:true,attributeFilter:['class','style','hidden','aria-hidden','data-expanded-preview','inert']})
     const portal=new MutationObserver(schedule)
     portal.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open','hidden','aria-modal','aria-label','role']})
     const onVisibility=()=>{if(document.hidden)hide();else schedule()}

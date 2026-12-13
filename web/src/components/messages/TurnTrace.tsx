@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { useSettings } from '../../services/settings.js'
 import type { ServerToolUseBlock, WebFetchToolResultBlock, WebSearchToolResultBlock } from '../../services/api/types.js'
 import { imageBatches, type ImageJob } from '../../services/chat/imageJobs.js'
-import type { AssistantMessage, ResponseSummaryPhase } from '../../services/chat/types.js'
+import type { AssistantMessage } from '../../services/chat/types.js'
 import type { ReplyView, ThinkingStep } from '../../services/chat/view.js'
 import { IconBrowseOutline16, IconCheckOutline16, IconChevronRightOutline14, IconEditOutline16, IconLinkOutline16, IconSearchOutline16 } from '../base/icons.js'
 import { Markdown } from '../markdown/Markdown.js'
@@ -13,7 +13,6 @@ import './turnTrace.css'
 type ToolOutput=WebFetchToolResultBlock|WebSearchToolResultBlock
 type Line =
   | {key:string;kind:'think';step:ThinkingStep}
-  | {key:string;kind:'summary';phase?:ResponseSummaryPhase}
   | {key:string;kind:'text';markdown:string}
   | {key:string;kind:'web';call:ServerToolUseBlock;answer?:ToolOutput}
   | {key:string;kind:'image';job:ImageJob;ids:number[]}
@@ -25,9 +24,6 @@ const labels = {
   'en-US': {search:'Web search',open:'Open webpage',find:'Find in page',read:'Read link',generation:'Generate images',edit:'Edit image',liveSearch:'Searching the web',liveBrowse:'Browsing the web',liveGenerate:'Generating image',liveEdit:'Editing image',
     selection:'Select final images',group:'Tools used',runningGroup:'Calling tools',times:'calls',input:'Input',output:'Output',busy:'Running',done:'Completed',failed:'Failed',unknown:'Unconfirmed',empty:'No output yet',images:'images'},
 } as const
-
-export const expectsThinking=(message:AssistantMessage)=>
-  message.effort ? message.effort!=='off' : !!message.thinking
 
 function timeline(message:AssistantMessage,view:ReplyView,waiting:boolean):Line[] {
   const entries:Line[]=[]
@@ -62,24 +58,6 @@ function timeline(message:AssistantMessage,view:ReplyView,waiting:boolean):Line[
   putImages(order)
   for(const [i,{job,ids}] of jobs.entries()){
     if(job.traceOrder===undefined||job.traceOrder>order)entries.push({key:'image-'+i,kind:'image',job,ids})
-  }
-  if(message.responses && message.responseSummary) {
-    // Historic/synced messages have only the last public status.
-    const phases=message.responsePhases?.length ? message.responsePhases :
-      [{summary:message.responseSummary,afterTools:entries.length,startedAt:message.createdAt}]
-    let at=0, tools=0
-    for(const [index,phase] of phases.entries()) {
-      while(at<entries.length && tools<phase.afterTools) {
-        const step=entries[at++]
-        if(step.kind==='web'||step.kind==='image') { tools++ }
-      }
-      entries.splice(at++,0,{key:'summary-'+index,kind:'summary',phase})
-    }
-  }
-  // Before the provider's first visible bytes, show a pending phase for
-  // requests made with thinking enabled. Never synthesize a reply block.
-  if(!entries.length && waiting && expectsThinking(message) && !message.blocks.length) {
-    entries.push({key:message.responses?'summary-0':'thought-0',kind:'summary'})
   }
   return entries
 }
@@ -137,15 +115,16 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   const t=labels[useSettings(s=>s.locale)]
   const entries=timeline(message,view,streaming && !hasResponse)
   const fakeView={...view,steps:[]}
-  if(!entries.length) { return null }
   const chosenIds=message.imageSelectionByModel ? message.selectedImageIndices?.map(i=>i+1) : undefined
+  // Public status and measured prose can show a header, but only actual
+  // reasoning phases or tool records provide a disclosure body.
+  if(!entries.some(entry=>entry.kind!=='text') && !chosenIds?.length) {
+    const finalProse = hasResponse && !(streaming && message.responseStatusActive)
+    const hasPublicStatus = message.responses && !!message.responseSummary?.trim()
+    if(!hasPublicStatus && !(finalProse && message.processElapsedSeconds!==undefined)) return null
+    return <ReplyArea unified message={message} view={fakeView} streaming={streaming} hasResponse={finalProse}/>
+  }
   const rows:ReactNode[]=entries.map((entry,i)=>{
-    if(entry.kind==='summary') {
-      const phaseActive=streaming && entry.phase?.endedAt===undefined && i===entries.length-1 &&
-        (!hasResponse || !!message.responseStatusActive)
-      return <ReplyArea nested key={entry.key} message={message} view={fakeView}
-        streaming={phaseActive} hasResponse={!phaseActive} summaryPhase={entry.phase} awaitingThought={!entry.phase}/>
-    }
     if(entry.kind==='think') {
       const phaseActive=streaming&&i===entries.length-1&&!hasResponse
       return <ReplyArea nested key={entry.key} message={message} view={{...fakeView,steps:[entry.step]}}
@@ -205,8 +184,8 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
       ? latestWork.call.input.action==='search' ? t.liveSearch : t.liveBrowse
       : undefined
   return <ReplyArea unified message={message} view={view}
-    streaming={streaming || pendingImage} hasResponse={hasResponse && !pendingImage &&
-      !(message.responses && streaming && (message.responseStatusActive || liveStatus))}
+    streaming={streaming || pendingImage} hasResponse={hasResponse && !liveStatus &&
+      !(message.responses && streaming && message.responseStatusActive)}
     liveStatus={liveStatus}>
     <div className="turn-trace turn-trace-inner" data-turn-trace>{assembled}</div>
   </ReplyArea>

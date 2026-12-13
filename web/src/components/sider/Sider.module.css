@@ -288,3 +288,56 @@
 .selectionSpacer { height: 40px; flex-shrink: 0; }
 
 .bottom:has([data-dav-sidebar]) { flex-direction:column; height:auto; padding-block:4px; }
+
+.sider[data-history-glass] .top {
+  padding:0;
+  gap:8px;
+  margin-block-end:10px;
+}
+.sider[data-history-glass] .appName {
+  display:flex;
+  align-items:center;
+  gap:9px;
+  padding-inline-start:0;
+  font-size:.98rem;
+  color:var(--glass-ink);
+}
+.glassMark {
+  display:grid;
+  flex:none;
+  place-items:center;
+  inline-size:28px;
+  block-size:28px;
+  border-radius:9px;
+  color:var(--glass-focus);
+  background:linear-gradient(145deg,var(--glass-glint),var(--glass-under));
+  border:1px solid var(--glass-edge);
+}
+.sider[data-history-glass] .newChat {
+  justify-content:flex-start;
+  border:1px solid var(--glass-edge);
+  border-radius:12px;
+  background:var(--glass-under);
+  color:var(--glass-ink);
+  box-shadow:inset 0 1px 0 var(--glass-glint);
+}
+.sider[data-history-glass] .newChat:hover {
+  background:color-mix(in srgb,var(--glass-pane),var(--glass-focus) 8%);
+}
+.sider[data-history-glass] .listWrap {
+  padding-block-start:10px;
+  border-block-start:1px dashed var(--glass-edge);
+}
+.sider[data-history-glass] .sectionHeader {
+  color:var(--glass-muted);
+  background:var(--glass-pane);
+  backdrop-filter:blur(12px);
+  border-radius:8px;
+  font-size:.73rem;
+  font-weight:600;
+  letter-spacing:.025em;
+}
+.sider[data-history-glass] .bottom,
+.sider[data-history-glass] .bulkActions {
+  border-block-start:1px solid var(--glass-edge);
+}

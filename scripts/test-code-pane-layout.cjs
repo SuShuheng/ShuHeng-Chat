@@ -208,6 +208,24 @@ const server = http.createServer((req,res) => {
       }
       const back=()=>page.evaluate(()=>!document.dispatchEvent(new Event('seekdeck:android-back',{cancelable:true})))
       await nativeFrame.locator('main').waitFor()
+      if(device.id==='iPad mini'){
+        const history=page.locator('[data-glass-tab=history]')
+        const overlay=page.locator('[data-tablet-history]')
+        const mark=await page.evaluate(()=>window.previewWire.length)
+        await history.click()
+        await overlay.waitFor()
+        await page.waitForFunction(mark=>window.previewWire.slice(mark).some(m=>m.op==='codePreviewHide'),mark)
+        assert.equal(await page.locator('[data-native-facsimile]').count(),0)
+        assert.equal(await preview.getAttribute('aria-selected'),'true')
+        assert.equal(await page.locator('[data-pane-frame]').getAttribute('data-page'),'tree')
+        await history.click()
+        await overlay.waitFor({state:'detached'})
+        await nativeFrame.locator('main').waitFor()
+        assert.deepEqual(await page.evaluate(mark=>window.previewWire.slice(mark).filter(m=>
+          m.op==='codePreviewHide'||m.op==='codePreviewShow'||m.op==='codePreviewReset').map(m=>[m.op,m.id]),mark),
+          [['codePreviewHide',undefined],['codePreviewShow',nativeRect.id]])
+      }
+      const showsBeforeExpand=await page.evaluate(()=>window.previewWire.filter(m=>m.op==='codePreviewShow').length)
       assert.equal(await content.getByRole('button',{name:'分享'}).count(),0)
       await shot('pane')
       await expand.click()
@@ -219,7 +237,7 @@ const server = http.createServer((req,res) => {
       await shot('landscape')
       await page.setViewportSize({width:device.width,height:device.height})
       await fullSize(device.width,device.height)
-      assert.equal(await page.evaluate(()=>window.previewWire.filter(m=>m.op==='codePreviewShow').length),1,'full screen must not reload the document')
+      assert.equal(await page.evaluate(()=>window.previewWire.filter(m=>m.op==='codePreviewShow').length),showsBeforeExpand,'full screen must not reload the document')
       await page.evaluate(()=>{const d=document.createElement('dialog');d.id='test-dialog';document.body.appendChild(d)})
       await page.waitForTimeout(50)
       await page.evaluate(()=>document.querySelector('#test-dialog').showModal())

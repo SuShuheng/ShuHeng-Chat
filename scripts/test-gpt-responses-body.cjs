@@ -28,7 +28,7 @@ const server=http.createServer((req,res)=>{
       const page=await browser.newPage({viewport:{width:device.width,height:device.height},locale:'zh-CN',colorScheme:device.name==='iPad'?'light':'dark',hasTouch:true,isMobile:!!device.phone,
         userAgent:'Mozilla/5.0 ('+device.ua+') AppleWebKit/605.1.15'})
       page.setDefaultTimeout(12000)
-      const expectedSummary=device.name==='Android'?'已排好布局。':'已完成贴纸与代码排版。'
+      const expectedSummary=device.name==='Android'?'LATEST39':'已完成贴纸与代码排版。'
       const errors=[]
       page.on('pageerror',e=>errors.push(String(e)))
       await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
@@ -59,6 +59,7 @@ const server=http.createServer((req,res)=>{
           if(req.op==='publicPricing')throw Error('offline fixture')
           if(req.op==='magpieImageRun'){
             window.imageCount++
+            await new Promise(resolve=>{window.completeImage=resolve})
             const cv=document.createElement('canvas');cv.width=100;cv.height=72
             const ctx=cv.getContext('2d');ctx.fillStyle='#d8eafe';ctx.fillRect(0,0,100,72)
             ctx.fillStyle='#3067db';ctx.fillRect(13,13,74,46)
@@ -108,6 +109,8 @@ const server=http.createServer((req,res)=>{
                 {type:'response.reasoning_summary_text.delta',output_index:device.name==='Android'?6:0,item_id:'reason',summary_index:1,delta:'已排好'},
                 {type:'response.reasoning_summary_text.delta',output_index:device.name==='Android'?6:0,item_id:'reason',summary_index:1,delta:'布局。'},
                 {type:'response.reasoning_summary_text.done',item_id:'reason',summary_index:0,text:'旧摘要不得覆盖最新状态。'})
+              window.replaceSummaryFixture=text=>send(
+                {type:'response.reasoning_summary_text.done',output_index:device.name==='Android'?6:0,item_id:'reason',summary_index:1,text})
               window.releaseFixture=()=>{
                 const call={type:'function_call',id:'img-call',call_id:'call-image',name:'shuheng_image',
                   arguments:JSON.stringify({action:'generate',prompt:'Single simple sticker',n:1,size:'1:1'})}
@@ -139,27 +142,48 @@ const server=http.createServer((req,res)=>{
       await composer.press('Enter')
       const reply=page.locator('[data-model-reply]').last()
       const status=reply.locator('[data-response-public-status]')
-      await status.filter({hasText:'正在准备贴纸版式。'}).waitFor()
-      assert.equal(await reply.locator('[data-narrow-thinking]').count(),1)
       await page.waitForFunction(()=>Boolean(window.releaseFixture))
       const heading=reply.locator('[data-turn-process] > button')
-      assert.equal(await heading.isEnabled(),true,'a public summary opens a labelled phase')
+      await reply.locator('[data-turn-connecting]').waitFor({state:'hidden'})
+      await status.waitFor()
+      assert.equal(await heading.isDisabled(),true,'public status alone has no disclosure')
+      assert.equal(await heading.getAttribute('aria-expanded'),null)
+      assert.equal(await reply.getByTestId('thinking-steps').count(),0)
+      assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
       const detail=reply.locator('[data-response-summary-detail]')
-      assert.equal(await detail.isVisible(),false)
-      assert.equal(await status.count(),1)
-      assert.match(await status.innerText(),/LongSingleWordWithoutSpaces/)
-      assert.ok(await heading.evaluate(el=>{
-        const title=el.querySelector('[class*=titleText]')
-        const style=getComputedStyle(title)
-        return el.scrollWidth<=el.clientWidth+1&&style.whiteSpace==='nowrap'&&
-          title.getBoundingClientRect().width>32&&title.scrollWidth<=title.clientWidth+1
-      }),'long summaries leave the thinking title on a readable single line')
-      assert.equal(await reply.locator('[data-testid=thinking-steps]').isVisible(),false)
-      if(out){fs.mkdirSync(out,{recursive:true});await heading.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,device.name+'-GPT-Responses-live.png')})}
       await page.evaluate(()=>window.appendSummaryFixture())
-      await heading.locator('[data-response-public-status]').filter({hasText:'已排好布局。'}).waitFor()
-      assert.equal(await status.textContent(),'已排好布局。')
+      await page.evaluate(()=>window.replaceSummaryFixture('HEAD17 '+ 'Earlier content. '.repeat(25)+' LATEST39'))
       await page.evaluate(()=>window.releaseFixture())
+      await page.waitForFunction(()=>Boolean(window.completeImage))
+      await reply.locator('[data-turn-tool=image][data-tool-state=busy]').waitFor({state:'attached'})
+      assert.equal(await heading.locator('[data-turn-live-state]').count(),0)
+      assert.match(await status.getAttribute('aria-label'),/^HEAD17 .*LATEST39$/)
+      assert.equal(await heading.isEnabled(),true,'actual tool records enable disclosure')
+      await heading.click()
+      await reply.locator('[data-turn-image-live]').waitFor()
+      assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
+      assert.equal(await heading.locator('[data-turn-live-state]').count(),0)
+      await status.filter({hasText:'LATEST39'}).waitFor()
+      if(out)await page.screenshot({path:path.join(out,device.name+'-GPT-Tool.png')})
+      assert.equal(await heading.locator('[data-work-orb=working]').count(),1)
+      assert.doesNotMatch(await heading.innerText(),/工作中|\d+ 秒/)
+      assert.ok(await heading.evaluate(el=>{
+        const orb=el.querySelector('[data-work-orb]').getBoundingClientRect()
+        const preview=el.querySelector('[data-response-public-status] bdi').getBoundingClientRect()
+        return preview.left>=orb.right && preview.left-orb.right<12
+      }),'summary follows immediately after the orb')
+      await status.locator('bdi').evaluate(node=>{
+        window.publicFrames=[node.textContent]
+        const observer=new MutationObserver(()=>window.publicFrames.push(node.textContent))
+        observer.observe(node,{childList:true})
+        window.stopPublicFrames=()=>observer.disconnect()
+      })
+      await page.waitForFunction(()=>window.publicFrames.filter(frame=>frame.endsWith('LATEST39')).length>=2)
+      const frames=await page.evaluate(()=>{window.stopPublicFrames();return window.publicFrames})
+      assert.ok(frames.some((frame,i)=>i>0&&frame.length<frames[i-1].length),'the current status retypes')
+      assert.ok(frames.every(frame=>!frame.includes('HEAD17')),'older summary never replays')
+
+      await page.evaluate(()=>window.completeImage())
       const body=reply.locator('.ds-assistant-message-main-content')
       await page.waitForFunction(()=>Boolean(window.resolveFinalFixture))
       assert.doesNotMatch(await reply.innerText(),/正在排版的草稿|迟到标记的过程说明|第二份临时草稿/)
@@ -180,28 +204,22 @@ const server=http.createServer((req,res)=>{
       }
       assert.equal(await reply.locator('[data-turn-process] [data-kind]').count(),0)
       assert.doesNotMatch(await reply.innerText(),/PRIVATE_REASONING|正在排版的草稿/)
-      await status.filter({hasText:expectedSummary}).waitFor()
+      assert.equal(await status.count(),0,'completed header has no live summary')
+      assert.match(await heading.innerText(),/^耗时 \d+ 秒$/)
       if(out){fs.mkdirSync(out,{recursive:true});await heading.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,device.name+'-GPT-Responses.png')})}
       await reply.locator('[data-turn-process] > button').click()
       await reply.locator('[data-turn-tool=image]').waitFor()
-      await status.filter({hasText:expectedSummary}).waitFor()
-      assert.ok(await status.evaluate(el=>el.getBoundingClientRect().width>0&&el.parentElement.scrollWidth<=el.parentElement.clientWidth+1))
+      assert.equal(await status.count(),0,'completed header has no live summary')
+      assert.ok(await heading.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
       assert.doesNotMatch(await body.innerText(),/过程说明|第二份临时草稿/)
       if(device.name==='Android')await body.getByText('第二个最终片段已经确认。',{exact:true}).waitFor()
       if(out){await heading.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,device.name+'-GPT-Responses-expanded.png')})}
       assert.equal(await reply.locator('[data-turn-trace] [data-kind]').count(),0)
-      assert.equal(await reply.locator('[data-narrow-thinking]').count(),device.name==='Android'?1:2)
+      assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
       assert.equal(await detail.count(),0)
-      assert.equal(await status.textContent(),expectedSummary)
+      assert.equal(await status.count(),0)
       assert.doesNotMatch(await reply.getByTestId('thinking-steps').innerText(),/已排好布局|已完成贴纸与代码排版|PRIVATE_REASONING/)
-      const phases=reply.locator('[data-narrow-thinking] > button')
-      assert.match(await phases.first().innerText(),/思考摘要/)
-      await phases.first().click()
-      assert.equal(await detail.first().innerText(),'已排好布局。')
-      if(device.name!=='Android'){
-        await phases.last().click()
-        assert.equal(await detail.last().innerText(),expectedSummary)
-      }
+      assert.equal(await heading.locator('[data-turn-live-state]').count(),0)
       await page.waitForFunction(async expectedSummary=>{
         return await new Promise(resolve=>{
           const open=indexedDB.open('chat-demo')
@@ -212,7 +230,7 @@ const server=http.createServer((req,res)=>{
             rows.onsuccess=()=>{
               const session=rows.result.find(s=>s.title==='贴纸回归')
               const a=session?.messages.find(m=>m.role==='assistant')
-              resolve(Boolean(a?.responses&&a.responseSummary?.endsWith(expectedSummary)&&
+              resolve(Boolean(a?.responses&&a.responseSummary?.endsWith(expectedSummary)&&!a.responsePhases&&
                 a.blocks.some(b=>b.type==='text'&&b.text.includes('贴纸和交互示例已完成。'))&&
                 a.blocks.some(b=>b.type==='text'&&b.text.includes('已校正卡片'))&&
                 !JSON.stringify(a).includes('离线卡片')&&

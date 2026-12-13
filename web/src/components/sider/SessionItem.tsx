@@ -23,6 +23,7 @@ export const SessionItem = memo(function SessionItem({
   onExpand,
   selected,
   onToggle,
+  onOpenChat,
 }: {
   session: SessionSummary
   active: boolean
@@ -33,6 +34,7 @@ export const SessionItem = memo(function SessionItem({
   onExpand: () => void
   selected: boolean | undefined
   onToggle: () => void
+  onOpenChat?: () => void
 }) {
   const t = useTranslate()
   const labels = useSiderLabels()
@@ -46,16 +48,18 @@ export const SessionItem = memo(function SessionItem({
   const indent = { '--branch-indent': Math.min(depth, 7) * 10 + 'px' } as CSSProperties
   const open = () => {
     if (selected !== undefined) { onToggle(); return }
+    const close = onOpenChat ?? closeMobileSider
     selectSession(session.id)
-    closeMobileSider()
+    close()
   }
   const branch = async () => {
     if (creating.current) return
     creating.current = true
     try {
       if (await createSessionBranch(session.id)) {
+        const close = onOpenChat ?? closeMobileSider
         expandBranches([session.id])
-        closeMobileSider()
+        close()
       } else {
         showToast(labels.branchFailed)
       }

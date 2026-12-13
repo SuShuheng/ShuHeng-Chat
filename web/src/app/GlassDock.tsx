@@ -21,14 +21,16 @@ function Glyph({page, selected}:{page:Page; selected:boolean}) {
   </svg>
 }
 
-export function GlassDock({page,go}:{page:Page; go:(page:Page)=>void}) {
+export function GlassDock({page,go,historyExpanded}:{page:Page; go:(page:Page)=>void; historyExpanded?:boolean}) {
   const locale = useSettings(s=>s.locale)
   return <nav className="glass-dock" aria-label={locale==='en-US'?'Main':'主导航'}>
     <div className="glass-rail glass-surface" data-active={page}>
       <div aria-hidden="true" className="glass-lens" style={{left:(pages.indexOf(page)*20)+'%'}}><i key={page}/></div>
       {pages.map((id,i)=><button type="button" data-glass-tab={id} key={id}
-        aria-current={page===id?'page':undefined} aria-label={labels[locale][i]} onClick={()=>go(id)}>
-        <Glyph page={id} selected={page===id}/><span>{labels[locale][i]}</span>
+        aria-current={page===id?'page':undefined}
+        aria-expanded={id==='history'?historyExpanded:undefined}
+        aria-controls={id==='history'&&historyExpanded?'tablet-history-panel':undefined} aria-label={labels[locale][i]} onClick={()=>go(id)}>
+        <Glyph page={id} selected={page===id || (id==='history' && !!historyExpanded)}/><span>{labels[locale][i]}</span>
       </button>)}
     </div>
   </nav>

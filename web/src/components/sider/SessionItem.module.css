@@ -212,3 +212,19 @@
   .disclosure { flex-basis: 30px; width: 30px; min-height: 42px; }
   .branchMark { flex-basis: 24px; width: 24px; }
 }
+
+:global([data-history-glass]) .item {
+  border:1px solid transparent;
+  color:var(--glass-ink);
+}
+:global([data-history-glass]) .item.active {
+  border-color:var(--glass-edge);
+  background:linear-gradient(150deg,var(--glass-glint),transparent 78%),var(--glass-under);
+  box-shadow:inset 0 1px 0 var(--glass-glint);
+  color:var(--glass-ink);
+}
+@media (hover:hover) {
+  :global([data-history-glass]) .item:not(.active):hover {
+    background:var(--glass-under);
+  }
+}

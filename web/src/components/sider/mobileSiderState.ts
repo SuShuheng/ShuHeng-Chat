@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { isTabletDevice } from '../../app/viewport.js'
 import { resetMobileDetails } from '../details/detailsState.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 
@@ -6,8 +7,10 @@ import { closeSearchPanel } from '../search/searchPanelState.js'
 export const useMobileSider = create(() => ({ open: false }))
 
 export const openMobileSider = () => {
-  resetMobileDetails()
-  closeSearchPanel()
+  if (!isTabletDevice) {
+    resetMobileDetails()
+    closeSearchPanel()
+  }
   useMobileSider.setState({ open: true })
 }
 
