@@ -1,24 +1,23 @@
-import {useId} from 'react'
-import {BillingAxis,billingScale} from './BillingCharts.js'
+import {useState,type ReactNode} from 'react'
+import {groupBillingRows, knownCost, type BillingRow} from '../../services/models/magpieBilling.js'
+import {summarizeMagpieTokens} from '../../services/models/billingFields.js'
+import {BillingAxis, billingScale} from './BillingCharts.js'
 import type {BillingCopy} from './BillingSettings.js'
 
-export type StackPart = {model:string; amount:number|undefined; tokens:number|undefined; usd:number|undefined; calls:number}
-export type StackDay = {day:string; parts:StackPart[]}
 type Props = {
-  days:StackDay[]; selectedDay:string; selectedModel:string; pagePartial:boolean; c:BillingCopy
-  color:(model:string)=>string; modelName:(model:string)=>string
+  children:ReactNode; rows:BillingRow[]; pagePartial:boolean; c:BillingCopy; color:(model:string)=>string; modelName:(model:string)=>string
   axisValue:(v:number)=>string; amount:(v:number|undefined)=>string; tokens:(v:number|undefined)=>string; cost:(v:number|undefined)=>string
-  count:(v:number)=>string; percent:(v:number)=>string
-  choose:(day:string,model:string)=>void; viewRequests:(day:string,model:string)=>void
+  count:(v:number)=>string; percent:(v:number)=>string; value:(items:BillingRow[])=>number|undefined
+  viewRequests:(items:BillingRow[],label:string)=>void
 }
 
-const COLORS=['#6576ee','#df8546','#13a18f','#a16bd4','#d7678c','#25a2d4','#86a441','#c260af','#b28328','#7e94e0','#d77459','#13a4b6','#679674']
+const COLORS=['#4d89fa','#fb9343','#1cb8a0','#8b6bef','#e4688d','#35b3dd','#86a441','#c260af','#bd8f31','#8096d5','#d77459','#13a4b6','#679674']
 export function billingPalette(models:string[]) {
   const used=new Set<number>()
   return new Map([...models].sort().map(model=>{
     let hash=2166136261
     for(const char of model)hash=Math.imul(hash^char.charCodeAt(0),16777619)
-    const first=(hash>>>0)%(COLORS.length*2)
+    const first=(hash>>>0)%4
     let slot=first
     for(let attempts=0; used.has(slot)&&attempts<COLORS.length*2;attempts++)slot=(slot+1)%(COLORS.length*2)
     used.add(slot)
@@ -27,86 +26,126 @@ export function billingPalette(models:string[]) {
   }))
 }
 
-export function BillingStacked({days,selectedDay,selectedModel,pagePartial,c,color,modelName,axisValue,amount,tokens,cost,count,percent,choose,viewRequests}:Props) {
-  const W=640,H=180,top=19,bottom=154,left=26,right=614
-  const columnDays=days.map(entry=>{
-    const total=entry.parts.reduce((sum,p)=>sum+(p.amount??0),0)
-    return {...entry,total,missing:entry.parts.some(p=>p.amount===undefined)}
+// Group calendar dates without reinterpreting them in the browser’s timezone.
+function monday(day:string) {
+  const date=new Date(day)
+  date.setUTCDate(date.getUTCDate()-(date.getUTCDay()+6)%7)
+  return date.toISOString().slice(0,10)
+}
+
+export function BillingStacked({children,rows,pagePartial,c,color,modelName,axisValue,amount,tokens,cost,count,percent,value,viewRequests}:Props) {
+  const [kind,setKind]=useState(()=>rows.every(r=>r.day===rows[0].day)?0:1)
+  const [offset,setOffset]=useState(0)
+  const [selection,setSelection]=useState({key:'',model:''})
+  const track=kind===0
+  const split=(items:BillingRow[])=>[...groupBillingRows(items,r=>r.model)].sort(([a],[b])=>a.localeCompare(b))
+    .map(([model,items])=>({model,items,amount:value(items),partial:items.some(item=>value([item])===undefined)}))
+  const groups:[string,BillingRow[]][]=track?rows.map((r,i)=>['#'+(i+1),[r]]):
+    [...groupBillingRows(rows,r=>kind===3?r.day.slice(0,7):kind===2?monday(r.day):r.day)].sort(([a],[b])=>a.localeCompare(b))
+  // Limit focusable controls and plot width, but compute shares for the full selection.
+  const size=24
+  const start=offset<groups.length?offset:0
+  const bars=groups.slice(start,start+size).map(([key,items])=>{
+    const parts=split(items)
+    const total=parts.reduce((sum,p)=>sum+(p.amount??0),0)
+    const title=track?key+' · '+items[0].day:kind===2?c.from+' '+key:key
+    return {key,parts,total,title,missing:parts.some(p=>p.partial)}
   })
-  const max=Math.max(0,...columnDays.map(entry=>entry.total))
-  const clipID=useId()
-  const plotMax=billingScale(max)||1
-  const step=(right-left)/Math.max(columnDays.length-1,1)
-  const x=(i:number)=>columnDays.length===1?(left+right)/2:left+step*i
-  const width=Math.min(62,step*.55)
-  // Default to a useful day, without applying an implicit filter to the ledger.
-  const day=columnDays.find(entry=>entry.day===selectedDay)??columnDays.at(-1)
-  const active=selectedDay===day?.day?day?.parts.find(part=>part.model===selectedModel):undefined
+  const selected=bars.find(b=>b.key===selection.key)
+  const active=selected?.parts.find(p=>p.model===selection.model)
+  const legend=split(rows).sort((a,b)=>(b.amount??-1)-(a.amount??-1))
+  const full=legend.reduce((sum,p)=>sum+(p.amount??0),0)
+  const partial=pagePartial||rows.some(r=>value([r])===undefined)
+  const choose=(key:string,model:string)=>setSelection(selection.key===key&&selection.model===model?{key:'',model:''}:{key,model})
+  const peak=Math.max(0,...bars.map(entry=>entry.total))
+  const scale=billingScale(peak)
+  const visibleModels=new Set(bars.flatMap(b=>b.parts.map(p=>p.model)))
+  const lanes=legend.filter(p=>visibleModels.has(p.model))
+  const lane=new Map(lanes.map((p,i)=>[p.model,i]))
+  const step=track?17:37
+  const cols=bars.length
+  const plotHeight=track?Math.max(124,lanes.length*36):164
+  const trackItemHeight=26
+  const label=(part:typeof legend[number],title:string)=>title+' · '+modelName(part.model)+' · '+amount(part.amount)+(part.partial?' · '+c.incompleteDay:'')
   return <div className="bill-stack" role="group" aria-label={c.stack}>
+    <div className="bill-chart-head">
+    <h2>{c.modelUsage}</h2>
+    <div className="bill-chart-style" role="group" aria-label={c.granularity}>
+      {c.granular.map((name,index)=><button type="button" key={index} aria-pressed={kind===index}
+        onClick={()=>{setKind(index);setOffset(0);setSelection({key:'',model:''})}}>{name}</button>)}
+    </div>
+    </div>
+    {children}
     <div className="bill-trend-info">
-      <span>{columnDays.at(0)?.day}{columnDays.length>1?' → '+columnDays.at(-1)?.day:''}</span>
-      <strong>{columnDays.some(entry=>entry.parts.some(p=>p.amount!==undefined))?c.peak+' '+amount(max):c.unknown}</strong>
+      <span>{track?c.order:bars.at(0)?.title+(bars.length>1?' → '+bars.at(-1)?.key:'')}</span>
+      {!track&&<strong>{bars.some(entry=>entry.parts.some(p=>p.amount!==undefined))?c.peak+' '+amount(peak):c.unknown}</strong>}
     </div>
     <div className="bill-chart-frame">
-    <BillingAxis max={max?plotMax:0} format={axisValue} top={top/H*100} bottom={bottom/H*100}/>
-    <div className="bill-trend-scroll">
-      <div className="bill-trend-canvas" style={{minInlineSize:(columnDays.length*44)+'px'}}>
-        <div className="bill-trend-plot">
-          <svg viewBox={'0 0 '+W+' '+H} preserveAspectRatio="none" role="group" aria-label={c.stack}>
-            {[top,(top+bottom)/2,bottom].map(y=><line key={y} className="bill-gridline" x1={left} x2={right} y1={y} y2={y}/>)}
-            {columnDays.map((entry,index)=>{
-              let sum=0
-              const height=entry.total/plotMax*(bottom-top)
-              const clip=clipID+'-'+index
-              return <g key={entry.day}>
-                {selectedDay===entry.day&&<line className="bill-chart-guide" x1={x(index)} x2={x(index)} y1={top} y2={bottom}/>}
-                <defs><clipPath id={clip}><rect x={x(index)-width/2} y={bottom-height} width={width} height={height} rx={Math.min(7,width/3,height/2)}/></clipPath></defs>
-                <g clipPath={'url(#'+clip+')'}>
-                {entry.parts.map(part=>{
-                  if(part.amount===undefined||part.amount<=0)return null
-                  const h=part.amount/plotMax*(bottom-top)
-                  sum+=h
-                  return <rect key={part.model} className="bill-stack-segment" data-model={part.model}
-                    x={x(index)-width/2} y={bottom-sum} width={width} height={h}
-                    fill={color(part.model)} strokeWidth={0} role="button" tabIndex={0} focusable="true"
-                    aria-label={entry.day+' · '+modelName(part.model)+' · '+amount(part.amount)}
-                    aria-pressed={selectedDay===entry.day&&selectedModel===part.model}
-                    onClick={()=>choose(entry.day,part.model)}
-                    onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();choose(entry.day,part.model)}}}>
-                    <title>{entry.day} · {modelName(part.model)} · {amount(part.amount)}</title>
-                  </rect>
-                })}
-                </g>
-              </g>
-            })}
-          </svg>
+      {!track&&<BillingAxis max={scale} format={axisValue} top={7} bottom={100}/>}
+      <div className="bill-trend-scroll" key={kind}>
+        <div className="bill-columns" style={{minInlineSize:step*cols+'px',height:plotHeight}}>
+          {track?<div className="bill-lanes" aria-hidden="true">{lanes.map(p=><i key={p.model}/>)}</div>:
+            [7,53.5,100].map(y=><i key={y} className="bill-rule" style={{top:y+'%'}}/>)}
+          {bars.map(bar=>{
+            let sum=0
+            return <div key={bar.key} className="bill-col" data-selected={selected===bar||undefined}>
+              {bar.parts.map(part=>{
+                if(!track&&(part.amount===undefined||part.amount<=0))return null
+                const h=track?trackItemHeight:93*(part.amount??0)/(scale||1)
+                const bottom=track?(plotHeight*((lane.get(part.model)??0)+.5)/lanes.length-trackItemHeight/2)+'px':sum+'%'
+                sum+=h
+                return <button type="button" className="bill-stack-segment" tabIndex={bar.parts.length>12?-1:0} key={part.model} data-model={part.model} data-partial={part.partial||undefined}
+                  data-track={track||undefined} aria-label={label(part,bar.title)} aria-pressed={selected===bar&&active===part}
+                  style={{color:color(part.model),bottom,height:track?h:h+'%'}}
+                  onClick={()=>choose(bar.key,part.model)}/>
+              })}
+            </div>
+          })}
         </div>
-        <div className="bill-stack-axis">
-          {columnDays.map((entry,index)=><button key={entry.day} type="button" aria-pressed={entry.day===selectedDay}
-            aria-label={c.focusDay+' '+entry.day+(entry.missing?' · '+c.incompleteDay:'')}
-            style={{left:(100*x(index)/W)+'%'}} onClick={()=>choose(entry.day,'')}>{entry.day.slice(5)}{entry.missing?'*':''}</button>)}
+        <div className="bill-stack-axis" style={{minInlineSize:step*cols+'px'}}>
+          {bars.map((bar,i)=><button key={bar.key} type="button" aria-pressed={selected===bar}
+            aria-label={c.focusDay+' '+bar.title+(bar.missing?' · '+c.incompleteDay:'')}
+            onClick={()=>choose(bar.key,track?bar.parts[0].model:'')}>
+            {track?(i%3===0?bar.key:''):kind===3?bar.key.slice(2):bar.key.slice(5)}{bar.missing&&!track?'*':''}</button>)}
         </div>
       </div>
-    </div></div>
-    {day&&<div className="bill-stack-day">
-      <header><strong>{day.day}</strong><span>{c.stackDayCaption}</span></header>
-      {(day.missing||pagePartial)&&<p className="bill-note">{c.stackScope}</p>}
-      <div className="bill-stack-legend">
-        {day.parts.map(part=><button type="button" key={part.model}
-          aria-pressed={active?.model===part.model} onClick={()=>choose(day.day,part.model)}>
-          <i aria-hidden="true" style={{background:color(part.model)}}/><span>{modelName(part.model)}</span><b>{amount(part.amount)}</b>
+    </div>
+
+    {groups.length>size&&<div className="bill-pager" role="group" aria-label={c.stack+' · '+c.pages}>
+      <button type="button" disabled={!start} onClick={()=>setOffset(start-size)}>{c.previous}</button>
+      <span aria-live="polite">{start+1}–{Math.min(start+size,groups.length)} / {groups.length}</span>
+      <button type="button" disabled={start+size>=groups.length} onClick={()=>setOffset(start+size)}>{c.next}</button>
+    </div>}
+    {selected&&<div className="bill-stack-day">
+      <header><strong>{selected.title}</strong>
+        <button type="button" className="bill-dismiss" aria-label={c.clear+' · '+c.segmentDetails} onClick={()=>setSelection({key:'',model:''})}>×</button>
+      </header>
+      {!active?<div className="bill-stack-legend">
+        {selected.parts.map(part=><button type="button" key={part.model} onClick={()=>choose(selected.key,part.model)}>
+          <i aria-hidden="true" style={{background:color(part.model)}}/><span>{modelName(part.model)}</span><b>{amount(part.amount)}{part.partial?'*':''}</b>
         </button>)}
-      </div>
-      {active&&<section className="bill-segment-detail" aria-live="polite" aria-label={c.segmentDetails}>
-        <strong>{modelName(active.model)}</strong>
+      </div>:<section className="bill-segment-detail" aria-live="polite" aria-label={c.segmentDetails}>
+        <strong><i className="bill-dot" style={{background:color(active.model)}}/>{modelName(active.model)}</strong>
+        {(pagePartial||active.items.some(item=>item.costUsd===undefined||summarizeMagpieTokens([item]).count===0))&&<p className="bill-note">{c.incompleteDay} · {c.stackScope}</p>}
         <dl className="bill-metrics">
-          <div><dt>{c.totalTokens}</dt><dd>{tokens(active.tokens)}</dd></div>
-          <div><dt>{c.metrics.costUsd}</dt><dd>{cost(active.usd)}</dd></div>
-          <div><dt>{c.apiCalls}</dt><dd>{count(active.calls)}</dd></div>
-          <div><dt>{c.stackShare}</dt><dd>{active.amount!==undefined&&day.total>0?percent(active.amount/day.total):c.unknown}</dd></div>
+          <div><dt>{c.totalTokens}</dt><dd>{tokens(summarizeMagpieTokens(active.items).value)}</dd></div>
+          <div><dt>{c.metrics.costUsd}</dt><dd>{cost(knownCost(active.items).value)}</dd></div>
+          <div><dt>{c.apiCalls}</dt><dd>{count(active.items.length)}</dd></div>
+          <div><dt>{c.stackShare}</dt><dd>{active.amount!==undefined&&selected.total>0?percent(active.amount/selected.total):c.unknown}</dd></div>
         </dl>
-        <button type="button" className="bill-link" onClick={()=>viewRequests(day.day,active.model)}>{c.records} ›</button>
+        <button type="button" className="bill-link" onClick={()=>viewRequests(active.items,selected.title+' · '+modelName(active.model))}>{c.records} ›</button>
       </section>}
     </div>}
+    <div className="bill-composition" aria-label={c.modelMix}>
+      {full>0&&<div className="bill-strip" aria-hidden="true">{legend.map(p=>p.amount!==undefined&&p.amount>0&&
+        <i key={p.model} style={{background:color(p.model),flex:p.amount/full}}/>)}</div>}
+      <div className="bill-shares">
+        {legend.map(p=><button type="button" key={p.model} onClick={()=>viewRequests(p.items,modelName(p.model))}>
+          <span><i className="bill-dot" style={{background:color(p.model)}}/>{modelName(p.model)}</span>
+          <b>{amount(p.amount)}{p.partial?'*':''}</b><small>{p.amount!==undefined&&full>0?percent(p.amount/full):'—'}</small>
+        </button>)}
+      </div>
+    </div>
+    {partial&&<p className="bill-note">{c.stackScope}</p>}
   </div>
 }

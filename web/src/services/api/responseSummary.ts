@@ -1,4 +1,4 @@
-// Public Responses summaries are single-line UI hints, not content blocks,
+// Public Responses summaries are UI-only plain text, not content blocks,
 // markup, assistant text, or history to replay to a model.
 export function cleanResponseSummary(input:unknown): string | undefined {
   if(typeof input!=='string')return
@@ -9,5 +9,5 @@ export function cleanResponseSummary(input:unknown): string | undefined {
     .replace(/\s+/gu,' ').trim()
   if(!prose)return
   const chars=Array.from(prose)
-  return chars.length>110?chars.slice(0,109).join('')+'…':prose
+  return chars.length>4096?chars.slice(0,4095).join('')+'…':prose
 }

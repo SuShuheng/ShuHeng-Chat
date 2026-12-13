@@ -123,7 +123,7 @@ export const useSettings = create<Settings>(() => ({
   ttsVoice: initialTtsVoice(),
   thinking: read(KEYS.thinking) === 'true',
   thinkingDisplay: read(KEYS.thinkingDisplay) === 'collapsed' ? 'collapsed' : 'expanded',
-  search: read(KEYS.search) === 'true',
+  search: read(KEYS.search) !== 'false',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
 }))
 

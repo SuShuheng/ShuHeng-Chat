@@ -55,8 +55,7 @@ const server = http.createServer((req,res) => {
         }}}}
       })
       await page.goto(origin)
-      if(phone) await page.getByRole('button',{name:'打开边栏'}).click()
-      await page.getByRole('button',{name:'设置',exact:true}).click()
+      await page.locator('[data-glass-tab=settings]').click()
       const cell = page.getByTestId('app-update')
       const viewAbout = async () => {
         await page.getByRole(phone?'button':'tab',{name:'关于应用',exact:true}).click()
@@ -131,8 +130,7 @@ const server = http.createServer((req,res) => {
         await page.evaluate(() => sessionStorage.setItem('mock-host-local-version',
           JSON.stringify({phase:'confirmed',current:'0.1.7',currentBuild:'10'})))
         await page.reload()
-        await page.getByRole('button',{name:'打开边栏'}).click()
-        await page.getByRole('button',{name:'设置',exact:true}).click()
+        await page.locator('[data-glass-tab=settings]').click()
         await viewAbout()
         await cell.getByText('已确认更新，版本信息已刷新。').waitFor()
         assert.equal(await cell.getByTestId('installed-app-version').innerText(),'当前 0.1.7 (Build 10)')

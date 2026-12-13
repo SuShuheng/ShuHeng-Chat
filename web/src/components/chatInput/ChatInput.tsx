@@ -1,17 +1,14 @@
 import { isNative, useNativeProvider } from '../../services/api/nativeBridge.js'
 import clsx from 'clsx'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import {
-  IconGlobeLanguageOutline14,
-  IconPaperclipOutline16,
-  IconSendOutline16,
-  IconStopFill16,
-  IconThinkOutline14,
-} from '../base/icons.js'
-import { setCustomSearch, useCustomSearch } from '../../services/chat/customSearchSetting.js'
+import { IconStopFill16 } from '../base/icons.js'
+import { ComposerChoice, Plus } from './ComposerChoice.js'
+import { useCustomSearch } from '../../services/chat/customSearchSetting.js'
+import { createPortal } from 'react-dom'
+import { useAnchoredPosition, useDismiss } from '../base/anchored.js'
 import { resolveSearchPlan, useSearchRouting } from '../../services/chat/searchRouting.js'
 import { claimMagpieSearchDisclosure } from '../../services/chat/magpieSearchDisclosure.js'
-import { setSearch, setThinking, useSettings } from '../../services/settings.js'
+import { useSettings } from '../../services/settings.js'
 import { useModelCatalog } from '../../services/models/catalog.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { canSendToConversation, conversationRoute, registryEnabled, sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
@@ -33,7 +30,6 @@ import { isVisionImage, VISION_ACCEPT, VISION_MAX_FILE_MB, VISION_MAX_PAGES } fr
 import { primeAutomaticReplyAudio } from '../../services/speech/autoRead.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { IconButton } from '../base/IconButton.js'
-import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
 import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
@@ -47,7 +43,7 @@ import { Spectrum } from './Spectrum.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
 
-/** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
+/** 输入框：自适应高度的文本框 + 文件 + 模型和思考等级 + 语音输入 + 发送 / 停止 */
 export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
   // 切换目标时释放录音、转写和 DOM 状态；文字与附件由草稿服务保留。
   return <Input key={sessionId === null ? 'new' : `session:${sessionId}`} sessionId={sessionId} />
@@ -65,7 +61,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const streaming = useChatStore(
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
-  const thinking = useSettings((state) => state.thinking)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const officialSearch = useSettings((state) => state.search)
@@ -88,7 +83,35 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const imageMode = isManualImage(text)
   useEffect(() => { refreshDraftPDFs(sessionId,visual) },[sessionId,visual])
   const editorValue = stripImageCommand(text)
-  const setEditor = (value: string) => setText(imageMode ? IMAGE_COMMAND + ' ' + value : value)
+  const [suggest,setSuggest] = useState(false)
+  const [composing,setComposing] = useState(false)
+  useEffect(()=>{
+    const dismiss=()=>setSuggest(false)
+    document.addEventListener('seekdeck:leave-chat',dismiss)
+    return ()=>document.removeEventListener('seekdeck:leave-chat',dismiss)
+  },[])
+  const commands = suggest && !composing && !imageMode && editorValue.startsWith('/') &&
+    '/image'.startsWith(editorValue.toLowerCase())
+  const {anchorRef,floatingRef,position}=useAnchoredPosition<HTMLDivElement,HTMLDivElement>(commands,
+    {side:'top',align:'start',clampToViewport:true,offset:8,maxHeight:76,minSpace:48})
+  useDismiss(commands,[anchorRef,floatingRef],()=>setSuggest(false))
+  useEffect(()=>{
+    if(!commands) return
+    const cancel=(e:Event)=>{e.preventDefault();setSuggest(false)}
+    document.addEventListener('seekdeck:android-back',cancel)
+    return ()=>document.removeEventListener('seekdeck:android-back',cancel)
+  },[commands])
+  const pickCommand = () => {
+    setSuggest(false)
+    setText(IMAGE_COMMAND+' ')
+    textareaRef.current?.focus({preventScroll:true})
+  }
+  const setEditor = (value:string) => {
+    setSuggest(true)
+    // Keep the existing internal command representation, intent and approval path.
+    const next = !composing ? value.replace(/^\/image(?=[\s:：])/i, IMAGE_COMMAND) : value
+    setText(imageMode ? IMAGE_COMMAND + ' ' + value : next)
+  }
   const draftReady = useUploads((state) => (!imageMode || (imageAvailable && manualHasPrompt(text) && attachments.every(item=>item.isImage))) &&
     prepareDraftMessage(draft, state.tasks, visual, nativeFiles || imageMode) !== null)
   const officialKeyReady = useNativeProvider(state => state.status?.officialKeyReady === true)
@@ -112,25 +135,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   pickerContextRef.current = pickerContext
   useLayoutEffect(()=>()=>{activePicker.current?.abort()},[pickerContext])
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const togglesRef = useRef<HTMLDivElement>(null)
-
-  useLayoutEffect(() => {
-    const toggles = togglesRef.current
-    if (!toggles) {
-      return
-    }
-
-    const updateLabels = () => {
-      toggles.classList.remove(styles.collapsedToggles)
-      toggles.classList.toggle(styles.collapsedToggles, toggles.scrollWidth > toggles.clientWidth)
-    }
-
-    updateLabels()
-    const observer = new ResizeObserver(updateLabels)
-    observer.observe(toggles)
-    return () => observer.disconnect()
-  }, [t, imageAvailable])
-
   const acceptFiles = (files: File[]) => {
     if (!files.length || useChatStore.getState().importingHistory) return
     if (imageMode) {
@@ -207,6 +211,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const canSend = !picking && !importingHistory && !streaming && voice.status === 'idle' && draftReady
 
   const send = () => {
+    if (!imageMode && /^\/image$/i.test(editorValue)) { pickCommand(); return }
     const nextDraft = getDraft(sessionId)
     const manual = isManualImage(nextDraft.text)
     if (
@@ -303,19 +308,30 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   }
   const openFiles = () => { if (canOpenAttachments()) fileInputRef.current?.click() }
   const attachmentButton = (onClick:()=>void) => <IconButton
-    size="m" tone="primary" icon={<IconPaperclipOutline16 />} tooltip={t('uploadFile')}
+    size="m" tone="primary" icon={<Plus />} tooltip={t('uploadFile')}
     disabled={(!imageMode && !nativeFiles && custom && !localVision && !mineru) || importingHistory}
     onClick={onClick} />
 
   return (
     <div
-      className={clsx(styles.wrapper, sessionId === null ? styles.home : styles.session)}
+      ref={anchorRef} data-glass-composer className={clsx(styles.wrapper, sessionId === null ? styles.home : styles.session)}
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           textareaRef.current?.focus({ preventScroll: true })
         }
       }}
     >
+      {commands && createPortal(<div className="glass-popover glass-surface glass-commands"
+        ref={floatingRef} id="glass-commands" role="listbox" aria-label="/image" style={position??undefined}>
+        <button role="option" id="glass-image" type="button" aria-selected="true" tabIndex={-1}
+          className="glass-option" onMouseDown={e=>e.preventDefault()} onClick={pickCommand}>
+          <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.4">
+            <rect x="2" y="3" width="16" height="14" rx="3"/><circle cx="7" cy="8" r="1.4"/>
+            <path d="m3 15 4-4 2 2 4-4 5 5"/>
+          </svg>
+          <strong>/image</strong><ImageCommandPill/>
+        </button>
+      </div>,document.body)}
       <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
       {imageMode && <div className={styles.imageCommandRow}><ImageCommandPill /></div>}
       <div className={styles.textareaWrapper}>
@@ -324,6 +340,11 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
           placeholder={t('chatInputPlaceholderChat')}
           rows={2}
+          aria-controls={commands ? 'glass-commands' : undefined}
+          aria-activedescendant={commands ? 'glass-image' : undefined}
+          aria-autocomplete="list"
+          onCompositionStart={()=>setComposing(true)}
+          onCompositionEnd={()=>setComposing(false)}
           // 移动端不自动聚焦，避免一打开就弹出键盘
           autoFocus={!isMobile}
           disabled={importingHistory}
@@ -337,6 +358,10 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
             }
           }}
           onKeyDown={(event) => {
+            if (commands && !event.nativeEvent.isComposing && !event.shiftKey) {
+              if (event.key==='Escape') { event.preventDefault(); setSuggest(false); return }
+              if (event.key==='Enter' || event.key==='Tab') { event.preventDefault(); pickCommand(); return }
+            }
             if (event.key === 'Backspace' && imageMode && !editorValue && !event.nativeEvent.isComposing) {
               event.preventDefault()
               setText('')
@@ -360,43 +385,13 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           {`${editorValue}\n`}
         </div>
       </div>
-      <div className={styles.functionRow}>
-        {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
-        <div ref={togglesRef} className={styles.toggles}>
-          <Tooltip content={t('deactivatedThinkTooltip')}>
-            <button
-              type="button"
-              className={clsx(styles.toggle, thinking && styles.selected)}
-              aria-label={t('thinkingSwitch')}
-              aria-pressed={thinking}
-              disabled={!registry && custom}
-              onClick={() => setThinking(!thinking)}
-            >
-              <IconThinkOutline14 />
-              <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
-            </button>
-          </Tooltip>
-          <Tooltip content={t(isNative ? (magpieSearch ? 'search' : 'deepSeekSearchDisclosure') : 'deactivatedSearchTooltip')}>
-            <button
-              type="button"
-              className={clsx(styles.toggle, search && styles.selected)}
-              aria-label={t('search')}
-              aria-pressed={search}
-              aria-description={isNative && !magpieSearch ? t('deepSeekSearchDisclosure') : undefined}
-              onClick={() => {
-                if (!search && !canSearch) { openSettings(magpieSearch ? 'search' : 'provider'); return }
-                if (custom) {
-                  setCustomSearch(!search)
-                  if (!search && !magpieSearch) showToast({ key: 'deepSeekSearchDisclosure' })
-                } else setSearch(!search)
-              }}
-            >
-              <IconGlobeLanguageOutline14 />
-              <span className={styles.toggleLabel}>{t('search')}</span>
-            </button>
-          </Tooltip>
+      <div className={styles.functionRow} onPointerDownCapture={()=>setSuggest(false)} onFocusCapture={()=>setSuggest(false)}>
+        <div className="glass-add" data-label={t('uploadFile')}>
+          {attachmentSources ? <AttachmentSourceMenu disabled={importingHistory} busy={picking}
+            choose={source=>{void chooseAttachment(source)}} /> : attachmentButton(openFiles)}
         </div>
-        <div className={styles.right}>
+        <ComposerChoice sessionId={sessionId} disabled={picking || importingHistory}/>
+        <div className={styles.right} data-glass-actions>
           <VoiceButton
             status={voice.status}
             disabled={!voice.available || importingHistory}
@@ -411,8 +406,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               void voice.toggle()
             }}
           />
-          {attachmentSources ? <AttachmentSourceMenu disabled={importingHistory} busy={picking}
-            choose={source=>{void chooseAttachment(source)}} /> : attachmentButton(openFiles)}
           <input
             ref={fileInputRef}
             type="file"
@@ -444,7 +437,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               aria-disabled={!canSend}
               onClick={send}
             >
-              <IconSendOutline16 />
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7" /></svg>
             </button>
           )}
         </div>

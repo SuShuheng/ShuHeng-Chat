@@ -63,7 +63,7 @@ const server = http.createServer((req,res) => {
       const list = () => page.locator('[data-session-id]').evaluateAll(rows=>rows.map(row=>[row.dataset.sessionId,Number(row.dataset.sessionDepth)]))
       const row = id => page.locator('[data-session-id='+JSON.stringify(id)+']')
       const open = async () => {
-        if (mobile && !await row('parent').isVisible()) await page.getByRole('button',{name:'打开边栏'}).click()
+        if (!await row('parent').isVisible()) await page.locator('[data-glass-tab=history]').click()
         await row('parent').waitFor()
       }
       const menu = async id => {
@@ -140,7 +140,7 @@ const server = http.createServer((req,res) => {
       await page.getByRole('menuitem',{name:'删除'}).click()
       await page.getByRole('dialog',{name:'永久删除对话'}).getByRole('button',{name:'删除',exact:true}).click()
       await row('parent').waitFor({state:'detached'})
-      if (mobile) await page.getByRole('button',{name:'打开边栏'}).click()
+      await page.locator('[data-glass-tab=history]').click()
       await row('other').waitFor()
       assert.deepEqual(await list(),[['other',0]])
       assert.deepEqual(errors,[])

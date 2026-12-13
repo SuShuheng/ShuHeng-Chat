@@ -1,10 +1,9 @@
 import { create } from 'zustand'
 
-// Separate opt-in: enabling search in official conversations cannot start
-// sending custom-provider questions to DeepSeek when the user switches models.
+// Search defaults on; respect the independently saved custom-provider opt-out.
 const key = 'chat-demo:custom-deepseek-search'
 const initial = () => {
-  try { return localStorage.getItem(key) === 'true' } catch { return false }
+  try { return localStorage.getItem(key) !== 'false' } catch { return false }
 }
 export const useCustomSearch = create<{ enabled: boolean }>(() => ({ enabled: initial() }))
 export const setCustomSearch = (enabled: boolean) => {

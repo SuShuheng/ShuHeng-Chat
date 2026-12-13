@@ -1,9 +1,9 @@
 import {useId} from 'react'
 
-type Point={label:string;amount:number|undefined;count:number}
-type TrendProps={points:Point[]; selected:string; format:(n:number|undefined)=>string; onSelect:(key:string)=>void; filterLabel:string; chartLabel:string; peakLabel:string; axisValue:(n:number)=>string}
+type Point={label:string;amount:number|undefined;count:number;partial?:boolean}
+type TrendProps={inspect:(label:string)=>void;requestLabel:string;partialLabel:string;points:Point[]; selected:string; format:(n:number|undefined)=>string; onSelect:(key:string)=>void; filterLabel:string; chartLabel:string; peakLabel:string; axisValue:(n:number)=>string}
 
-export function BillingTrend({points,selected,format,onSelect,filterLabel,chartLabel,peakLabel,axisValue}:TrendProps) {
+export function BillingTrend({inspect,requestLabel,partialLabel,points,selected,format,onSelect,filterLabel,chartLabel,peakLabel,axisValue}:TrendProps) {
   const fill=useId()
   const W=640,H=180, top=23,bottom=154,left=26,right=614
   const maximum=Math.max(0,...points.flatMap(p=>p.amount===undefined?[]:[p.amount]))
@@ -18,14 +18,14 @@ export function BillingTrend({points,selected,format,onSelect,filterLabel,chartL
     if(!join||!chunks.length)chunks.push([])
     chunks[chunks.length-1].push({x:x(index),y:y(point.amount)})
   }
-  const selectedPoint=points.find(point=>point.label===selected)
+  const selectedPoint=points.find(point=>point.label===selected)??points.find(point=>point.amount===maximum)??points.at(-1)
   return <div className="bill-trend" aria-label={chartLabel}>
-    <div className="bill-trend-info" aria-live="polite">{selectedPoint ? <><time>{selectedPoint.label}</time><strong>{format(selectedPoint.amount)}</strong></> :
+    <div className="bill-trend-info" aria-live="polite">{selectedPoint ? <><button className="bill-inspect" type="button" aria-label={selectedPoint.label+' · '+requestLabel} onClick={()=>inspect(selectedPoint.label)}><time>{selectedPoint.label}</time> · {requestLabel} ›</button><b>{format(selectedPoint.amount)}{selectedPoint.partial?' · '+partialLabel:''}</b></> :
       <><span>{points.at(0)?.label} {points.length>1 ? ' → '+points.at(-1)?.label : ''}</span><strong>{points.some(point=>point.amount!==undefined)?peakLabel+' '+format(maximum):'—'}</strong></>}</div>
     <div className="bill-chart-frame">
     <BillingAxis max={max} format={axisValue} top={top/H*100} bottom={bottom/H*100}/>
     <div className="bill-trend-scroll">
-      <div className="bill-trend-canvas" style={{minInlineSize:Math.max(0,points.length*44)+'px'}}>
+      <div className="bill-trend-canvas" style={{minInlineSize:Math.max(0,points.length*32)+'px'}}>
         <div className="bill-trend-plot">
           <svg viewBox={'0 0 '+W+' '+H} preserveAspectRatio="none" aria-hidden="true">
             <defs><linearGradient id={fill} x1="0" x2="0" y1="0" y2="1"><stop stopColor="currentColor" stopOpacity=".30"/><stop offset="100%" stopColor="currentColor" stopOpacity=".015"/></linearGradient></defs>
@@ -37,7 +37,17 @@ export function BillingTrend({points,selected,format,onSelect,filterLabel,chartL
                 <polyline fill="none" stroke="currentColor" vectorEffect="non-scaling-stroke" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" points={data}/></g>
             })}
           </svg>
-          {points.map((point,index)=><button type="button" key={point.label} className="bill-trend-point" aria-pressed={selected===point.label}
+          {points.map((point,index)=><button type="button" key={point.label} className="bill-trend-point"
+            tabIndex={points.length<24||selectedPoint?.label===point.label?0:-1}
+            onKeyDown={event=>{
+              const step=event.key==='ArrowLeft'?-1:event.key==='ArrowRight'?1:0
+              const next=points[index+step]
+              if(!step||!next)return
+              event.preventDefault()
+              onSelect(next.label)
+              event.currentTarget.parentElement?.querySelectorAll('button')[index+step]?.focus()
+            }}
+            aria-pressed={selectedPoint?.label===point.label}
             aria-label={filterLabel+' '+point.label+' · '+format(point.amount)} title={point.label+' · '+format(point.amount)}
             data-missing={point.amount===undefined||undefined}
             style={{left:(100*x(index)/W)+'%',top:(100*(point.amount===undefined?bottom:y(point.amount))/H)+'%'}}
@@ -59,7 +69,7 @@ export function BillingBars({entries,selected,format,onSelect,name,color}:BarsPr
       aria-pressed={selected===entry.label} onClick={()=>onSelect(entry.label===selected?'':entry.label)}>
       <span className="bill-rank-badge">{index+1}</span>
       <strong className="bill-rank-label">{name(entry.label)}</strong>
-      <b>{format(entry.amount)}</b>
+      <b>{format(entry.amount)}{entry.partial?'*':''}</b>
       <span className="bill-rank-track" aria-hidden="true">{entry.amount!==undefined&&max>0&&<i style={{inlineSize:Math.max(0,100*entry.amount/max)+'%',background:color?.(entry.label)}}/>}</span>
     </button>)}
   </div>

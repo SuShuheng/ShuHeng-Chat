@@ -104,8 +104,7 @@ export const ReplyArea = memo(function ReplyArea({
   // Responses only exposes its public summary. Never use raw Responses
   // reasoning as a fallback, even for a legacy/imported message.
   const publicStatus = unified && message.responses ? message.responseSummary : undefined
-  const summaryOnly = Boolean(publicStatus && !children && view.steps.length === 0)
-  const expandable = Boolean(children || view.steps.length || summaryOnly)
+  const expandable = Boolean(children || view.steps.length || publicStatus)
   const defaultOpen = running && (nested || thinkingDisplay === 'expanded') && (!message.responses || expandable)
   const [expansion, setExpansion] = useState<{running:boolean; open:boolean}>()
   const open = expansion?.running === running ? expansion.open : defaultOpen
@@ -148,11 +147,13 @@ export const ReplyArea = memo(function ReplyArea({
           <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)} aria-hidden="true">
             {nested ? <NarrowBrainIcon /> : <IconThinkOutline16 />}
           </span>
-          <span className={clsx(styles.titleText, running && styles.shimmer)}>{title}</span>
-          {unified && running && open && processCount!==undefined
-            ? <span className={styles.elapsed}>{t('messageThinkElapsed', {count:processCount})}</span>
-            : count !== null ? <span className={styles.elapsed}>{t('messageThinkElapsed', { count })}</span> : null}
-          {running && !open && liveStatus ? <span className={styles.liveStatus} data-turn-live-state>{liveStatus}</span> : null}
+          <span className={styles.titleMeta}>
+            <span className={clsx(styles.titleText, running && styles.shimmer)} title={title}>{title}</span>
+            {unified && running && open && processCount!==undefined
+              ? <span className={styles.elapsed}>{t('messageThinkElapsed', {count:processCount})}</span>
+              : count !== null ? <span className={styles.elapsed}>{t('messageThinkElapsed', { count })}</span> : null}
+          </span>
+          {running && !open && liveStatus ? <span className={styles.liveStatus} title={liveStatus} data-turn-live-state>{liveStatus}</span> : null}
           {publicStatus ? <span className={styles.publicStatus} title={publicStatus} data-response-public-status>{publicStatus}</span> :
             preview ? <span className={clsx(styles.preview, unified && styles.thoughtHeaderPreview)}
               title={unified ? preview : undefined}
@@ -167,8 +168,11 @@ export const ReplyArea = memo(function ReplyArea({
         tabIndex={title && open ? 0 : undefined}
         className={title ? styles.thinkingSteps : undefined}
         data-testid={title ? nested ? 'narrow-thinking-steps' : 'thinking-steps' : undefined}>
-        {children ?? (open && summaryOnly ? <p className={styles.summaryDetail}>{publicStatus}</p> :
-          open || !title ? view.steps.map((step, index) => (
+        {open && publicStatus ? <section className={styles.summaryDetail} data-response-summary-detail>
+          <div className={styles.summaryLabel}><span aria-hidden="true"><NarrowBrainIcon /></span>{t('messagePublicReasoningSummary')}</div>
+          <p>{publicStatus}</p>
+        </section> : null}
+        {children ?? (open || !title ? view.steps.map((step, index) => (
           <StepItem
             key={stepKey(step, index)}
             step={step}

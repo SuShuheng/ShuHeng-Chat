@@ -55,3 +55,10 @@
   flex-shrink: 0;
   margin: auto 0;
 }
+
+/* Keep the model menu gap clear without moving the composer. */
+@media (min-width: 650px) {
+  .welcome:has([data-model-effort][aria-expanded='true']) .greeting {
+    visibility: hidden;
+  }
+}

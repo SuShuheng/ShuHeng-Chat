@@ -52,6 +52,9 @@ const modes = [
         window.routeCalls = []
         window.searchFixture = 'good'
         localStorage.setItem('chat-demo:locale','zh-CN')
+        for(const key of ['chat-demo:search','chat-demo:custom-deepseek-search']){
+          if(localStorage.getItem(key)===null)localStorage.setItem(key,'false')
+        }
         const binding={connectionId:magpie?'magpie-fixture':mode==='official'?'deepseek':'other-fixture',modelId:model}
         if (magpie||override) localStorage.setItem('chat-demo:model-catalog-v1',JSON.stringify({
           defaultRef:binding,favorites:[binding],directory:{},manual:{},efforts:{},
@@ -135,14 +138,23 @@ const modes = [
       },fixture)
       await page.goto(url)
       const input = page.locator('textarea:visible').first()
-      const search = page.getByRole('button',{name:'智能搜索',exact:true})
+      const search = async (toggle=true) => {
+        await page.locator('[data-glass-tab=settings]').click()
+        await page.locator('[data-section=tools]').click()
+        const group=page.getByTestId('search-enabled-group')
+        await group.locator('summary').click()
+        const control=group.getByRole('switch').nth(fixture.mode==='official'?0:1)
+        if(toggle)await control.click()
+        const checked=await control.isChecked()
+        await page.locator('[data-glass-tab=chat]').click()
+        return checked
+      }
       if(fixture.override) {
         if(fixture.missing) await page.evaluate(()=>localStorage.setItem('chat-demo:custom-deepseek-search','true'))
-        if(fixture.phone) await page.getByRole('button',{name:'打开边栏'}).click()
         await page.getByRole('button',{name:'设置',exact:true}).click()
         const panel=page.getByTestId('web-search-settings')
         assert.equal(await panel.count(),0)
-        await page.getByRole(fixture.phone?'button':'tab',{name:'网络搜索',exact:true}).click()
+        await page.locator('[data-section=tools]').click()
         await page.getByTestId('search-routing-group').locator('summary').click()
         await panel.getByRole('radio',{name:'跟随对话模型'}).waitFor()
         assert(await panel.getByRole('radio',{name:'跟随对话模型'}).isChecked())
@@ -151,18 +163,16 @@ const modes = [
         if(fixture.override==='magpie') await panel.getByLabel('Magpie 搜索网关').selectOption('second-gateway')
         if(fixture.missing) await panel.getByText('请在「模型」中配置官方 DeepSeek API Key。').waitFor()
         await page.reload()
-        if(fixture.phone) await page.getByRole('button',{name:'打开边栏'}).click()
         await page.getByRole('button',{name:'设置',exact:true}).click()
-        await page.getByRole(fixture.phone?'button':'tab',{name:'网络搜索',exact:true}).click()
+        await page.locator('[data-section=tools]').click()
         await page.getByTestId('search-routing-group').locator('summary').click()
         assert(await panel.getByRole('radio',{name:label}).isChecked())
         if(fixture.override==='magpie') assert.equal(await panel.getByLabel('Magpie 搜索网关').inputValue(),'second-gateway')
         if(out && !fixture.missing && (fixture.phone || fixture.mode==='custom' && fixture.override==='deepseek'))
           await page.screenshot({path:path.join(out,(fixture.phone?'iPhone':'iPad')+'-Model-Driven-Search.png')})
         await page.keyboard.press('Escape')
-        if(fixture.phone) await page.getByRole('button',{name:'收起边栏',exact:true}).click()
-        if(!fixture.missing) await search.click()
-        assert.equal(await search.getAttribute('aria-pressed'),'true')
+        await page.locator('[data-glass-tab=chat]').click()
+        assert.equal(await search(!fixture.missing),true)
         await input.fill('单独发送给搜索的问题')
         await input.press('Enter')
         await page.getByText(fixture.missing?'本次搜索未能核实网页来源。':'正常模型回答 1',{exact:true}).waitFor()
@@ -192,8 +202,7 @@ const modes = [
       await input.fill('仅有第一轮的私密内容')
       await input.press('Enter')
       await page.getByText('正常模型回答 1',{exact:true}).waitFor()
-      await search.click()
-      assert.equal(await search.getAttribute('aria-pressed'),'true')
+      assert.equal(await search(),true)
       const disclosure = page.getByRole('status').filter({hasText:/通过选中的 Magpie 网关联网搜索/})
       if (fixture.magpie) await disclosure.waitFor()
 
@@ -238,15 +247,15 @@ const modes = [
           // Toast appears the first time the selected route searches, not on later
           // toggles or a new WebView. Search errors themselves remain repeatable.
           await disclosure.waitFor({state:'hidden'})
-          await search.click()
-          await search.click()
+          await search()
+          await search()
           await page.waitForTimeout(150)
           assert.equal(await disclosure.count(),0)
           await page.reload()
-          await page.waitForFunction(() => document.querySelector('[aria-label="智能搜索"]')?.getAttribute('aria-pressed')==='true')
+          assert.equal(await search(false),true)
           assert.equal(await disclosure.count(),0)
-          await search.click()
-          await search.click()
+          await search()
+          await search()
           await page.waitForTimeout(150)
           assert.equal(await disclosure.count(),0)
 
@@ -260,7 +269,7 @@ const modes = [
           assert.equal(end.length,7)
           assert.equal(end.at(-2).purpose,'deepSeekSearch')
           assert(JSON.stringify(end.at(-1).json).includes('web search returned no results'))
-          await search.click()
+          await search()
           await input.fill('普通对话继续')
           await input.press('Enter')
           await page.getByText('正常模型回答 4',{exact:true}).waitFor()

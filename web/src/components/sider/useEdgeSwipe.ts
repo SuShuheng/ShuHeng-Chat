@@ -8,6 +8,7 @@ const OPEN_DISTANCE = 64
 type SwipeStart = { id: number; x: number; y: number; horizontal: boolean }
 
 const canOpen = () =>
+  Boolean(document.querySelector('[data-pane-frame][data-page="chat"]')) &&
   !useMobileSider.getState().open &&
   !document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]') &&
   Math.abs((window.visualViewport?.scale ?? 1) - 1) <= 0.01

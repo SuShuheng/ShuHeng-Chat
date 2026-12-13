@@ -14,7 +14,7 @@ import ui from './ModelSettings.module.css'
 type Model = { id: string; name: string }
 type Status = 'syncing' | 'synced' | 'empty' | 'unavailable' | 'saved' | 'invalidID'
 
-export const ImageGenerationSettings = () => {
+export const ImageGenerationSettings = ({direct = false} = {}) => {
   const t = useImageSettingsLabels()
   const model = useImageSettings(state => state.model)
   const size = useImageSettings(state => state.size)
@@ -46,7 +46,7 @@ export const ImageGenerationSettings = () => {
     }
   }
 
-  return <SettingsDisclosure heading={t('heading')} detail="Magpie" data-testid="image-generation-group">
+  return <SettingsDisclosure heading={t('heading')} open={direct || undefined} detail="Magpie" data-testid="image-generation-group">
     <p className={ui.detail}>{t('description')}</p>
     <label className={ui.field}>{t('model')}
       <SettingsSelect aria-label={t('model')} value={model} onValueChange={picked => {

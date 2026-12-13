@@ -43,7 +43,7 @@ function timeline(message:AssistantMessage,view:ReplyView):Line[] {
   }
   message.blocks.forEach((block,i)=>{
     if(block.type!=='text')putImages(order++)
-    if(block.type==='thinking'&&block.thinking) {
+    if(block.type==='thinking'&&!message.responses&&block.thinking.trim()) {
       const prev=entries.at(-1)
       if(prev?.kind==='think'&&prev.step.blocks.at(-1)?.endedAt===undefined)prev.step.blocks.push(block)
       else entries.push({key:'thought-'+i,kind:'think',step:{type:'thinking',key:'thought-'+i,blocks:[block]}})

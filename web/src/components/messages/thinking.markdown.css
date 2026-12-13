@@ -1,6 +1,8 @@
 .ds-think-content .ds-markdown {
   font: var(--dsw-font-markdown-small);
   color: var(--dsw-alias-label-secondary);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
 
   h1,
   h2,

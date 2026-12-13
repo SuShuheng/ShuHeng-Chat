@@ -91,7 +91,7 @@ const server = http.createServer((req,res) => {
         await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=reject});db.close()
       },t)
       await page.reload()
-      if(t.id==='iPhone')await page.getByRole('button',{name:'打开边栏',exact:true}).click()
+      await page.locator('[data-glass-tab=history]').click()
       await page.locator('[data-session-id="retry-demo"]').click()
       await page.getByText('这是中断前收到的片段。',{exact:true}).waitFor()
       const retry=page.getByRole('button',{name:'重试',exact:true})
@@ -106,7 +106,7 @@ const server = http.createServer((req,res) => {
       const serialized=JSON.stringify(posts[0].messages)
       assert(serialized.includes('帮我安排周末阅读。')&&!serialized.includes('这是中断前收到的片段。'))
       for(const sample of ['thinking-demo','standard-reasoning-demo','unexpected-thinking-demo','off-demo']){
-        if(t.id==='iPhone')await page.getByRole('button',{name:'打开边栏',exact:true}).click()
+        await page.locator('[data-glass-tab=history]').click()
         await page.locator('[data-session-id="'+sample+'"]').click()
         await page.getByText('这是已完成的回答。',{exact:true}).waitFor()
         const regen=page.getByRole('button',{name:'重新生成',exact:true})

@@ -87,8 +87,12 @@ export const applyEvent = (
       return { ...next, processElapsedSeconds:undefined, usage: event.message.usage ?? next.usage, ...(event.message.wire === 'responses' && {responses:true as const,responseStatusActive:true}) }
     case 'tool_stream_progress':
       return {...next,processElapsedSeconds:undefined}
-    case 'response_summary':
-      return next.responses ? {...next,responseSummary:cleanResponseSummary(event.summary),responseStatusActive:true} : next
+    case 'response_summary': {
+      const summary=cleanResponseSummary(event.summary)
+      // Retain the last nonempty public summary across tool hops and late
+      // snapshots. A late summary must not reopen a finished prose phase.
+      return next.responses && summary ? {...next,responseSummary:summary} : next
+    }
     case 'content_block_start': {
       const type = event.content_block.type
       let phase = next.responses && type==='text' ? {...next,responseStatusActive:false} : next

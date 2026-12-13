@@ -94,17 +94,6 @@ export const ConversationDetails = ({
       if (event.defaultPrevented) return
       if (document.querySelector('[role="dialog"][aria-modal="true"]:not(#' + DETAILS_PANEL_ID + ')')) return
       if (event.key === 'Escape') { onClose(); return }
-      if (!narrow || event.key !== 'Tab') return
-      const panel = document.getElementById(DETAILS_PANEL_ID)
-      const stops = Array.from(panel?.querySelectorAll<HTMLElement>(
-        'button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]'
-      ) ?? []).filter(element => element.getClientRects().length > 0)
-      const first = stops[0], last = stops.at(-1)
-      const active = document.activeElement
-      if (first && last && (!panel?.contains(active) || (event.shiftKey ? active === first : active === last))) {
-        event.preventDefault()
-        ;(event.shiftKey ? last : first).focus()
-      }
     }
     document.addEventListener('keydown', keyboard)
     return () => document.removeEventListener('keydown', keyboard)
@@ -114,7 +103,7 @@ export const ConversationDetails = ({
       className={clsx(styles.panel, narrow && styles.fullscreen)}
       data-fullscreen-details={narrow ? 'true' : undefined}
       aria-label={labels.title} tabIndex={-1}
-      role={narrow ? 'dialog' : undefined} aria-modal={narrow && open ? true : undefined}>
+      role="region">
     <header className={styles.tabsHeader}>
       <div className={styles.tabs} role="tablist" aria-label={labels.tabs}
         onKeyDown={event => {
@@ -155,7 +144,7 @@ export const ConversationDetails = ({
       aria-labelledby="right-tab-preview" hidden={!showPreview}>
       <CodePreviewContent visible={open && showPreview} />
     </div> : null}
-    {narrow && open ? <PaneGrip panelRef={panelRef} onClose={onClose} /> : null}
+    {showPreview && narrow && open ? <PaneGrip panelRef={panelRef} onClose={onClose} /> : null}
   </aside>
 }
 

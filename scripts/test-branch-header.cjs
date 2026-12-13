@@ -66,13 +66,13 @@ const server = http.createServer((req,res) => {
       const list = () => page.locator('[data-session-id]').evaluateAll(rows=>rows.map(row=>[row.dataset.sessionId,Number(row.dataset.sessionDepth)]))
       const row = id => page.locator('[data-session-id='+JSON.stringify(id)+']')
       const open = async () => {
-        if (mobile && !await row('parent').isVisible()) await page.getByRole('button',{name:'打开边栏'}).click()
+        if (!await row('parent').isVisible()) await page.locator('[data-glass-tab=history]').click()
         await row('parent').waitFor()
       }
       await page.reload()
       await open()
       await row('parent').getByRole('button',{name:'主线对话',exact:true}).click()
-      const branchButton=page.getByRole('button',{name:android?'分支':'新建分支',exact:true})
+      const branchButton=page.locator('[data-layout-pane=chat]').getByRole('button',{name:android?'分支':'新建分支',exact:true})
       const graph=page.locator('#open-conversation-tree')
       const pane=page.locator('#conversation-details')
       const mode=android?(mobile?'Android-phone':'Android-tablet'):(mobile?'iPhone':'iPad')

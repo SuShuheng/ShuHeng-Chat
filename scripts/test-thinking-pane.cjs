@@ -104,6 +104,8 @@ const server=http.createServer((req,res)=>{
         const el=document.querySelector('[data-testid=narrow-thinking-steps]')
         return el && el.scrollHeight-el.scrollTop-el.clientHeight<3
       })
+      if(out && [390,1024].includes(size.width)) await page.screenshot({
+        path:path.join(out,(size.mobile?'iPhone':'iPad')+'-Provider-Thinking-Details.png')})
       const state = () => steps.evaluate(el => ({
         top:el.scrollTop,gap:el.scrollHeight-el.scrollTop-el.clientHeight,
         ancestors:(()=>{const a=[];for(let p=el.parentElement;p;p=p.parentElement)a.push(p.scrollTop);return a})(),
@@ -231,9 +233,8 @@ const server=http.createServer((req,res)=>{
       // Use the real Settings screen and relaunch to prove storage, not just
       // an in-memory CSS/UI toggle. One size suffices for this state flow.
       if (size.width === 390) {
-        await page.getByRole('button',{name:'打开边栏'}).click()
-        await page.getByRole('button',{name:'设置',exact:true}).click()
-        await page.getByRole('button',{name:'对话',exact:true}).or(page.getByRole('tab',{name:'对话',exact:true})).click()
+        await page.locator('[data-glass-tab=settings]').click()
+        await page.locator('[data-section=conversation]').click()
         const advanced = page.getByTestId('conversation-advanced')
         await advanced.getByText('高级',{exact:true}).click()
         const preference = advanced.getByRole('combobox',{name:'思考时默认显示'})

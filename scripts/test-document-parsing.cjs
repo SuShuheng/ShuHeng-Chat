@@ -107,8 +107,7 @@ const fixtures = [
         }}}}
       },fixture)
       const settings = async () => {
-        if(fixture.phone) await page.getByRole('button',{name:'打开边栏'}).click()
-        await page.getByRole('button',{name:'设置',exact:true}).click()
+        await page.locator('[data-glass-tab=settings]').click()
         await page.getByRole(fixture.phone?'button':'tab',{name:'文档解析',exact:true}).click()
         await page.getByTestId('document-parsing-group').locator(':scope > summary').click()
         return page.getByTestId('document-parsing-settings').getByRole('switch')
@@ -120,7 +119,7 @@ const fixtures = [
       await page.reload()
       assert.equal(await (await settings()).isChecked(),true)
       await page.keyboard.press('Escape')
-      if(fixture.phone) await page.getByRole('button',{name:'收起边栏',exact:true}).click()
+      await page.locator('[data-glass-tab=chat]').click()
       const editor=page.locator('textarea:visible').first()
       const attachment=page.locator('input[type=file][accept*=".docx"]').first()
       await attachment.waitFor({state:'attached'})
@@ -207,7 +206,7 @@ const fixtures = [
         const storage=await page.evaluate(()=>JSON.stringify(localStorage))
         assert(!storage.includes('test-mineru-token'))
         await page.keyboard.press('Escape')
-        await page.getByRole('button',{name:'收起边栏',exact:true}).click()
+        await page.locator('[data-glass-tab=chat]').click()
         await page.evaluate(()=>{window.minerUOutcome='success'})
         await attachment.setInputFiles({name:'legacy.doc',mimeType:'application/msword',buffer:Buffer.from('mock doc')})
         await mineralRing.waitFor()

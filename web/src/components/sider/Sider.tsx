@@ -2,14 +2,13 @@ import {SidebarChatSync} from '../settings/ChatSyncSettings.js'
 import clsx from 'clsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { IconCloseOutline16, IconPanelLeftOutline16, IconSettingsOutline16, IconTrashOutline16, NewChatIcon } from '../base/icons.js'
+import { IconCloseOutline16, IconPanelLeftOutline16, IconTrashOutline16, NewChatIcon } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, useChatStore } from '../../services/chat/store.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { requestSessionDeletion, useSessionDeletion } from '../session/SessionDeletionDialog.js'
-import { openSettings } from '../settings/settingsDialogState.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
 import { prunePinnedSessions, setPinnedSessions, usePinnedSessions } from './pinnedSessions.js'
@@ -182,12 +181,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           </div>
         </div>
       ) : <div className={styles.bottom}>
-        <button type="button" className={styles.settings} onClick={() => openSettings()}>
-          <span className={styles.settingsIcon}>
-            <IconSettingsOutline16 />
-          </span>
-          <span className={styles.settingsLabel}>{t('settings')}</span>
-        </button>
         <SidebarChatSync/>
       </div>}
     </div>

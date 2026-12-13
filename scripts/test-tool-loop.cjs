@@ -39,6 +39,8 @@ const server = http.createServer((req,res) => {
    await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
    await installTurnTitleFixture(page)
    await page.addInitScript(cfg=>{
+    // Start image-only scenarios with the user's saved opt-out. Combined search is exercised separately.
+    if(cfg.image)localStorage.setItem('chat-demo:custom-deepseek-search','false')
     localStorage.setItem('chat-demo:locale','zh-CN')
     const model=cfg.provider==='deepseek'?'deepseek-flash':'fixture/model'
     const binding={connectionId:cfg.provider,modelId:model}
@@ -104,19 +106,16 @@ const server = http.createServer((req,res) => {
     }}}}
    },fixture)
    await page.goto(origin)
-   if(phone)await page.getByRole('button',{name:'打开边栏',exact:true}).click()
-   await page.getByRole('button',{name:'设置',exact:true}).click()
-   await page.getByRole(phone?'button':'tab',{name:'对话',exact:true}).click()
-   const advanced=page.getByTestId('conversation-advanced')
-   await advanced.getByText('高级',{exact:true}).click()
+   await page.locator('[data-glass-tab=settings]').click()
+   await page.locator('[data-section=tools]').click()
+   const advanced=page.getByTestId('tools-limit')
+   await advanced.locator('summary').click()
    const limit=advanced.getByRole('combobox',{name:'单次对话工具调用次数上限'})
    assert.equal(await limit.inputValue(),'4')
    await limit.selectOption(String(fixture.limit))
    assert.equal(await page.evaluate(()=>localStorage.getItem('chat-demo:tool-limit')),String(fixture.limit))
    if(out && !fixture.image&&fixture.provider!=='custom')await page.screenshot({path:path.join(out,fixture.device+'-Tool-Limit.png')})
-   await page.keyboard.press('Escape')
-   if(phone)await page.getByRole('button',{name:'收起边栏',exact:true}).click()
-   if(!fixture.image)await page.getByRole('button',{name:'智能搜索',exact:true}).click()
+   await page.locator('[data-glass-tab=chat]').click()
    const input=page.locator('textarea:visible').first()
    await input.fill(fixture.image?fixture.imagePrompt:'帮我查证绿色通勤的公开资料。')
    await input.press('Enter')

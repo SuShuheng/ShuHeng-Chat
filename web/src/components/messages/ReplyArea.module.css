@@ -6,6 +6,8 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   /* The cap covers the title, scrollable content, and the bottom gap. */
   max-block-size: calc(var(--thinking-pane-cap, 35vh) - 10px);
   @supports (height: 1dvh) {
@@ -97,11 +99,23 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.titleText {
-  margin-right: 6px;
-  font: var(--dsw-font-markdown-small);
-  flex-shrink: 0;
+.titleMeta {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 56%;
+  margin-inline-end: 6px;
+  gap: 6px;
 }
+.titleText {
+  font: var(--dsw-font-markdown-small);
+  min-inline-size: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.titleMeta > .elapsed { margin-inline-end: 0; white-space: nowrap; }
 
 .titleIcon,
 .chevron,
@@ -125,7 +139,7 @@
 .liveStatus {
   flex: 0 1 auto;
   min-width: 0;
-  max-inline-size: 37%;
+  max-inline-size: 34%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -137,19 +151,32 @@
 
 .publicStatus,
 .thoughtHeaderPreview {
+  flex: 1 1 0;
+  min-inline-size: 0;
   margin-inline-start: auto;
   text-align: end;
 }
 .summaryDetail {
   margin-block: 4px 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  max-block-size: 33vh;
+  overflow: hidden auto;
+  overscroll-behavior-block: contain;
+  scrollbar-width: thin;
   overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--process-muted) 6%, transparent);
   font: var(--dsw-font-markdown-small);
 }
-
-/* Leave room for the summary and chevron on compact viewports. */
-.areaThinking[data-turn-process] > .title > .titleText {
-  flex-shrink: 1;
-  min-width: 0;
+.summaryDetail p { margin: 4px 0 0; }
+.summaryLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--process-muted);
+}
+@supports (height: 1dvh) {
+  .summaryDetail { max-block-size: 33dvh; }
 }
 .preview,
 .publicStatus {
@@ -161,6 +188,7 @@
 
 .thinkingSteps {
   align-self: stretch;
+  min-inline-size: 0;
   min-block-size: 0;
   overflow: hidden auto;
   overscroll-behavior-block: contain;

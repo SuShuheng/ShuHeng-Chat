@@ -1,8 +1,8 @@
 import {installChatSync} from '../services/chat/sync/runtime.js'
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
-import { useFullscreenDetails, useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
+import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
 import {
   bindChatPersistence,
   initChat,
@@ -25,27 +25,26 @@ import { Welcome } from '../components/session/Welcome.js'
 import { AppUpdatePrompt } from '../components/update/AppUpdatePrompt.js'
 import { startAppUpdateWatch } from '../services/appUpdateWatch.js'
 import { isAndroid, isNative } from '../services/api/nativeBridge.js'
-import { ensureApiKey } from '../components/settings/settingsDialogState.js'
+import { ensureApiKey, useSettingsDialog, openSettings, closeSettings } from '../components/settings/settingsDialogState.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
 import { Toast } from '../components/base/Toast.js'
 import { showToast } from '../components/base/toastState.js'
 import { onUploadNotice } from '../services/attachments.js'
 import { Button } from '../components/base/Button.js'
-import { CollapsedSider } from '../components/sider/CollapsedSider.js'
-import { closeMobileSider, useMobileSider } from '../components/sider/mobileSiderState.js'
-import { MobileSider, Sider } from '../components/sider/Sider.js'
-import { usePaneLayout } from './usePaneLayout.js'
-import { PaneDivider } from './PaneDivider.js'
+import { GlassDock, type Page } from './GlassDock.js'
+import './glass.css'
+import { closeMobileSider, openMobileSider, useMobileSider } from '../components/sider/mobileSiderState.js'
+import { Sider } from '../components/sider/Sider.js'
+import { useEdgeSwipe } from '../components/sider/useEdgeSwipe.js'
 import styles from './App.module.css'
 
 export const App = () => {
   const t = useTranslate()
   const detailsLabels = useDetailsLabels()
   const isMobile = useIsMobile()
-  const fullscreenDetails = useFullscreenDetails()
+  const settingsOpen = useSettingsDialog(state => state.open)
+  const [emptyTree, setEmptyTree] = useState(false)
   const locale = useSettings((state) => state.locale)
-  // 移动端侧边栏以独立抽屉管理开合状态
-  const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
   const ready = useChatStore((state) => state.ready)
   const initError = useChatStore((state) => state.initError)
   const saveError = useChatStore((state) => Object.values(state.sessionSaveErrors).some(Boolean))
@@ -58,7 +57,7 @@ export const App = () => {
   const sessionLoadError = useChatStore((state) =>
     state.activeId === null ? false : state.sessionLoadErrors[state.activeId] === true
   )
-  const frameRef = useMobileViewport(isMobile)
+  const frameRef = useMobileViewport(true)
   const streaming = useChatStore((state) =>
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
   )
@@ -74,50 +73,30 @@ export const App = () => {
     return () => { bridge.seekDeckAndroidChatReady = false }
   }, [androidChatSettled])
   const searchEntry = useSearchPanel((state) => state.entry)
-  const detailsOpen = useDetailsState(state => activeId !== null &&
-    (fullscreenDetails ? state.narrow === activeId : state.wide.includes(activeId)))
+  const detailsOpen = useDetailsState(state => activeId !== null && state.narrow === activeId)
   const leftDrawerOpen = useMobileSider(state => state.open)
   const preview = useCodePreview(state => state.preview)
-  const showDetails = Boolean(session && detailsOpen && !searchEntry && !(isMobile && leftDrawerOpen))
-  const wideLeft = !isMobile && !siderCollapsed
+  const page:Page = settingsOpen ? 'settings' : leftDrawerOpen ? 'history' :
+    searchEntry || (session && detailsOpen) || (!activeId && emptyTree) ? 'tree' : 'chat'
+  const showDetails = page==='tree' && !searchEntry && detailsOpen
+  useEdgeSwipe()
   useLayoutEffect(() => {
-    // React 18 DOM typings do not include inert, but the platform property
-    // also takes the underlying chat/left rail out of the accessibility tree.
-    frameRef.current?.querySelectorAll<HTMLElement>(
-      '[data-layout-pane="chat"], [data-layout-pane="left"]',
-    ).forEach(node => { node.inert = showDetails && fullscreenDetails })
-  }, [frameRef, showDetails, fullscreenDetails, wideLeft])
-  const wideSearch = !isMobile && Boolean(searchEntry)
-  const wideDetails = !fullscreenDetails && showDetails
-  const panes = usePaneLayout(frameRef, {left: wideLeft, right: wideDetails || wideSearch})
-  const previousLayout = useRef({ id:activeId, fullscreen:fullscreenDetails })
-
+    // Keep the composer (draft, attachments, stream and scroll) mounted, not interactive.
+    const chat = frameRef.current?.querySelector<HTMLElement>('[data-layout-pane="chat"]')
+    if (chat) chat.inert = page !== 'chat'
+  }, [page,frameRef])
   useLayoutEffect(() => {
-    const previous = previousLayout.current
-    previousLayout.current = { id:activeId, fullscreen:fullscreenDetails }
-    if (previous.id !== activeId) {
-      if (useDetailsState.getState().narrow !== activeId) resetMobileDetails()
-      return
-    }
-    if (!activeId || previous.fullscreen === fullscreenDetails) return
-    const state = useDetailsState.getState()
-    if (fullscreenDetails) {
-      // Split-to-portrait starts closed. It never clears the selected preview.
-      resetMobileDetails()
-      setDetailsOpen(activeId, false, false)
-    } else {
-      setDetailsOpen(activeId, false, state.narrow === activeId)
-      resetMobileDetails()
-    }
-  }, [activeId, fullscreenDetails])
+    setEmptyTree(false)
+    if (useDetailsState.getState().narrow !== activeId) resetMobileDetails()
+  }, [activeId])
 
   const treeButtonRef = useRef<HTMLButtonElement>(null)
   const keyboardTreeTrigger = useRef(false)
   const closeDetails = useCallback(() => {
-    if (!activeId) return
+    if (!activeId) { setEmptyTree(false); return }
     const focusWasInDetails = document.getElementById(DETAILS_PANEL_ID)?.contains(document.activeElement)
-    setDetailsOpen(activeId, fullscreenDetails, false)
-    if (fullscreenDetails || focusWasInDetails) requestAnimationFrame(() => {
+    resetMobileDetails()
+    if (focusWasInDetails || keyboardTreeTrigger.current) requestAnimationFrame(() => {
       if (keyboardTreeTrigger.current) {
         const trigger = isAndroid ? document.getElementById(ANDROID_BRANCH_BUTTON_ID) : treeButtonRef.current
         trigger?.focus({preventScroll:true})
@@ -125,15 +104,14 @@ export const App = () => {
       else frameRef.current?.querySelector<HTMLElement>('[data-layout-pane="chat"]')?.focus({preventScroll:true})
       keyboardTreeTrigger.current = false
     })
-  }, [activeId, fullscreenDetails, frameRef])
+  }, [activeId, frameRef])
   const openDetails = useCallback(() => {
     const id = useChatStore.getState().activeId
-    if (!id) return
+    if (!id) { setEmptyTree(true); return }
     closeSearchPanel()
     closeMobileSider()
-    if (!fullscreenDetails) resetMobileDetails()
-    setDetailsOpen(id, fullscreenDetails, true)
-  }, [fullscreenDetails])
+    setDetailsOpen(id, true, true)
+  }, [])
   const openTree = useCallback(() => {
     selectCodePane('tree')
     openDetails()
@@ -146,23 +124,53 @@ export const App = () => {
     keyboardTreeTrigger.current = true
     openTree()
   }, [openTree])
-  useRightEdgeSwipe(frameRef, session?.id, !isAndroid && !detailsOpen && !searchEntry && !leftDrawerOpen, openTreeFromEdge)
+  useRightEdgeSwipe(frameRef, session?.id, !isAndroid && page==='chat', openTreeFromEdge)
   const consumedPreview = useRef(0)
   useLayoutEffect(() => {
     const apply = (signal: number) => {
       if (signal === consumedPreview.current || !useChatStore.getState().activeId) return
       consumedPreview.current = signal
-      openDetails()
+      // A streaming reply can finish rendering in a hidden chat. Keep the
+      // artifact ready in its tab, but do not steal focus from another page.
+      if (!useMobileSider.getState().open && !useSettingsDialog.getState().open) openDetails()
     }
     const unsubscribe = useCodePreview.subscribe(next => apply(next.openSignal))
     apply(useCodePreview.getState().openSignal)
     return unsubscribe
   }, [openDetails, activeId])
 
-  const divider = (side: 'left' | 'right') => panes.actual.total > 0
-    ? <PaneDivider side={side} label={t(side === 'left' ? 'resizeLeftPane' : 'resizeRightPane')}
-        metrics={panes.actual} onResize={panes.apply} onCommit={panes.commit} /> : null
+  const go = useCallback((next:Page) => {
+    if (next===page) return
+    if (settingsOpen) closeSettings()
+    closeSearchPanel()
+    closeMobileSider()
+    resetMobileDetails()
+    setEmptyTree(false)
+    if (next==='history') openMobileSider()
+    if (next==='settings') openSettings()
+    if (next==='tree') openDetails()
+  }, [page,settingsOpen,openDetails])
 
+  useEffect(() => {
+    if (page!=='history' && page!=='tree') return
+    const back=(event:Event) => {
+      if (event.defaultPrevented || (event instanceof KeyboardEvent && event.key!=='Escape') ||
+          document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]')) return
+      if (showDetails && event instanceof KeyboardEvent) return // Owned by ConversationDetails.
+      event.preventDefault()
+      go('chat')
+    }
+    document.addEventListener('seekdeck:android-back',back)
+    document.addEventListener('keydown',back)
+    return () => {
+      document.removeEventListener('seekdeck:android-back',back)
+      document.removeEventListener('keydown',back)
+    }
+  }, [page,go,showDetails])
+
+  useLayoutEffect(() => {
+    if (page !== 'chat') document.dispatchEvent(new Event('seekdeck:leave-chat'))
+  }, [page])
   usePreventPageScroll(isMobile)
 
   useEffect(() => {
@@ -177,7 +185,7 @@ export const App = () => {
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])
   // 移动端选中会话、切换布局后收起抽屉
-  useEffect(closeMobileSider, [activeId, isMobile])
+  useEffect(closeMobileSider, [activeId])
 
   useEffect(() => {
     installChatSync()
@@ -188,15 +196,10 @@ export const App = () => {
 
   return (
     <>
-      <div ref={frameRef} data-pane-frame className={styles.frame + (isMobile ? ' ' + styles.mobileFrame : '')}>
-        {isMobile ? <MobileSider /> : wideLeft ? (
-          <div className={styles.leftPane} data-layout-pane="left"
-            style={panes.actual.total ? {width:panes.actual.left} : undefined}>
-            <Sider />
-            {divider('left')}
-          </div>
-        ) : null}
-        <main className={styles.main} data-layout-pane="chat" tabIndex={-1}>
+      <div ref={frameRef} data-pane-frame className={styles.frame+' '+styles.mobileFrame+' glass-app'} data-page={page}>
+        <div className="glass-stage">
+        {page==='history' && <div data-layout-pane="left" data-mobile-drawer="left" className="glass-page"><Sider mobile /></div>}
+        <main className={styles.main+' glass-page'} data-layout-pane="chat" tabIndex={-1} aria-hidden={page!=='chat'}>
           {session && !isAndroid ? <button ref={treeButtonRef} type="button" id="open-conversation-tree"
             className={styles.treeKeyboardShortcut} aria-controls={showDetails ? DETAILS_PANEL_ID : undefined}
             aria-expanded={showDetails} title={detailsLabels.title}
@@ -218,7 +221,6 @@ export const App = () => {
             </div>
           ) : null}
           <div className={styles.content}>
-            {siderCollapsed ? <CollapsedSider /> : null}
             {!ready || (activeId !== null && !session) ? (
               <div className={styles.loadingView}>
                 {isMobile ? <MobileHeader /> : null}
@@ -249,7 +251,7 @@ export const App = () => {
               <SessionView
                 session={session}
                 streaming={streaming}
-                siderCollapsed={siderCollapsed}
+                siderCollapsed={false}
                 onViewTree={openTreeFromButton}
               />
             ) : (
@@ -257,25 +259,19 @@ export const App = () => {
             )}
           </div>
         </main>
-        {searchEntry && !(isMobile && leftDrawerOpen) && (wideSearch ? (
-          <div className={styles.rightPane} data-layout-pane="right"
-            style={panes.actual.total ? {width:panes.actual.right} : undefined}>
-            <SearchPanel narrow={false} />
-            {divider('right')}
-          </div>
-        ) : <SearchPanel narrow />)}
-        {(showDetails || preview) && session ? (
-          <div className={fullscreenDetails ? styles.fullscreenRight : styles.rightPane}
-            data-layout-pane={showDetails && !fullscreenDetails ? 'right' : undefined}
-            data-details-placement={fullscreenDetails ? 'fullscreen' : 'split'}
-            hidden={!showDetails}
-            style={!fullscreenDetails && panes.actual.total ? {width:panes.actual.right} : undefined}>
-            <ConversationDetails session={session} narrow={fullscreenDetails} open={showDetails} onClose={closeDetails} />
-            {wideDetails && divider('right')}
-          </div>
-        ) : null}
+        {page==='tree' && searchEntry && <div className="glass-page glass-search"><SearchPanel /></div>}
+        {(showDetails || preview) && session && <div className="glass-page" data-layout-pane="right"
+            data-details-placement="fullscreen" hidden={!showDetails}>
+          <ConversationDetails session={session} narrow open={showDetails} onClose={closeDetails} />
+        </div>}
+        {page==='tree' && !session && !searchEntry && <div className="glass-empty glass-page">
+          <h2>{detailsLabels.title}</h2>
+          <Button variant="outlined" size="m" onClick={()=>go('chat')}>{t('newChat')}</Button>
+        </div>}
+        <SettingsDialog />
+        </div>
+        <GlassDock page={page} go={go} />
       </div>
-      <SettingsDialog />
       <SessionDeletionDialog />
       <AppUpdatePrompt ready={ready && androidChatSettled} />
       <Toast />

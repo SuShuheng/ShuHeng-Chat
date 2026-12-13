@@ -26,6 +26,7 @@ const cases = [
   ['test-billing-settings.cjs', {BILLING_HISTORY_ONLY:'1', BILLING_THEME_ONLY:'0'}],
   ['test-app-update-ui.cjs'],
   ['test-document-parsing.cjs'],
+  ['test-glass-ui.cjs'],
 ]
 for (const [name, env] of cases) {
   const scope = env ? Object.entries(env).map(([k,v]) => k+'='+v).join(' ') : ''

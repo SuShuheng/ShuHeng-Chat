@@ -25,9 +25,10 @@ const server=http.createServer((req,res)=>{
       {name:'iPad',width:1024,height:768,ua:'iPad'},
       {name:'Android',width:412,height:915,ua:'Android',phone:true},
     ]){
-      const page=await browser.newPage({viewport:{width:device.width,height:device.height},locale:'zh-CN',hasTouch:true,isMobile:!!device.phone,
+      const page=await browser.newPage({viewport:{width:device.width,height:device.height},locale:'zh-CN',colorScheme:device.name==='iPad'?'light':'dark',hasTouch:true,isMobile:!!device.phone,
         userAgent:'Mozilla/5.0 ('+device.ua+') AppleWebKit/605.1.15'})
       page.setDefaultTimeout(12000)
+      const expectedSummary=device.name==='Android'?'已排好布局。':'已完成贴纸与代码排版。'
       const errors=[]
       page.on('pageerror',e=>errors.push(String(e)))
       await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
@@ -45,6 +46,7 @@ const server=http.createServer((req,res)=>{
         const svg=fence+'svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="21" fill="#3b82f6"/></svg>\n'+fence
         const part=(text)=>({type:'output_text',text})
         const msg=(id,text)=>({id,type:'message',role:'assistant',content:[part(text)]})
+        const longSummary='正在准备贴纸版式。 '+ 'LongSingleWordWithoutSpaces'.repeat(12)
         const privateThought='PRIVATE_REASONING_FAKE_ONLY'
         window.webkit={messageHandlers:{seekDeck:{postMessage:async req=>{
           if(req.op==='status')return{ready:true,epoch:'fixture',registry:true,officialKeyReady:true,mode:'official',model:'deepseek-flash',format:'messages'}
@@ -82,12 +84,12 @@ const server=http.createServer((req,res)=>{
               open();send(created,
                 {type:'response.output_item.added',output_index:0,item:{id:'reason-final',type:'reasoning'}},
                 {type:'response.reasoning_text.delta',output_index:0,item_id:'reason-final',delta:privateThought},
-                {type:'response.reasoning_summary_text.done',output_index:0,item_id:'reason-final',text:'已完成贴纸与代码排版。'},
+                {type:'response.reasoning_summary_text.done',output_index:0,item_id:'reason-final',text:device.name==='Android'?'<br>':'已完成贴纸与代码排版。'},
                 {type:'response.output_text.delta',output_index:1,content_index:1,delta:'\n\n'+svg},
                 {type:'response.output_text.done',output_index:1,content_index:0,text:'正在排版的草稿'},
                 {type:'response.output_text.delta',output_index:3,...(device.name==='iPhone'?{item_id:'late-progress'}:{}),delta:'迟到标记的过程说明。'})
               if(device.name==='Android')send({type:'response.output_text.delta',output_index:8,delta:'第二份临时草稿不得保留。'})
-              window.resolveFinalFixture=()=>finish([{id:'reason-final',type:'reasoning',summary:[{type:'summary_text',text:'已完成贴纸与代码排版。'}],
+              window.resolveFinalFixture=()=>finish([{id:'reason-final',type:'reasoning',summary:[{type:'summary_text',text:device.name==='Android'?'<br>':'已完成贴纸与代码排版。'}],
                 content:[{type:'reasoning_text',text:privateThought}]},
                 {...msg('commentary-final',device.name==='iPhone'?'正在排版的草稿\n\n'+svg:'最终快照里的过程说明也不进正文。'),phase:'commentary'},
                 {...msg('final','贴纸和交互示例已完成。\n\n'+svg),phase:'final_answer'},
@@ -97,10 +99,12 @@ const server=http.createServer((req,res)=>{
           }else{
             setTimeout(()=>{
               open();send(created,
-                {type:'response.output_item.added',output_index:0,item:{id:'reason',type:'reasoning'}},
+                {type:'response.output_item.added',output_index:0,item:device.name==='iPhone'?
+                  {...msg('progress-zero',''),phase:'commentary'}:{id:'reason',type:'reasoning'}},
+                ...(device.name==='Android'?[{type:'response.output_item.added',output_index:6,item:{id:'reason',type:'reasoning'}}]:[]),
                 {type:'response.reasoning_text.delta',output_index:0,item_id:'reason',delta:privateThought},
-                {type:'response.reasoning_summary_text.delta',output_index:0,item_id:'reason',delta:'正在准备贴纸版式。'})
-              window.appendSummaryFixture=()=>send({type:'response.reasoning_summary_text.delta',output_index:0,item_id:'reason',delta:' 已排好布局。'})
+                {type:'response.reasoning_summary_text.delta',output_index:device.name==='Android'?6:0,item_id:'reason',delta:longSummary})
+              window.appendSummaryFixture=()=>send({type:'response.reasoning_summary_text.delta',output_index:device.name==='Android'?6:0,item_id:'reason',delta:' 已排好布局。'})
               window.releaseFixture=()=>{
                 const call={type:'function_call',id:'img-call',call_id:'call-image',name:'shuheng_image',
                   arguments:JSON.stringify({action:'generate',prompt:'Single simple sticker',n:1,size:'1:1'})}
@@ -140,6 +144,17 @@ const server=http.createServer((req,res)=>{
       await heading.click()
       assert.equal(await heading.getAttribute('aria-expanded'),'true')
       await heading.locator('[data-response-public-status]').filter({hasText:'正在准备贴纸版式。'}).waitFor()
+      const detail=reply.locator('[data-response-summary-detail]')
+      await detail.getByText('思考摘要',{exact:true}).waitFor()
+      assert.match(await detail.innerText(),/LongSingleWordWithoutSpaces/)
+      assert.ok(await heading.evaluate(el=>{
+        const title=el.querySelector('[class*=titleText]')
+        const style=getComputedStyle(title)
+        return el.scrollWidth<=el.clientWidth+1&&style.whiteSpace==='nowrap'&&
+          title.getBoundingClientRect().width>32&&title.scrollWidth<=title.clientWidth+1
+      }),'long summaries leave the thinking title on a readable single line')
+      assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      if(out){fs.mkdirSync(out,{recursive:true});await heading.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,device.name+'-GPT-Responses-live.png')})}
       await page.evaluate(()=>window.appendSummaryFixture())
       await heading.locator('[data-response-public-status]').filter({hasText:'已排好布局。'}).waitFor()
       await heading.click()
@@ -152,6 +167,7 @@ const server=http.createServer((req,res)=>{
       await body.getByText('贴纸和交互示例已完成。',{exact:true}).waitFor()
       await reply.locator('[data-final-images]').waitFor()
       assert.deepEqual(await page.evaluate(()=>[window.calls.length,window.imageCount]),[2,1])
+      assert.ok(await page.evaluate(()=>window.calls.every(({body})=>body.reasoning?.summary==='auto')))
       assert.equal(await body.locator('[data-kind=html]').count(),1)
       assert.equal(await body.locator('[data-kind=svg]').count(),1)
       assert.ok((await body.innerText()).indexOf('贴纸和交互示例已完成。')<(await body.innerText()).indexOf('SVG'))
@@ -164,18 +180,19 @@ const server=http.createServer((req,res)=>{
       }
       assert.equal(await reply.locator('[data-turn-process] [data-kind]').count(),0)
       assert.doesNotMatch(await reply.innerText(),/PRIVATE_REASONING|正在排版的草稿/)
-      await status.filter({hasText:'已完成贴纸与代码排版。'}).waitFor()
-      if(out){fs.mkdirSync(out,{recursive:true});await page.screenshot({path:path.join(out,device.name+'-GPT-Responses.png')})}
+      await status.filter({hasText:expectedSummary}).waitFor()
+      if(out){fs.mkdirSync(out,{recursive:true});await heading.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,device.name+'-GPT-Responses.png')})}
       await reply.locator('[data-turn-process] > button').click()
       await reply.locator('[data-turn-tool=image]').waitFor()
-      await status.filter({hasText:'已完成贴纸与代码排版。'}).waitFor()
+      await status.filter({hasText:expectedSummary}).waitFor()
       assert.ok(await status.evaluate(el=>el.getBoundingClientRect().width>0&&el.parentElement.scrollWidth<=el.parentElement.clientWidth+1))
       assert.doesNotMatch(await body.innerText(),/过程说明|第二份临时草稿/)
       if(device.name==='Android')await body.getByText('第二个最终片段已经确认。',{exact:true}).waitFor()
-      if(out)await page.screenshot({path:path.join(out,device.name+'-GPT-Responses-expanded.png')})
+      if(out){await heading.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(out,device.name+'-GPT-Responses-expanded.png')})}
       assert.equal(await reply.locator('[data-turn-trace] [data-kind]').count(),0)
       assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
-      await page.waitForFunction(async()=>{
+      await detail.getByText(expectedSummary,{exact:device.name!=='Android'}).waitFor()
+      await page.waitForFunction(async expectedSummary=>{
         return await new Promise(resolve=>{
           const open=indexedDB.open('chat-demo')
           open.onerror=()=>resolve(false)
@@ -185,7 +202,7 @@ const server=http.createServer((req,res)=>{
             rows.onsuccess=()=>{
               const session=rows.result.find(s=>s.title==='贴纸回归')
               const a=session?.messages.find(m=>m.role==='assistant')
-              resolve(Boolean(a?.responses&&a.responseSummary==='已完成贴纸与代码排版。'&&
+              resolve(Boolean(a?.responses&&a.responseSummary?.endsWith(expectedSummary)&&
                 a.blocks.some(b=>b.type==='text'&&b.text.includes('贴纸和交互示例已完成。'))&&
                 a.blocks.some(b=>b.type==='text'&&b.text.includes('已校正卡片'))&&
                 !JSON.stringify(a).includes('离线卡片')&&
@@ -195,7 +212,7 @@ const server=http.createServer((req,res)=>{
             rows.onerror=()=>{db.close();resolve(false)}
           }
         })
-      })
+      },expectedSummary)
       assert.deepEqual(errors,[])
       console.log('PASS GPT Responses '+device.name+': summary-only trace, image loop, done/terminal snapshots, HTML/SVG in body, no raw reasoning')
       await page.close()

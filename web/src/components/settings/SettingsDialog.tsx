@@ -12,7 +12,6 @@ import {
   IconDownloadOutline16,
   IconFollowsystemOutline16,
   IconLightOutline16,
-  IconGlobeLanguageOutline14,
   IconLoadingOutline16,
   IconSettingsOutline16,
   IconUploadOutline14,
@@ -23,7 +22,7 @@ import {
   exportHistory,
   importHistory,
 } from '../../services/chat/backup.js'
-import { isPhoneDevice, isTabletDevice, useIsMobile } from '../../app/viewport.js'
+import { useIsMobile } from '../../app/viewport.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { isNative } from '../../services/api/nativeBridge.js'
 import { autofillLocation, useLocationAutofill } from '../../services/locationAutofill.js'
@@ -51,8 +50,7 @@ import { billingStrings } from './billingStrings.js'
 import { AppUpdateSetting } from './AppUpdateSetting.js'
 import { DeveloperSettings } from './DeveloperSettings.js'
 import { DocumentParsingSettings } from './DocumentParsingSettings.js'
-import { WebSearchSettings } from './WebSearchSettings.js'
-import { ImageGenerationSettings } from './ImageGenerationSettings.js'
+import { ToolSettings } from './ToolSettings.js'
 import { ModelSettings } from './ModelSettings.js'
 import { ConversationSettings } from './ConversationSettings.js'
 import { useModelText } from './modelStrings.js'
@@ -71,7 +69,7 @@ export const SettingsDialog = () => {
   return open ? <SettingsContent key={requestId} initialSection={section} historyImport={historyImport} /> : null
 }
 
-const ImageCategoryIcon = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2" /><circle cx="5.7" cy="6" r="1" /><path d="m3.5 12 3-3 1.3 1.3 2.7-3 2 2.3" /></svg>
+const ToolsCategoryIcon = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><path d="M2 5h4m4 0h4M2 11h1m4 0h7"/><circle cx="8" cy="5" r="2"/><circle cx="5" cy="11" r="2"/></svg>
 const AboutCategoryIcon = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"><circle cx="8" cy="8" r="5.8" /><path d="M8 7.3v3.4" /><circle cx="8" cy="5.2" r=".7" fill="currentColor" stroke="none" /></svg>
 
 const sections: { value: SettingsSection; label?: TranslationKey; icon: ReactNode }[] = [
@@ -80,10 +78,9 @@ const sections: { value: SettingsSection; label?: TranslationKey; icon: ReactNod
   ...(isNative ? [
     { value: 'conversation', icon: <IconNewChatOutline20 /> } as const,
     { value: 'provider', label: 'providerTab', icon: <IconSettingsOutline16 /> } as const,
-    { value: 'search', label: 'settingsWebSearch', icon: <IconGlobeLanguageOutline14 /> } as const,
+    { value: 'tools', icon: <ToolsCategoryIcon /> } as const,
     { value: 'documents', label: 'settingsDocumentParsing', icon: <IconDataOutline16 /> } as const,
     { value: 'billing', icon: <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"><path d="M3 13h10M4 10V8m4 2V3m4 7V6"/></svg> } as const,
-    { value: 'image', icon: <ImageCategoryIcon /> } as const,
     { value: 'about', icon: <AboutCategoryIcon /> } as const,
     { value: 'developer', label: 'developerTab', icon: <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M5.3 4.6 2 8l3.3 3.4m5.4-6.8L14 8l-3.3 3.4M9.2 3.5l-2.4 9"/></svg> } as const,
   ] : []),
@@ -101,16 +98,20 @@ const SettingsContent = ({
   const catalogReady = useModelCatalog(state => state.ready)
   const isMobile = useIsMobile()
   const locale = useSettings(state => state.locale)
-  const mobileCopy = locale === 'en-US' ? { image: 'Image generation', about: 'About the app', back: 'Back to settings' } :
-    locale === 'zh-TW' ? { image: '生圖', about: '關於應用程式', back: '返回設定' } :
-      { image: '生图', about: '关于应用', back: '返回设置' }
-  const [section, setSection] = useState<SettingsSection | null>(initialSection ?? (isPhoneDevice ? null : 'general'))
+  const mobileCopy = locale === 'en-US' ? { tools: 'Tools', about: 'About the app', back: 'Back to settings' } :
+    locale === 'zh-TW' ? { tools: '工具', about: '關於應用程式', back: '返回設定' } :
+      { tools: '工具', about: '关于应用', back: '返回设置' }
+  const target = initialSection === 'image' || initialSection === 'search' ? initialSection : null
+  const [section, setSection] = useState<SettingsSection | null>(target ? 'tools' : initialSection ?? (isMobile ? null : 'general'))
+  useEffect(() => {
+    if (!isMobile && !section) setSection('general')
+  }, [isMobile,section])
   const navigation = useRef<HTMLDivElement>(null)
   const backButton = useRef<HTMLButtonElement>(null)
-  const lastCategory = useRef<SettingsSection | null>(initialSection)
+  const lastCategory = useRef<SettingsSection | null>(section)
   const restoreCategoryFocus = useRef(false)
   useEffect(() => {
-    if (!isPhoneDevice) return
+    if (!isMobile) return
     if (section) backButton.current?.focus({ preventScroll: true })
     else if (restoreCategoryFocus.current) {
       const previous = navigation.current?.querySelector<HTMLButtonElement>(
@@ -118,7 +119,7 @@ const SettingsContent = ({
       )
       previous?.focus({ preventScroll: true })
     }
-  }, [section])
+  }, [section,isMobile])
   const openCategory = (value: SettingsSection) => {
     lastCategory.current = value
     setSection(value)
@@ -127,7 +128,7 @@ const SettingsContent = ({
     item.value === 'billing' ? billingStrings[locale].tab :
     item.value === 'conversation' ? tm('conversation') :
       item.value === 'provider' && catalogReady ? tm('models') :
-        item.value === 'image' || item.value === 'about' ? mobileCopy[item.value] :
+        item.value === 'tools' || item.value === 'about' ? mobileCopy[item.value] :
           item.label ? t(item.label) : t('settings')
   const selectedCategory = sections.find(item => item.value === section)
   // 切换分组不丢失正在输入的 API Key
@@ -135,53 +136,65 @@ const SettingsContent = ({
   const historyDelete = useHistoryDelete()
   const replacingHistory = useChatStore((state) => state.importingHistory)
   const historyBusy = historyImport.busy || historyDelete.busy || replacingHistory
+  const back = () => {
+    if (historyDelete.busy) return
+    if (isMobile && section) {
+      restoreCategoryFocus.current = true
+      setSection(null)
+    } else {
+      historyImport.dismiss()
+      closeSettings()
+    }
+  }
+  useEffect(() => {
+    const handle = (event:Event) => {
+      if (event.defaultPrevented || (event instanceof KeyboardEvent && event.key!=='Escape') ||
+          document.querySelector('dialog[open],[aria-modal="true"],[role="listbox"],[role="menu"]')) return
+      event.preventDefault()
+      back()
+    }
+    document.addEventListener('keydown',handle)
+    document.addEventListener('seekdeck:android-back',handle)
+    return () => {
+      document.removeEventListener('keydown',handle)
+      document.removeEventListener('seekdeck:android-back',handle)
+    }
+  })
   return (
     <>
-      <Modal
-        title={isPhoneDevice && selectedCategory ? sectionLabel(selectedCategory) : t('settings')}
-        closable
-        className={clsx(styles.dialog, isPhoneDevice && styles.phoneDialog, isTabletDevice && styles.tabletDialog)}
-        mainClassName={styles.dialogMain}
-        onClose={() => {
-          if (!historyDelete.busy) {
-            historyImport.dismiss()
-            closeSettings()
-          }
-        }}
-      >
-        {(!isPhoneDevice || !section) && <div
+      <section className="glass-page glass-settings" aria-label={t('settings')} data-layout-pane="settings" data-compact={isMobile}>
+        {(!isMobile || !section) && <div
           ref={navigation}
-          role={isPhoneDevice ? 'navigation' : 'tablist'}
+          role={isMobile ? 'navigation' : 'tablist'}
           aria-label={t('settings')}
-          className={clsx(styles.navigation, isPhoneDevice && styles.chooser)}
+          className={clsx(styles.navigation, isMobile && styles.chooser)}
         >
+          <h1>{t('settings')}</h1>
           {sections.map((item) => (
             <button
               key={item.value}
               type="button"
-              role={isPhoneDevice ? undefined : 'tab'}
-              aria-selected={isPhoneDevice ? undefined : section === item.value}
+              role={isMobile ? undefined : 'tab'}
+              aria-selected={isMobile ? undefined : section === item.value}
               className={clsx(styles.navItem, section === item.value && styles.navItemActive)}
               data-section={item.value}
               onClick={() => openCategory(item.value)}
             >
               <span className={styles.categoryIcon} aria-hidden="true">{item.icon}</span>
               {sectionLabel(item)}
-              {isPhoneDevice && <span className={styles.categoryChevron} aria-hidden="true"><IconChevronRightOutline14 /></span>}
+              {isMobile && <span className={styles.categoryChevron} aria-hidden="true"><IconChevronRightOutline14 /></span>}
             </button>
           ))}
         </div>}
-        {isPhoneDevice && section && <button
-          type="button"
-          ref={backButton}
-          data-settings-category-back
-          className={styles.settingsBack}
-          onClick={() => { restoreCategoryFocus.current = true; setSection(null) }}
-        >
-          <IconChevronRightOutline14 />
-          {mobileCopy.back}
-        </button>}
-        {section && <div key={section} role={isPhoneDevice ? undefined : 'tabpanel'} className={styles.content}>
+        {section && <div className="glass-detail" key={section}>
+          <header className="glass-crumb">
+            {isMobile ? <button type="button" ref={backButton} data-settings-category-back
+              aria-label={mobileCopy.back} className={styles.settingsBack} onClick={back}>
+              <IconChevronRightOutline14 />
+            </button> : <><span>{t('settings')}</span><IconChevronRightOutline14 /></>}
+            <strong>{selectedCategory && sectionLabel(selectedCategory)}</strong>
+          </header>
+          <div role={isMobile ? undefined : 'tabpanel'} className={styles.content} data-glass-controls>
           {section === 'general' ? (
             <>
               <SettingsDisclosure heading={tm('appearanceSection')} data-testid="general-appearance">
@@ -196,11 +209,11 @@ const SettingsContent = ({
             </>
           ) : section === 'provider' ? <ModelSettings focusOfficialKey={initialSection === 'provider'} /> :
             section === 'conversation' ? <ConversationSettings showModels={() => openCategory('provider')} /> :
-              section === 'search' ? <WebSearchSettings showModels={() => openCategory('provider')} /> :
+              section === 'tools' ? <ToolSettings target={target} showModels={() => openCategory('provider')} /> :
               section === 'documents' ? <DocumentParsingSettings /> :
               section === 'developer' ? <DeveloperSettings /> :
               section === 'billing' ? <BillingSettings /> :
-              section === 'image' ? <ImageGenerationSettings /> : section === 'about' ? <AppUpdateSetting direct={initialSection==='about'} /> : (
+              section === 'about' ? <AppUpdateSetting direct={initialSection==='about'} /> : (
             <>
               {!isNative && <SettingsDisclosure heading={tm('dataAccessSection')} open={initialSection==='data'} data-testid="data-access-key">
                 <ApiKeyField editor={apiKeyEditor} />
@@ -230,8 +243,9 @@ const SettingsContent = ({
               </SettingsDisclosure>
             </>
           )}
+          </div>
         </div>}
-      </Modal>
+      </section>
       {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
       {historyDelete.opened ? <DeleteAllConfirm historyDelete={historyDelete} /> : null}
     </>

@@ -50,7 +50,7 @@ const server = http.createServer((req,res) => {
       db.close()
     })
     const open = async () => {
-      await page.getByRole('button',{name:'打开边栏'}).click()
+      await page.locator('[data-glass-tab=history]').click()
       await page.locator('[data-session-id="Alpha"]').waitFor()
     }
     const list = async () => page.locator('[data-session-id]').evaluateAll(rows => rows.map(row => row.dataset.sessionId))
@@ -93,7 +93,7 @@ const server = http.createServer((req,res) => {
     await page.locator('[data-session-id="Gamma"]').waitFor({state:'detached'})
     assert.deepEqual(await list(),['Beta'])
     await page.reload()
-    await page.getByRole('button',{name:'打开边栏'}).click()
+    await page.locator('[data-glass-tab=history]').click()
     await page.locator('[data-session-id="Beta"]').waitFor()
     assert.deepEqual(await list(),['Beta'])
     assert.deepEqual(errors,[])

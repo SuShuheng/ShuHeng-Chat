@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useAnchoredPosition, useDismiss } from '../base/anchored.js'
 import { IconButton } from '../base/IconButton.js'
-import { IconPaperclipOutline16 } from '../base/icons.js'
+import { Plus } from './ComposerChoice.js'
 import { useTranslate } from '../../i18n/index.js'
 import type { AttachmentSource } from '../../services/api/pickAttachment.js'
 import styles from './AttachmentSourceMenu.module.css'
@@ -20,11 +20,24 @@ export const AttachmentSourceMenu = ({disabled,busy,choose}:{
   const id=useId()
   const [open,setOpen]=useState(false)
   const {anchorRef,floatingRef,position}=useAnchoredPosition<HTMLSpanElement,HTMLDivElement>(open,
-    {side:'top',align:'end',offset:8,maxHeight:220,minSpace:132})
+    {side:'top',align:'start',clampToViewport:true,offset:8,maxHeight:220,minSpace:132})
   const items=useRef<(HTMLButtonElement|null)[]>([])
+  useEffect(()=>{
+    const dismiss=()=>setOpen(false)
+    document.addEventListener('seekdeck:leave-chat',dismiss)
+    return ()=>document.removeEventListener('seekdeck:leave-chat',dismiss)
+  },[])
   useDismiss(open,[anchorRef,floatingRef],()=>setOpen(false))
   useEffect(()=>{
-    if(open)items.current[0]?.focus({preventScroll:true})
+    if(!open)return
+    items.current[0]?.focus({preventScroll:true})
+    const back=(event:Event)=>{
+      event.preventDefault()
+      setOpen(false)
+      anchorRef.current?.querySelector('button')?.focus({preventScroll:true})
+    }
+    document.addEventListener('seekdeck:android-back',back)
+    return ()=>document.removeEventListener('seekdeck:android-back',back)
   },[open])
   useEffect(()=>{if(disabled||busy)setOpen(false)},[disabled,busy])
   const keys=(event:KeyboardEvent,index:number)=>{
@@ -39,11 +52,11 @@ export const AttachmentSourceMenu = ({disabled,busy,choose}:{
   }
   return <>
     <span ref={anchorRef} className={styles.anchor}>
-      <IconButton size="m" tone="primary" icon={<IconPaperclipOutline16 />} tooltip={t('uploadFile')}
+      <IconButton size="m" tone="primary" icon={<Plus />} tooltip={t('uploadFile')}
         aria-haspopup="menu" aria-expanded={open} aria-controls={open?id:undefined} aria-busy={busy}
         disabled={disabled||busy} onClick={()=>setOpen(value=>!value)} />
     </span>
-    {open&&createPortal(<div id={id} ref={floatingRef} className={styles.menu} style={position ?? undefined}
+    {open&&createPortal(<div id={id} ref={floatingRef} className={styles.menu+' glass-surface glass-files'} style={position ?? undefined}
       role="menu" aria-label={t('uploadFile')}>
       {entries.map(([source,label,shape],i)=><button key={source} type="button" role="menuitem"
         ref={el=>{items.current[i]=el}} onKeyDown={event=>keys(event,i)}

@@ -2,8 +2,7 @@ import {useEffect, useRef, useState} from 'react'
 import {useNativeProvider} from '../../services/api/nativeBridge.js'
 import {useSettings} from '../../services/settings.js'
 import {type BillingPeriod} from '../../services/models/billingFields.js'
-import {emptyBillingPeriod, getMagpieBillingHistory, knownCost, type BillingPage} from '../../services/models/magpieBilling.js'
-import {useBillingAssistance} from '../../services/chat/titleBilling.js'
+import {getMagpieBillingHistory, type BillingPage} from '../../services/models/magpieBilling.js'
 import {BillingReport} from './BillingReport.js'
 import {BillingDateFilter,BillingGlyph} from './BillingDateFilter.js'
 import {billingStrings} from './billingStrings.js'
@@ -20,13 +19,10 @@ function BillingView({epoch, locale}: {epoch?:string; locale:keyof typeof billin
   const c = billingStrings[locale]
   const [period, setPeriod] = useState<BillingPeriod>('all')
   const [home, setHome] = useState<BillingPage | null>(null)
-  const [report, setReport] = useState(false)
   const loadedPeriod=useRef<BillingPeriod>()
   const [homeError, setHomeError] = useState('')
-  const hasTitleCosts=useBillingAssistance(s=>s.entries.length>0)
   const [busy,setBusy] = useState(true)
   const token = useRef(0)
-  const opener = useRef<HTMLButtonElement>(null)
   const number = new Intl.NumberFormat(locale,{maximumFractionDigits:4})
   const currency = new Intl.NumberFormat(locale,{style:'currency',currency:'USD',minimumFractionDigits:0,maximumFractionDigits:4})
   const cost=(n:number|undefined)=> n===undefined ? c.unknown : n>0 && n<0.0001 ? '< '+currency.format(0.0001) : currency.format(n)
@@ -62,40 +58,17 @@ function BillingView({epoch, locale}: {epoch?:string; locale:keyof typeof billin
     return ()=>{token.current++}
   // This component remounts for a changed native credential epoch.
   },[])
-  const close=()=>{
-    setReport(false)
-    requestAnimationFrame(()=>opener.current?.focus({preventScroll:true}))
-  }
-  const ownSummary=home?.summary
-  const isEmpty=emptyBillingPeriod(home)
-  const summary=knownCost(home?.rows??[])
-  const quota=home?.quotas[0]
-  const incomplete=home?.hasMore || home?.dropped
   return <div className="billing-settings" data-billing-settings>
-    <div className="bill-home-heading"><span className="bill-app-badge"><BillingGlyph name="wallet"/>Magpie</span><p className="bill-note">{c.scope}</p></div>
     <div className="bill-toolbar">
+      <span className="bill-app-badge" title={c.scope}><BillingGlyph name="wallet"/>Magpie</span>
       <BillingDateFilter c={c} locale={locale} busy={busy} period={period} onChange={read} />
       <button className="bill-refresh" type="button" aria-label={c.refresh} title={c.refresh} disabled={busy} onClick={()=>void read(period)}><BillingGlyph name="refresh"/></button>
     </div>
-    {!report && <div role="status" className="bill-note">
-      {busy && c.loading}{!busy && homeError && (home ? c.keepPage : homeError)}
-    </div>}
-    <div className="bill-home-card">
-      <span className="bill-card-label"><BillingGlyph name="wallet"/>{c.known}</span><strong>{cost(ownSummary ? ownSummary.costUsd : isEmpty ? 0 : summary.value)}</strong>
-      {ownSummary&&<p className="bill-note">{c.keySummary} · {c.apiCalls} {number.format(ownSummary.calls)}
-        {ownSummary.unpriced ? ' · '+c.priced.replace('{n}',number.format(ownSummary.calls-ownSummary.unpriced)) : ''}</p>}
-      {home && !ownSummary && <p className="bill-note">{c.count.replace('{n}',number.format(home.rows.length))}{incomplete&&home.total!==undefined?' / '+number.format(home.total):''}{incomplete?' · '+c.partial:''}{home.hasMore?' '+c.narrowRange:''}
-        {summary.count<home.rows.length?' · '+c.priced.replace('{n}',number.format(summary.count)):''}</p>}
-      {isEmpty && <p>{c.empty}</p>}
-      {quota && <div className="bill-home-quota">
-        <span>{c.remaining}<b>{quotaValue(quota.remaining,quota.unit)}</b></span>
-        <span>{c.reset}<b>{quotaReset(quota.resetAt)}</b></span>
-      </div>}
+    <div role="status" className="bill-note">
+      {busy ? c.loading : homeError && (home ? c.keepPage : homeError)}
     </div>
-    <button ref={opener} className="bill-primary" type="button" disabled={busy || (!home && !hasTitleCosts)}
-      onClick={()=>setReport(true)}>{c.detail}<BillingGlyph name="arrow"/></button>
-    {report && <BillingReport c={c} locale={locale} period={period} page={home??{status:'unavailable',rows:[],quotas:[],hasMore:false,received:0,dropped:false}}
-      dateFilter={<BillingDateFilter c={c} locale={locale} busy={busy} period={period} onChange={read} />}
-      busy={busy} homeError={homeError} onClose={close} cost={cost} quotaValue={quotaValue} quotaReset={quotaReset} />}
+    <BillingReport key={period} c={c} locale={locale} period={period} page={home??{status:'unavailable',rows:[],quotas:[],hasMore:false,received:0,dropped:false}}
+      cost={cost} quotaValue={quotaValue} quotaReset={quotaReset} />
+    <p className="bill-note">{c.scope} {c.onDevice}</p>
   </div>
 }

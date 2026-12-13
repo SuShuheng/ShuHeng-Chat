@@ -35,6 +35,7 @@ export type AnchoredOptions = {
    * 未给出时按浮层自身高度整体摆放。
    */
   maxHeight?: number
+  clampToViewport?: boolean
   /** 判定「空间不足、需要翻面」的最小纵向空间 */
   minSpace?: number
   /**
@@ -91,6 +92,7 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     offset = 4,
     maxHeight,
     minSpace = 160,
+    clampToViewport = false,
     measureFirstChild = false,
     measureKey,
   }: AnchoredOptions = {}
@@ -129,8 +131,11 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
       return
     }
     const rect = anchor.getBoundingClientRect()
-    const spaceAbove = rect.top - offset - VIEWPORT_PADDING
-    const spaceBelow = window.innerHeight - rect.bottom - offset - VIEWPORT_PADDING
+    const viewport = clampToViewport ? window.visualViewport : undefined
+    const topInset = (viewport?.offsetTop ?? 0) + VIEWPORT_PADDING
+    const bottomEdge = (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight) - VIEWPORT_PADDING
+    const spaceAbove = Math.min(rect.top - offset, bottomEdge) - topInset
+    const spaceBelow = bottomEdge - Math.max(rect.bottom + offset, topInset)
 
     if (maxHeight === undefined) {
       const { width, height } = floating.getBoundingClientRect()
@@ -146,6 +151,19 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     const available = Math.max(0, resolved === 'top' ? spaceAbove : spaceBelow)
     // 内容比可用空间小时按内容收口，避免浮层留出多余空白
     const height = Math.max(40, Math.min(maxHeight, available, floating.scrollHeight + 2))
+    if (clampToViewport) {
+      // Use untransformed layout width while a popup is animating in.
+      const style = getComputedStyle(floating)
+      const minLeft = Math.max(VIEWPORT_PADDING, parseFloat(style.scrollPaddingLeft) || 0)
+      const minRight = Math.max(VIEWPORT_PADDING, parseFloat(style.scrollPaddingRight) || 0)
+      const rightEdge = (viewport?.offsetLeft ?? 0) + (viewport?.width ?? innerWidth) - minRight
+      applyPosition({
+        left: Math.max((viewport?.offsetLeft ?? 0) + minLeft, Math.min(rect.left, rightEdge - floating.offsetWidth)),
+        top: Math.max(topInset, Math.min(bottomEdge - height, resolved === 'top' ? rect.top - offset - height : rect.bottom + offset)),
+        maxHeight: height,
+      })
+      return
+    }
     applyPosition({
       top:
         resolved === 'top'
@@ -154,7 +172,7 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
       right: Math.max(VIEWPORT_PADDING, window.innerWidth - rect.right),
       maxHeight: height,
     })
-  }, [align, alignOffset, applyPosition, floatingRef, getAnchor, maxHeight, minSpace, offset, side])
+  }, [align, alignOffset, applyPosition, clampToViewport, floatingRef, getAnchor, maxHeight, minSpace, offset, side])
 
   // 打开时与内容变化时同步测量，必须在绘制前完成
   useLayoutEffect(() => {
@@ -181,14 +199,19 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     if (anchor) {
       observer.observe(anchor)
     }
+    const viewport = clampToViewport ? window.visualViewport : undefined
+    viewport?.addEventListener('resize', update)
+    viewport?.addEventListener('scroll', update)
     window.addEventListener('scroll', update, { capture: true, passive: true })
     window.addEventListener('resize', update, { passive: true })
     return () => {
       observer.disconnect()
+      viewport?.removeEventListener('resize', update)
+      viewport?.removeEventListener('scroll', update)
       window.removeEventListener('scroll', update, { capture: true })
       window.removeEventListener('resize', update)
     }
-  }, [floatingRef, getAnchor, open, update])
+  }, [clampToViewport, floatingRef, getAnchor, open, update])
 
   useEffect(() => {
     if (!open) {

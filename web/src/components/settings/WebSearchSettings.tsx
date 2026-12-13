@@ -8,15 +8,23 @@ import { Button } from '../base/Button.js'
 import { useModelText } from './modelStrings.js'
 import styles from './ModelSettings.module.css'
 
+import { setSearch, useSettings } from '../../services/settings.js'
+import { setCustomSearch, useCustomSearch } from '../../services/chat/customSearchSetting.js'
+import { SettingsSwitch } from './SettingsControls.js'
+
 const copy = {
   follow: ['settingsSearchFollow', 'settingsSearchFollowDescription'],
   deepseek: ['settingsSearchDeepSeek', 'settingsSearchDeepSeekDescription'],
   magpie: ['settingsSearchMagpie', 'settingsSearchMagpieDescription'],
 } satisfies Record<(typeof searchModes)[number], [TranslationKey, TranslationKey]>
 
-export const WebSearchSettings = ({showModels}:{showModels:()=>void})=>{
+export const WebSearchSettings = ({showModels,direct}:{showModels:()=>void;direct:boolean})=>{
   const t=useTranslate()
   const tm=useModelText()
+  const officialOn = useSettings(s=>s.search)
+  const customOn = useCustomSearch(s=>s.enabled)
+  const locale = useSettings(s=>s.locale)
+  const other = locale==='en-US' ? 'Third-party models' : '第三方模型'
   const mode=useSearchRouting(s=>s.mode)
   const gatewayId=useSearchRouting(s=>s.gatewayId)
   const all=useModelCatalog(s=>s.connections)
@@ -25,7 +33,12 @@ export const WebSearchSettings = ({showModels}:{showModels:()=>void})=>{
   const unavailable=mode==='deepseek'&&!official || mode==='magpie'&&
     (gatewayId ? !magpie.some(c=>c.id===gatewayId&&c.hasKey) : !magpie.some(c=>c.hasKey))
   return <section className={styles.section} data-testid="web-search-settings">
-    <SettingsDisclosure heading={t('settingsSearchSource')} data-testid="search-routing-group">
+    <SettingsDisclosure heading={t('search')} open={direct || undefined} data-testid="search-enabled-group">
+      <label className={styles.row}>DeepSeek API<SettingsSwitch checked={officialOn} onChange={e=>setSearch(e.currentTarget.checked)}/></label>
+      <label className={styles.row}>{other}<SettingsSwitch checked={customOn} onChange={e=>setCustomSearch(e.currentTarget.checked)}/></label>
+      <p className={styles.detail}>{t('settingsSearchPrivacy')}</p>
+    </SettingsDisclosure>
+    <SettingsDisclosure heading={t('settingsSearchSource')} open={direct || undefined} data-testid="search-routing-group">
     <p className={styles.detail}>{t('settingsSearchIntro')}</p>
     <div role="radiogroup" aria-label={t('settingsSearchSource')} className={styles.section}>
       {searchModes.map(value=><label key={value} className={styles.connectionCard}>

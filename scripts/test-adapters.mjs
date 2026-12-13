@@ -77,6 +77,24 @@ for await (const ev of compatibleEvents('responses',events(
 assert.deepEqual(responseEvents.filter(e=>e.type==='response_summary').map(e=>e.summary),['think'])
 assert.deepEqual(responseEvents.filter(e=>e.type==='content_block_delta').map(e=>e.delta.text),['done'])
 assert.equal(responseEvents.at(-1).type,'message_stop')
+const gptBody={...body,model:'relay:openai/gpt_6.3',thinking:{type:'disabled'}}
+assert.deepEqual(compatibleBody('responses',gptBody).reasoning,{summary:'auto'})
+assert.deepEqual(compatibleBody('responses',gptBody,undefined,'low').reasoning,{effort:'low',summary:'auto'})
+assert.deepEqual(compatibleBody('responses',gptBody,undefined,'off').reasoning,{effort:'none'})
+assert.equal(compatibleBody('responses',gptBody,undefined,undefined,false,false,'none',true).reasoning,undefined)
+const skewedSummary=[]
+const summaryFrames=[
+  {type:'response.output_item.added',output_index:0,item:{id:'final',type:'message',phase:'final_answer'}},
+  {type:'response.reasoning_text.delta',output_index:0,delta:'NEVER EXPOSE RAW'},
+  {type:'response.reasoning_summary_part.added',output_index:0,item_id:'public',part:{type:'summary_text',text:'Public part one.'}},
+  {type:'response.reasoning_summary_text.delta',item_id:'public',summary_index:1,delta:'Part two.'},
+  {type:'response.output_text.delta',output_index:0,item_id:'final',delta:'Answer.'},
+  {type:'response.reasoning_summary_text.done',item_id:'public',summary_index:1,text:'<br>'},
+  {type:'response.completed',response:{output:[{type:'reasoning',id:'public',summary:[]}]}}
+]
+for await (const ev of compatibleEvents('responses',events(...summaryFrames.map(item=>'data: '+JSON.stringify(item)+'\n\n')),signal,'gpt-6.3'))skewedSummary.push(ev)
+assert.deepEqual(skewedSummary.filter(e=>e.type==='response_summary').map(e=>e.summary),['Public part one.','Public part one. Part two.'])
+assert.deepEqual(skewedSummary.filter(e=>e.type==='content_block_delta').map(e=>e.delta.text),['Answer.'])
 const unclassified=[]
 for await (const ev of compatibleEvents('responses',events(
   'data: {"type":"response.output_text.delta","delta":"not a final answer"}\n\n',

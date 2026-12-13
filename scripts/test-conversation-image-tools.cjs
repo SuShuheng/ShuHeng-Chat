@@ -31,6 +31,10 @@ const server = http.createServer((req,res) => {
    await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
    await installTurnTitleFixture(page, '图片验收')
    await page.addInitScript(({format,visionHistory,android})=>{
+    // Start image-only scenarios with the user's saved opt-out. Combined search is exercised separately.
+    for(const key of ['chat-demo:search','chat-demo:custom-deepseek-search']){
+      if(localStorage.getItem(key)===null)localStorage.setItem(key,'false')
+    }
     window.seekDeckAndroid=android
     const target=format==='messages'&&!visionHistory?'deepseek':'other'
     const model=target==='deepseek'?'deepseek-v4-pro':'test/chat'
@@ -256,9 +260,14 @@ const server = http.createServer((req,res) => {
    await send('再生成一套灯笼贴纸。')
    await page.getByText('对话模型已为你完成图像任务。',{exact:true}).nth(8).waitFor()
    assert.equal(await page.evaluate(()=>window.images.length),11,'a fresh message with identical wording is eligible again')
-   const search=page.getByRole('button',{name:'智能搜索',exact:true})
-   if(await search.getAttribute('aria-pressed')!=='true')await search.click()
-   assert.equal(await search.getAttribute('aria-pressed'),'true','reproduce the reported search-enabled image loop')
+   await page.locator('[data-glass-tab=settings]').click()
+   await page.locator('[data-section=tools]').click()
+   const group=page.getByTestId('search-enabled-group')
+   await group.locator('summary').click()
+   const search=group.getByRole('switch').nth(format==='messages'&&!visionHistory?0:1)
+   if(!await search.isChecked())await search.check()
+   assert.equal(await search.isChecked(),true,'reproduce the reported search-enabled image loop')
+   await page.locator('[data-glass-tab=chat]').click()
    const from=await page.evaluate(()=>{window.denialFixture='simple';return window.chat.length})
    await send('再生成一组')
    let final=page.locator('[data-model-reply]').last()

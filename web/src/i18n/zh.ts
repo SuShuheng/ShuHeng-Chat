@@ -287,6 +287,7 @@ export const zh = {
   conversationThinkingExpanded: '展开',
   conversationThinkingCollapsed: '收起',
   conversationThinkingDefaultHint: '思考结束后自动收起，仍可手动展开。',
+  messagePublicReasoningSummary: '思考摘要',
   messageThinkElapsed: '{count} 秒',
   messageThinking: '正在思考',
   backupInvalidJson: '文件不是有效的 JSON',
