@@ -60,3 +60,23 @@ export async function exportCodePNG(png:Blob,copy:boolean):Promise<boolean>{
     return await shareshape('preview.png','image/png',png)
   }catch(error){return error instanceof DOMException && error.name==='AbortError'}
 }
+
+// Use the existing image bridge, preserving original bytes for Photos,
+// MediaStore, and the system share sheet (never re-encode through PNG).
+export async function exportGIF(blob:Blob,save:boolean,signal:AbortSignal){
+  if(!blob.size||blob.size>8*1024*1024||blob.type!=='image/gif'){throw Error('too-large')}
+  if(isNative){
+    const dataUrl=await toBase64(blob)
+    if(signal.aborted||document.hidden){return false}
+    const result=await sendNativeMessage({op:save?'saveGeneratedImage':'exportGeneratedImage',dataUrl})
+    if(result==='cancelled'){return false}
+    if(result!==true){throw Error('export')}
+    return true
+  }
+  if(!save&&navigator.userActivation?.isActive){return shareshape('preview.gif','image/gif',blob)}
+  const url=URL.createObjectURL(blob)
+  const anchor=document.createElement('a')
+  anchor.download='preview.gif';anchor.href=url;document.body.append(anchor);anchor.click();anchor.remove()
+  setTimeout(()=>URL.revokeObjectURL(url),20_000)
+  return true
+}

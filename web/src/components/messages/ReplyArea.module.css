@@ -506,3 +506,8 @@
     color: inherit;
   }
 }
+
+/* Summary formatting is inline and non-interactive inside the work header. */
+.publicStatus code { font: inherit; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.publicStatus strong { font-weight: 700; }
+.publicStatus u { text-decoration-color: currentColor; text-underline-offset: .14em; }

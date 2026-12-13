@@ -1,3 +1,4 @@
+import {animationStyle,motionNode,transformStyle} from './svgMotion.js'
 import {codeBytes, MAX_CODE_BYTES, MAX_CODE_PNG} from './codeArtifactExport.js'
 
 const NS='http://www.w3.org/2000/svg'
@@ -8,61 +9,90 @@ const reference=/^url\(\s*['"]?(#[a-z0-9_.:-]{1,100})['"]?\s*\)$/i
 const localURLProps=new Set(['fill','stroke','filter','mask','clip-path','marker-start','marker-mid','marker-end'])
 const safeCSS=new Set('fill fill-rule fill-opacity stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit stroke-opacity vector-effect opacity display visibility overflow color font-family font-size font-weight font-style letter-spacing word-spacing text-anchor dominant-baseline alignment-baseline baseline-shift writing-mode paint-order stop-color stop-opacity clip-path mask filter marker-start marker-mid marker-end flood-color flood-opacity'.split(' '))
 const eligible=(key:string,value:string):string|undefined=>{
-  if(value.length>160_000 || /[\\\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(value))return
+  if(value.length>160_000 || /[\\\p{Cc}]/u.test(value.replace(/[\t\r\n]/g,''))){return}
   const r=localURLProps.has(key) && reference.exec(value.trim())
-  if(r)return 'url('+r[1]+')'
-  if(/(?:url\s*\(|[<>{};@])/i.test(value))return
+  if(r){return 'url('+r[1]+')'}
+  if(/(?:https?:|javascript:|data:|(?:image-set|cross-fade|image|paint|element|var|attr|env|src|url)\s*\(|\/\*|[<>{};@])/i.test(value)){return}
   return value
 }
-const declarations=(input:string)=> input.split(';').slice(0,128).flatMap(line=>{
+const declarations=(input:string,animate=true)=> [animate?animationStyle(input):'',...input.split(';').slice(0,128).flatMap(line=>{
   const i=line.indexOf(':')
-  if(i<1)return []
+  if(i<1){return []}
   const name=line.slice(0,i).trim().toLowerCase()
-  if(!safeCSS.has(name))return []
   const value=eligible(name,line.slice(i+1).trim())
+  if(!safeCSS.has(name)&&!(value&&transformStyle(name,value))){return []}
   return value ? [name+':'+value] : []
-}).join(';')
-const safeStyles=(value:string)=>[...value.slice(0,60_000).matchAll(/([^{}]+)\{([^{}]*)\}/g)].slice(0,128).flatMap(([,raw,decl])=>{
-  const selectors=raw.trim()
-  if(!/^(?:[.#][a-z_][\w-]*|[a-z][\w-]*)(?:[ \t,>]+(?:[.#][a-z_][\w-]*|[a-z][\w-]*))*$/i.test(selectors))return []
-  const kept=declarations(decl)
-  return kept?[selectors+'{'+kept+'}']:[]
-}).join('\n')
+})].filter(Boolean).join(';')
 
-/** Copy approved presentation nodes into a fresh static SVG. Never insert an input DOM
+const selector=(v:string)=>v.length<=256 && /^(?:[.#][a-z_][\w-]*|[a-z][\w-]*)(?:[ \t,>]+(?:[.#][a-z_][\w-]*|[a-z][\w-]*))*$/i.test(v)
+function safeStyles(value:string){
+  const output:string[]=[]
+  // Constructed sheets are never adopted into a document. Reject imports,
+  // escapes and comments before parsing; rebuild the few permitted rules.
+  const css=value.slice(0,60_000).replace(/\/\*[\s\S]*?\*\//g,'')
+  if(/\\|@(?!keyframes\b)/i.test(css)){return ''}
+  const add=(name:string,raw:string)=>{
+    const safe=declarations(raw)
+    if(selector(name)&&safe){output.push(name+'{'+safe+'}')}
+  }
+  if(typeof CSSStyleSheet.prototype.replaceSync!=='function'){
+    if(!css.includes('@')){for(const [,name,decl] of [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].slice(0,128)){add(name.trim(),decl)}}
+    return output.join('\n')
+  }
+  const sheet=new CSSStyleSheet()
+  sheet.replaceSync(css)
+  for(const rule of Array.from(sheet.cssRules).slice(0,128)){
+    if(rule instanceof CSSStyleRule){add(rule.selectorText,rule.style.cssText)}
+    if(typeof CSSKeyframesRule!=='undefined' && rule instanceof CSSKeyframesRule && /^[a-z_][\w-]{0,63}$/i.test(rule.name)){
+      const frames:string[]=[]
+      for(const key of Array.from(rule.cssRules).slice(0,128)){
+        if(typeof CSSKeyframeRule==='undefined'||!(key instanceof CSSKeyframeRule)||!/^[\d.%, ]+$/.test(key.keyText)){continue}
+        const safe=declarations(key.style.cssText,false)
+        if(safe){frames.push(key.keyText+'{'+safe+'}')}
+      }
+      if(frames.length){output.push('@keyframes '+rule.name+'{'+frames.join('')+'}')}
+    }
+  }
+  return output.join('\n')
+}
+
+/** Copy approved presentation nodes into a fresh isolated SVG. Never insert an input DOM
  * into the chat document. SVG export uses the same cleaned source as the image preview. */
 export function cleanSVG(source:string):string {
-  if(!source || codeBytes(source)>MAX_CODE_BYTES || /<!\s*(doctype|entity)/i.test(source))throw Error('invalid')
+  if(!source || codeBytes(source)>MAX_CODE_BYTES || /<!\s*(doctype|entity)/i.test(source)){throw Error('invalid')}
   const parsed=new DOMParser().parseFromString(source,'image/svg+xml')
   const root=parsed.documentElement
-  if(root.localName!=='svg' || (root.namespaceURI && root.namespaceURI!==NS))throw Error('invalid')
+  if(root.localName!=='svg' || (root.namespaceURI && root.namespaceURI!==NS)){throw Error('invalid')}
   const output=document.implementation.createDocument(NS,'svg',null)
-  let budget=10_000
+  let budget=10_000, motions=128
   const copy=(from:Element,to:Element,depth:number)=>{
-    if(depth>80 || --budget<0)throw Error('invalid')
+    if(depth>80 || --budget<0){throw Error('invalid')}
     for (const attr of Array.from(from.attributes)) {
       const key=attr.localName
       if (key==='href' && ['use','textPath','linearGradient','radialGradient','pattern'].includes(to.localName) && fragment.test(attr.value.trim())) {
         to.setAttribute('href',attr.value.trim());continue
       }
-      if(attr.namespaceURI)continue
+      if(attr.namespaceURI){continue}
       if(key==='style'){
         const css=declarations(attr.value)
-        if(css) to.setAttribute('style',css)
+        if(css) {to.setAttribute('style',css)}
       }else if(safeAttr.has(key)){
         const value=eligible(key,attr.value)
-        if(value!==undefined)to.setAttribute(key,value)
+        if(value!==undefined){to.setAttribute(key,value)}
       }
     }
     for (const child of Array.from(from.childNodes)) {
       if(child.nodeType===3 || child.nodeType===4) {
-        if(['text','tspan','textPath','title','desc'].includes(to.localName))to.append(output.createTextNode(child.nodeValue??''))
+        if(['text','tspan','textPath','title','desc'].includes(to.localName)){to.append(output.createTextNode(child.nodeValue??''))}
       } else if(child.nodeType===1) {
         const el=child as Element
-        if(el.namespaceURI && el.namespaceURI!==NS)continue
+        if(el.namespaceURI && el.namespaceURI!==NS){continue}
         if(el.localName==='style'){
           const css=safeStyles(el.textContent??'')
           if(css) {const style=output.createElementNS(NS,'style');style.textContent=css;to.append(style)}
+        }else if(el.localName.startsWith('animate')&&motions>0){
+          const motion=motionNode(el,to)
+          if(motion){motions--;to.append(motion)}
         }else if(allowed.has(el.localName)){
           const cloned=output.createElementNS(NS,el.localName)
           copy(el,cloned,depth+1)
@@ -80,13 +110,13 @@ export async function svgToPNG(svg:string):Promise<Blob> {
   image.src=svgImageURL(svg)
   await image.decode()
   const width=image.naturalWidth, height=image.naturalHeight
-  if (!width || !height)throw Error('invalid')
+  if (!width || !height){throw Error('invalid')}
   const factor=Math.min(2,2048/Math.max(width,height))
   const canvas=document.createElement('canvas')
   canvas.width=Math.max(1,Math.round(factor*width))
   canvas.height=Math.max(1,Math.round(factor*height))
   const ctx=canvas.getContext('2d')
-  if(!ctx)throw Error('invalid')
+  if(!ctx){throw Error('invalid')}
   ctx.drawImage(image,0,0,canvas.width,canvas.height)
   return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob && blob.size<=MAX_CODE_PNG ? resolve(blob):reject(Error('invalid')),'image/png'))
 }

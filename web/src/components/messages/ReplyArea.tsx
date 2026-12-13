@@ -1,6 +1,6 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   IconBrowseOutline16,
   IconBrowseWarningOutline16,
@@ -17,6 +17,7 @@ import {
 import { useSettings } from '../../services/settings.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
 import { ThinkingPreview } from './ThinkingPreview.js'
+import { readSummaryMarkdown } from './summaryMarkdown.js'
 import { WorkOrb } from './WorkOrb.js'
 import { processSeconds } from '../../services/chat/processDuration.js'
 import {
@@ -106,7 +107,9 @@ export const ReplyArea = memo(function ReplyArea({
     Boolean(thinking && streaming && (thoughtRunning || (!hasResponse && !thoughtEnded)))
   // Responses only exposes its public summary. Never use raw Responses
   // reasoning as a fallback, even for a legacy/imported message.
-  const publicStatus = unified && message.responses ? message.responseSummary : undefined
+  const rawSummary = unified && message.responses ? message.responseSummary : undefined
+  const publicSummary = useMemo(() => rawSummary ? readSummaryMarkdown(rawSummary) : undefined, [rawSummary])
+  const publicStatus = publicSummary?.text || undefined
   const pending = (nested && running && lastThought && !lastThought.thinking.trim())
   const expandable = Boolean(children || view.steps.length || pending)
   const defaultOpen = running && expandable && (nested || thinkingDisplay === 'expanded')
@@ -166,7 +169,7 @@ export const ReplyArea = memo(function ReplyArea({
             <span className={clsx(styles.titleText, running && styles.shimmer)} title={title}>{title}</span>
             {count !== null ? <span className={styles.elapsed}>{t('messageThinkElapsed', { count })}</span> : null}
           </span>}
-          {compactWork && publicStatus ? <ThinkingPreview loop active={running} leading={compactWork} className={styles.publicStatus} text={publicStatus}/> :
+          {compactWork && publicStatus ? <ThinkingPreview loop active={running} leading={compactWork} className={styles.publicStatus} text={publicStatus} runs={publicSummary?.runs}/> :
             running && liveStatus ? <span className={styles.liveStatus} title={liveStatus} data-turn-live-state>{liveStatus}</span> :
             unified && preview ? <ThinkingPreview loop={false} active={running && thoughtRunning} leading={compactWork}
               className={clsx(styles.preview,styles.thoughtHeaderPreview)} text={preview}/> :

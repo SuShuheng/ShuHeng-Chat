@@ -37,6 +37,7 @@ body[data-ds-dark-theme] {
   color:var(--glass-ink);
 }
 .glass-app[data-pane-frame] {
+  --glass-history-dim:color-mix(in srgb,var(--glass-ink) 12%,transparent);
   display:grid;
   grid-template-rows:minmax(0,1fr) auto;
   grid-template-columns:minmax(0,1fr);
@@ -557,7 +558,7 @@ body[data-ds-dark-theme] [data-glass-composer][data-glass-composer] {
 .glass-history-scrim {
   position:absolute;
   inset:0;
-  background:color-mix(in srgb,var(--glass-ink) 12%,transparent);
+  background:var(--glass-history-dim);
 }
 .glass-history-panel {
   position:absolute;
@@ -578,6 +579,18 @@ body[data-ds-dark-theme] [data-glass-composer][data-glass-composer] {
 }
 .glass-rail button[data-glass-tab=history][aria-expanded=true] {
   color:var(--glass-focus);
+}
+/* Extend the same scrim through the dock's horizontal/bottom padding.
+   An outside-only shadow follows the rounded rail without tinting it. */
+.glass-app[data-tablet-history-open] .glass-dock { overflow:clip }
+.glass-app[data-tablet-history-open] .glass-rail::before {
+  content:"";
+  position:absolute;
+  inset:-1px;
+  z-index:-1;
+  border-radius:inherit;
+  box-shadow:0 0 0 200vmax var(--glass-history-dim);
+  pointer-events:none;
 }
 @keyframes tablet-history-in {
   from { opacity:0; transform:translateX(-20px) }

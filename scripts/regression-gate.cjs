@@ -16,6 +16,7 @@ const cases = [
   ['test-branch-header.cjs'],
   ['test-branch-sidebar.cjs'],
   ['test-code-pane-layout.cjs'],
+  ['test-animated-svg.cjs'],
   ['test-tool-loop.cjs'],
   ['test-thinking-pane.cjs'],
   ['test-streaming-thinking.cjs'],
@@ -26,6 +27,7 @@ const cases = [
   ['test-chat-sync-unified.cjs'],
   ['test-billing-settings.cjs', {BILLING_HISTORY_ONLY:'1', BILLING_THEME_ONLY:'0'}],
   ['test-app-update-ui.cjs'],
+  ['test-app-update-prompt.cjs'],
   ['test-document-parsing.cjs'],
   ['test-glass-ui.cjs'],
 ]

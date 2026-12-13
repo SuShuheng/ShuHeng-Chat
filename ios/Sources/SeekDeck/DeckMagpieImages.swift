@@ -105,10 +105,44 @@ enum DeckMagpieImages {
         return output
     }
 
+    // GIF is export-only: do not relax the single-raster provider input,
+    // edit mask, or Magpie output decoder. Keep the file byte-for-byte.
+    private static func exportGIF(_ raw: String) -> Data? {
+        let prefix = "data:image/gif;base64,"
+        let limit = 8 * 1024 * 1024
+        guard raw.hasPrefix(prefix), raw.utf8.count <= prefix.count + (limit + 2) / 3 * 4,
+              let bytes = Data(base64Encoded: String(raw.dropFirst(prefix.count))),
+              bytes.count <= limit, bytes.starts(with: Data("GIF89a".utf8)), bytes.last == 0x3b,
+              let reader = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetType(reader) as String? == UTType.gif.identifier,
+              CGImageSourceGetStatus(reader) == .statusComplete else { return nil }
+        let frames = CGImageSourceGetCount(reader)
+        guard (2...100).contains(frames) else { return nil }
+        var pixels = 0
+        for index in 0..<frames {
+            guard let props = CGImageSourceCopyPropertiesAtIndex(reader, index, nil) as? [CFString: Any],
+                  let w = whole(props[kCGImagePropertyPixelWidth]), let h = whole(props[kCGImagePropertyPixelHeight]),
+                  (1...640).contains(w), (1...640).contains(h) else { return nil }
+            pixels += w * h
+            guard pixels <= 16_000_000 else { return nil }
+        }
+        guard CGImageSourceCreateImageAtIndex(reader, 0, nil) != nil,
+              CGImageSourceCreateImageAtIndex(reader, frames - 1, nil) != nil else { return nil }
+        return bytes
+    }
+
     static func exportFile(_ dataURL: String) throws -> URL {
-        guard let image = self.dataURL(dataURL, maximum: maxOutputBytes) else { throw Failure("image-export") }
-        let url = FileManager.default.temporaryDirectory.appending(path: "ShuHengChat-" + UUID().uuidString + "." + image.ext)
-        try image.bytes.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
+        let bytes: Data
+        let ext: String
+        if dataURL.hasPrefix("data:image/gif;base64,") {
+            guard let gif = exportGIF(dataURL) else { throw Failure("image-export") }
+            bytes = gif; ext = "gif"
+        } else {
+            guard let image = self.dataURL(dataURL, maximum: maxOutputBytes) else { throw Failure("image-export") }
+            bytes = image.bytes; ext = image.ext
+        }
+        let url = FileManager.default.temporaryDirectory.appending(path: "ShuHengChat-" + UUID().uuidString + "." + ext)
+        try bytes.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
         return url
     }
 

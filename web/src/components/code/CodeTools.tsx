@@ -1,4 +1,4 @@
-import {useEffect,useState,type ReactNode} from 'react'
+import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react'
 import {createPortal} from 'react-dom'
 import {useTranslate,type TranslationKey} from '../../i18n/index.js'
 import {isNative} from '../../services/api/nativeBridge.js'
@@ -7,12 +7,30 @@ import {useChatStore} from '../../services/chat/store.js'
 import {copyText} from '../../utils/clipboard.js'
 import {showToast} from '../base/toastState.js'
 import {useAnchoredPosition,useDismiss} from '../base/anchored.js'
-import {exportCodePNG,shareCode} from './codeArtifactExport.js'
+import {svgToGIF} from './svgGif.js'
+import {exportCodePNG,exportGIF,shareCode} from './codeArtifactExport.js'
 import {cleanSVG,svgImageURL,svgToPNG} from './svgArtifact.js'
 import styles from './CodeArtifacts.module.css'
 
 export function ShareIcon(){return <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
   <path d="M12 14V3m-4 4 4-4 4 4M7 10H5v10h14V10h-2" /></svg>}
+
+function GifProgress({value,cancel}:{value:number;cancel:()=>void}){
+  const t=useTranslate()
+  const dialog=useRef<HTMLDialogElement>(null)
+  useEffect(()=>{
+    const el=dialog.current
+    el?.showModal()
+    return ()=>el?.close()
+  },[])
+  return createPortal(<dialog ref={dialog} aria-label={t('codeGIFCreating')} className={styles.gifProgress}
+    onCancel={event=>{event.preventDefault();cancel()}}>
+    <strong>{t('codeGIFCreating')} · {value}%</strong>
+    <progress max={100} value={value} aria-label={t('codeGIFCreating')}/>
+    <p>{t('codeGIFScope')}</p>
+    <button type="button" className={styles.action} onClick={cancel}>{t('cancel')}</button>
+  </dialog>,document.body)
+}
 
 export const CodeShare=({code,language,svg,disabled=false}:{
   code:string;language:string;svg?:string;disabled?:boolean
@@ -20,6 +38,41 @@ export const CodeShare=({code,language,svg,disabled=false}:{
   const t=useTranslate()
   const [open,setOpen]=useState(false)
   const close=()=>setOpen(false)
+  const [progress,setProgress]=useState<number|null>(null)
+  const job=useRef<AbortController|null>(null)
+  useEffect(()=>{
+    setProgress(null)
+    return ()=>{job.current?.abort();job.current=null}
+  },[code])
+  // SVG source can also be shared from the side pane before inline preview.
+  const animation=useMemo(()=>{
+    if(!open||(!svg&&language.trim().toLowerCase()!=='svg'))return
+    try{
+      const safe=svg??cleanSVG(code)
+      return /<animate(?:Motion|Transform)?\\s|animation-name:/.test(safe)?safe:undefined
+    }catch{return}
+  },[open,svg,code,language])
+  const convert=async(source:string,save:boolean)=>{
+    close()
+    if(job.current)return
+    const controller=new AbortController()
+    job.current=controller
+    setProgress(0)
+    try{
+      const gif=await svgToGIF(source,controller.signal,n=>{if(!controller.signal.aborted)setProgress(n)})
+      if(controller.signal.aborted)return
+      setProgress(null)
+      if(await exportGIF(gif,save,controller.signal)&&save&&!controller.signal.aborted)showToast({key:'codeGIFSaved'})
+    }catch(error){
+      if(!controller.signal.aborted&&!(error instanceof DOMException&&error.name==='AbortError')){
+        const why=String(error)
+        showToast({key:why.includes('too-large')?'codeGIFLimit':why.includes('still')?'codeGIFStill':
+          why.includes('image-photos-denied')?'codeGIFPermission':'codeGIFFailed',type:'error'})
+      }
+    }finally{
+      if(job.current===controller){job.current=null;setProgress(null)}
+    }
+  }
   const {anchorRef,floatingRef,position}=useAnchoredPosition<HTMLSpanElement,HTMLDivElement>(open,{align:'end',offset:6})
   useDismiss(open,[anchorRef,floatingRef],close)
   useEffect(()=>{if(open) floatingRef.current?.querySelector<HTMLButtonElement>('button')?.focus()},[open,floatingRef])
@@ -39,6 +92,10 @@ export const CodeShare=({code,language,svg,disabled=false}:{
     {label:'codeShareSVG',activate:()=>void run('codeShareFailed',()=>shareCode(svg,'svg',true))},
     {label:'codeSharePNG',activate:()=>void run('codeShareFailed',async()=>exportCodePNG(await svgToPNG(svg),false))},
   )
+  if(animation)actions.push(
+    {label:'codeShareGIF',activate:()=>void convert(animation,false)},
+    {label:'codeSaveGIF',activate:()=>void convert(animation,true)},
+  )
   if(svg && isNative)actions.push({label:'codeQuoteImage',activate:()=>{
     const sessionId=useChatStore.getState().activeId
     close()
@@ -53,6 +110,7 @@ export const CodeShare=({code,language,svg,disabled=false}:{
       disabled={disabled} onClick={()=>setOpen(!open)}>
       <ShareIcon/><span>{t('codeShare')}</span>
     </button>
+    {progress!==null&&<GifProgress value={progress} cancel={()=>{job.current?.abort();setProgress(null)}}/>}
     {open&&createPortal(<div className={styles.menu} style={position??undefined} ref={floatingRef} role="menu" aria-label={t('codeShare')}
       onKeyDown={event=>{
         if (event.key==='Escape'){

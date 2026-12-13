@@ -92,6 +92,15 @@ const server = http.createServer((req,res) => {
         await history.click()
         await panel.waitFor()
         assert.equal(await history.getAttribute('aria-expanded'),'true')
+        const dock=page.locator('.glass-dock')
+        assert.ok(await dock.evaluate(el=>{
+          const rail=el.querySelector('.glass-rail')
+          const veil=getComputedStyle(rail,'::before')
+          const dim=getComputedStyle(document.querySelector('[data-history-scrim]')).backgroundColor
+          return veil.content!=='none' && veil.boxShadow.includes(dim) &&
+            veil.pointerEvents==='none' && getComputedStyle(el).overflow==='clip' &&
+            rail.contains(document.elementFromPoint(rail.getBoundingClientRect().left+22,rail.getBoundingClientRect().top+22))
+        }),'the surrounding dock padding is dimmed, not the clickable rounded rail')
         assert.equal(await page.locator('[data-pane-frame]').getAttribute('data-page'),'chat')
         assert.deepEqual(await chat.boundingBox(),chatBounds,'opening history does not resize chat')
         assert.equal(await panel.evaluate(el=>el===document.activeElement),true)
@@ -106,6 +115,7 @@ const server = http.createServer((req,res) => {
         if(shots)await page.screenshot({path:path.join(shots,mode+'-history-portrait.png'),animations:'disabled'})
         await tablet.locator('[data-history-scrim]').click({position:{x:550,y:110}})
         await panel.waitFor({state:'detached'})
+        assert.equal(await dock.evaluate(el=>getComputedStyle(el.querySelector('.glass-rail'),'::before').content),'none')
         assert.equal(await textarea.inputValue(),'切换侧栏不能丢失草稿')
         await page.setViewportSize({width:1080,height:760})
         await page.locator('[data-glass-tab=tree]').click()

@@ -234,7 +234,7 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onPause(){resumed=false;diagnostics.add("app","completed","appBackground");super.onPause();}
-    @Override protected void onDestroy(){attachmentPicker.close();++paintTicket;launch.dismiss();if(isFinishing()){Transport.turns.clear();Transport.stopWhenIdle(this);}port=null;removePreview();if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
+    @Override protected void onDestroy(){gifTarget=null;gifBytes=null;attachmentPicker.close();++paintTicket;launch.dismiss();if(isFinishing()){Transport.turns.clear();Transport.stopWhenIdle(this);}port=null;removePreview();if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
     @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);appearance(vault.preferences.getString("appearance","system"));launch.language(vault.preferences.getString("displayLocale","auto"));}
     @Override public void onBackPressed(){
         if(launch.getVisibility()==View.VISIBLE){
@@ -250,8 +250,24 @@ public final class MainActivity extends Activity {
             else super.onBackPressed();
         });
     }
+    private static final int SAVE_GIF_DOCUMENT=72;
+    private Reply gifTarget;
+    private byte[] gifBytes;
     @Override protected void onActivityResult(int req,int result,Intent i){
         super.onActivityResult(req,result,i);
+        if(req==SAVE_GIF_DOCUMENT&&gifTarget!=null){
+            Reply pending=gifTarget; byte[] bytes=gifBytes; gifTarget=null;gifBytes=null;
+            if(result!=RESULT_OK){pending.ok("cancelled");return;}
+            Uri destination=i==null?null:i.getData();
+            if(destination==null||!"content".equals(destination.getScheme())){pending.ok(false);return;}
+            execute(pending,()->{
+                try(OutputStream output=getContentResolver().openOutputStream(destination,"wt")){
+                    if(output==null)return false;
+                    output.write(bytes);return true;
+                }
+            },"image-export");
+            return;
+        }
         if(AttachmentPicker.owns(req)){attachmentPicker.result(req,result,i);return;}
         if(req==12&&files!=null){ValueCallback<Uri[]> f=files;files=null;
             if(result!=RESULT_OK||i==null){f.onReceiveValue(null);return;}
@@ -602,6 +618,17 @@ public final class MainActivity extends Activity {
         }
         if(bytes.length==0||bytes.length>20*1024*1024){r.ok(false);return;}
         String fname="ShuHengChat-"+UUID.randomUUID()+"."+extension;
+        // Older Android cannot save directly into MediaStore without a broad
+        // storage permission. Let the user select a single destination instead.
+        if(op.equals("saveGeneratedImage")&&extension.equals("gif")&&Build.VERSION.SDK_INT<29){
+            if(gifTarget!=null){r.ok(false);return;}
+            gifTarget=r;gifBytes=bytes;
+            try{
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("image/gif").putExtra(Intent.EXTRA_TITLE,fname),SAVE_GIF_DOCUMENT);
+            }catch(Exception failure){gifTarget=null;gifBytes=null;r.ok(false);}
+            return;
+        }
         if(op.equals("saveGeneratedImage")&&Build.VERSION.SDK_INT>=29){
             ContentValues cols=new ContentValues();
             cols.put(MediaStore.Images.Media.DISPLAY_NAME,fname);

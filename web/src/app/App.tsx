@@ -255,7 +255,8 @@ export const App = () => {
 
   return (
     <>
-      <div ref={frameRef} data-pane-frame className={styles.frame+' '+styles.mobileFrame+' glass-app'} data-page={page}>
+      <div ref={frameRef} data-pane-frame className={styles.frame+' '+styles.mobileFrame+' glass-app'} data-page={page}
+        data-tablet-history-open={tabletHistoryOpen || undefined}>
         <div className="glass-stage">
         <div ref={pagesRef} className="glass-panes">
         {page==='history' && <div data-layout-pane="left" data-mobile-drawer="left" className="glass-page"><Sider mobile /></div>}

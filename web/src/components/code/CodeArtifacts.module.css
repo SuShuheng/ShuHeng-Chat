@@ -172,3 +172,21 @@
     min-height: 40px;
   }
 }
+
+.menu { max-height: min(80dvh, 24rem); overflow-y: auto; overscroll-behavior: contain; }
+.gifProgress {
+  margin: auto;
+  padding: 18px;
+  width: min(18rem, 86vw);
+  border: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  border-radius: 20px;
+  box-shadow: 0 12px 36px #0002;
+  text-align: center;
+}
+.gifProgress::backdrop {background: #0004; backdrop-filter: blur(5px);}
+.gifProgress strong {font-size: .94rem; font-variant-numeric: tabular-nums;}
+.gifProgress progress {display:block; width:100%; margin:12px 0 4px; accent-color:var(--dsw-alias-brand-primary);}
+.gifProgress p {font-size: .8rem; color:var(--dsw-alias-label-secondary); margin:8px 0 12px;}
+.gifProgress button {font-size: .875rem; min-height:40px; width:100%; background: var(--dsw-alias-interactive-bg-hover);}
