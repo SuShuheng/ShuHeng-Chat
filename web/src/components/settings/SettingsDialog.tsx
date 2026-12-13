@@ -1,3 +1,4 @@
+import { saveHistoryZip } from '../../services/chat/saveHistoryZip.js'
 import { SettingsDisclosure } from './SettingsDisclosure.js'
 import {SettingsSwitch} from './SettingsControls.js'
 import {ChatSyncSettings} from './ChatSyncSettings.js'
@@ -19,7 +20,6 @@ import {
 import {
   BackupError,
   clearHistory,
-  exportHistory,
   importHistory,
 } from '../../services/chat/backup.js'
 import { useIsMobile } from '../../app/viewport.js'
@@ -775,13 +775,7 @@ const ExportHistory = ({ disabled }: { disabled: boolean }) => {
     setBusy(true)
     setStatus(null)
     try {
-      const { name, blob } = await exportHistory()
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = name
-      link.click()
-      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      await saveHistoryZip()
     } catch (error) {
       setStatus(errorStatus('historyExportFailed', error))
     } finally {

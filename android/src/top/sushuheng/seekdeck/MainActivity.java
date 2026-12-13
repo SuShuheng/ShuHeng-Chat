@@ -234,7 +234,7 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onPause(){resumed=false;diagnostics.add("app","completed","appBackground");super.onPause();}
-    @Override protected void onDestroy(){gifTarget=null;gifBytes=null;attachmentPicker.close();++paintTicket;launch.dismiss();if(isFinishing()){Transport.turns.clear();Transport.stopWhenIdle(this);}port=null;removePreview();if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
+    @Override protected void onDestroy(){discardHistoryZip();gifTarget=null;gifBytes=null;attachmentPicker.close();++paintTicket;launch.dismiss();if(isFinishing()){Transport.turns.clear();Transport.stopWhenIdle(this);}port=null;removePreview();if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
     @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);appearance(vault.preferences.getString("appearance","system"));launch.language(vault.preferences.getString("displayLocale","auto"));}
     @Override public void onBackPressed(){
         if(launch.getVisibility()==View.VISIBLE){
@@ -250,11 +250,80 @@ public final class MainActivity extends Activity {
             else super.onBackPressed();
         });
     }
-    private static final int SAVE_GIF_DOCUMENT=72;
+    private static final int SAVE_GIF_DOCUMENT=72, SAVE_HISTORY_ZIP_DOCUMENT=73;
+    private static final int HISTORY_ZIP_CHUNK=256*1024;
+    private static final long HISTORY_ZIP_LIMIT=512L*1024*1024;
+    private File historyZipFile;
+    private String historyZipName,historyZipHandle;
+    private long historyZipSize,historyZipWritten;
+    private Reply historyZipPicker;
+    private void discardHistoryZip(){
+        if(historyZipFile!=null)historyZipFile.delete();
+        historyZipFile=null;historyZipHandle=null;historyZipName=null;
+        historyZipSize=0;historyZipWritten=0;historyZipPicker=null;
+    }
+    private void handleHistoryZip(String op,JSONObject q,Reply r)throws Exception{
+        if(op.equals("historyZipStage")){
+            long size=q.optLong("size",-1);
+            String name=q.optString("name");
+            if(!resumed||historyZipFile!=null||size<22||size>HISTORY_ZIP_LIMIT||
+                !name.matches("deepseek_data-[0-9]{4}-[0-9]{2}-[0-9]{2}(-chat|-selected)?[.]zip")){
+                r.ok(false);return;
+            }
+            File dir=new File(getCacheDir(),"history-export");
+            if(!dir.isDirectory()&&!dir.mkdirs()){r.ok(false);return;}
+            File[] old=dir.listFiles();
+            if(old!=null)for(File item:old)
+                if(item.getName().endsWith(".part")&&item.lastModified()<System.currentTimeMillis()-3600000L)item.delete();
+            historyZipFile=File.createTempFile("zip-",".part",dir);
+            historyZipName=name;historyZipHandle=UUID.randomUUID().toString();
+            historyZipSize=size;historyZipWritten=0;r.ok(historyZipHandle);return;
+        }
+        if(historyZipFile==null||!historyZipHandle.equals(q.optString("handle"))||historyZipPicker!=null){r.ok(false);return;}
+        if(op.equals("historyZipCancel")){discardHistoryZip();r.ok(true);return;}
+        if(op.equals("historyZipAppend")){
+            String encoded=q.optString("data");
+            if(!resumed||q.optLong("offset",-1)!=historyZipWritten||encoded.isEmpty()||
+                encoded.length()>((HISTORY_ZIP_CHUNK+2)/3)*4){r.ok(false);return;}
+            byte[] bytes=android.util.Base64.decode(encoded,android.util.Base64.NO_WRAP);
+            if(bytes.length!=Math.min(HISTORY_ZIP_CHUNK,historyZipSize-historyZipWritten)||bytes.length==0){r.ok(false);return;}
+            if(historyZipWritten==0&&(bytes.length<4||bytes[0]!=0x50||bytes[1]!=0x4b||bytes[2]!=0x03||bytes[3]!=0x04)){
+                r.ok(false);return;
+            }
+            try(OutputStream output=new FileOutputStream(historyZipFile,true)){output.write(bytes);}
+            catch(IOException e){discardHistoryZip();throw e;}
+            historyZipWritten+=bytes.length;r.ok(true);return;
+        }
+        if(!resumed||historyZipWritten!=historyZipSize||historyZipFile.length()!=historyZipSize){r.ok(false);return;}
+        historyZipPicker=r;
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/zip").putExtra(Intent.EXTRA_TITLE,historyZipName),SAVE_HISTORY_ZIP_DOCUMENT);
+        } catch(Exception e){discardHistoryZip();r.ok(false);}
+    }
     private Reply gifTarget;
     private byte[] gifBytes;
     @Override protected void onActivityResult(int req,int result,Intent i){
         super.onActivityResult(req,result,i);
+        if(req==SAVE_HISTORY_ZIP_DOCUMENT){
+            if(historyZipPicker==null)return;
+            Reply pending=historyZipPicker;File source=historyZipFile;
+            historyZipFile=null;discardHistoryZip();
+            Uri destination=i==null?null:i.getData();
+            if(result!=RESULT_OK||destination==null||!"content".equals(destination.getScheme())){
+                source.delete();pending.ok(result==RESULT_CANCELED?"cancelled":false);return;
+            }
+            execute(pending,()->{
+                try(InputStream input=new FileInputStream(source);
+                    OutputStream output=getContentResolver().openOutputStream(destination,"wt")){
+                    if(output==null)return false;
+                    byte[] buffer=new byte[32768];
+                    for(int n;(n=input.read(buffer))!=-1;)output.write(buffer,0,n);
+                    return true;
+                } finally {source.delete();}
+            },"history-zip-save");
+            return;
+        }
         if(req==SAVE_GIF_DOCUMENT&&gifTarget!=null){
             Reply pending=gifTarget; byte[] bytes=gifBytes; gifTarget=null;gifBytes=null;
             if(result!=RESULT_OK){pending.ok("cancelled");return;}
@@ -334,6 +403,7 @@ public final class MainActivity extends Activity {
         Reply r=new Reply(id,target,op);
         try{
             switch(op){
+                case "historyZipStage":case "historyZipAppend":case "historyZipSave":case "historyZipCancel":handleHistoryZip(op,q,r);break;
                 case "pickAttachment":attachmentPicker.pick(q,r);break;
                 case "readAttachmentChunk":attachmentPicker.read(q,r);break;
                 case "releaseAttachment":attachmentPicker.release(q,r);break;
@@ -554,6 +624,16 @@ public final class MainActivity extends Activity {
         previewGrip.setContentDescription(label);
         previewGrip.bringToFront();
     }
+    private String previewThreeBootstrap(String html){
+        if(!html.contains("https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js") &&
+           !html.contains("https://unpkg.com/three@0.160.0/build/three.module.js"))return "";
+        try(InputStream asset=getAssets().open("preview-three-r160.txt");
+            ByteArrayOutputStream buffer=new ByteArrayOutputStream()){
+            byte[] bytes=new byte[8192];
+            for(int n;(n=asset.read(bytes))!=-1;)buffer.write(bytes,0,n);
+            return new String(buffer.toByteArray(),StandardCharsets.UTF_8);
+        }catch(IOException ignored){return "";}
+    }
     private boolean placePreview(JSONObject q,boolean show){
         String id=q.optString("id");if(!id.matches("[a-zA-Z0-9._-]{1,96}"))return false;
         float d=getResources().getDisplayMetrics().density;
@@ -563,6 +643,8 @@ public final class MainActivity extends Activity {
         if(w<=0||h<=0||x<0||y<0){removePreview();return false;}
         if(show){
             String html=q.optString("html");if(html.isEmpty()||html.length()>750000)return false;
+            String bootstrap=previewThreeBootstrap(html);
+            String localScripts=bootstrap.isEmpty()?"'unsafe-inline'":"'unsafe-inline' blob:";
             removePreview();preview=new WebView(this);settings(preview);preview.getSettings().setBlockNetworkLoads(true);
             preview.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest request){return true;}});
             previewId=id;
@@ -571,7 +653,7 @@ public final class MainActivity extends Activity {
             root.addView(previewSurface);
             if(launch.getVisibility()==View.VISIBLE)launch.bringToFront();
             preview.loadDataWithBaseURL("https://preview.invalid/",
-                "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:\">"+previewLayout()+html,"text/html","UTF-8",null);
+                "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src "+localScripts+"; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'\">"+bootstrap+previewLayout()+html,"text/html","UTF-8",null);
         }
         if(preview==null||!id.equals(previewId))return false;
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);lp.leftMargin=x;lp.topMargin=y;

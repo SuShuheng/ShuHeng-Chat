@@ -153,6 +153,7 @@ const assistantFragments = (message: AssistantMessage): Fragment[] => {
               {
                 type: 'THINK',
                 content: block.thinking,
+                ...(block.responsePlainThinking && {shuheng_response_plain_thinking:true as const}),
                 elapsed_secs:
                   block.elapsedSeconds ??
                   (block.startedAt === undefined || block.endedAt === undefined

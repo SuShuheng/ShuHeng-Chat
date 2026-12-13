@@ -230,6 +230,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
       return
     }
     if (block.type === 'thinking') {
+      if(reply.responses && !block.responsePlainThinking)return
       // 相邻思考块沿用同一个圆点和 Markdown；原始块与签名不变。
       if (mergedThinking) {
         mergedThinking.blocks.push(block)

@@ -65,7 +65,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const waiting = streaming && !imageJob && !answer && !message.responseSummary &&
     !message.blocks.some(block => block.type === 'server_tool_use' ||
       (block.type === 'text' && !!block.text.trim()) ||
-      (block.type === 'thinking' && !message.responses && !!block.thinking.trim()))
+      (block.type === 'thinking' && (!message.responses || block.responsePlainThinking) && !!block.thinking.trim()))
   const connecting = locale === 'en-US' ? 'Connecting....' : locale === 'zh-TW' ? '連線中…' : '连接中…'
   const summaryEntry = `${message.id}-summary`
   return (

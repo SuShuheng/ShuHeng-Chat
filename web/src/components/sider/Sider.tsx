@@ -2,10 +2,12 @@ import {SidebarChatSync} from '../settings/ChatSyncSettings.js'
 import clsx from 'clsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { IconCloseOutline16, IconPanelLeftOutline16, IconTrashOutline16, NewChatIcon } from '../base/icons.js'
+import { IconCloseOutline16, IconDownloadOutline16, IconPanelLeftOutline16, IconTrashOutline16, NewChatIcon } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, useChatStore } from '../../services/chat/store.js'
+import { saveHistoryZip } from '../../services/chat/saveHistoryZip.js'
+import { showToast } from '../base/toastState.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { requestSessionDeletion, useSessionDeletion } from '../session/SessionDeletionDialog.js'
@@ -59,6 +61,16 @@ export const Sider = ({ mobile = false, glass = false, onOpenChat }: { mobile?: 
   }, [activeId])
   const [selection, setSelection] = useState<Set<string> | null>(null)
   const deleting = useSessionDeletion(state => state.request !== null)
+  const [exporting, setExporting] = useState(false)
+  const exportLock = useRef(false)
+  const exportSelected = async (ids: readonly string[]) => {
+    if (!ids.length || importing || deleting || exportLock.current) return
+    exportLock.current=true
+    setExporting(true)
+    try { await saveHistoryZip(ids) }
+    catch { showToast(t('historyExportFailed')) }
+    finally { exportLock.current=false; setExporting(false) }
+  }
   const selected = selection ? [...selection].filter(id => byId.has(id)) : []
   const unpin = selected.length > 0 && selected.every(id => pinned.has(id))
   const list = useRef<HTMLDivElement>(null)
@@ -167,6 +179,7 @@ export const Sider = ({ mobile = false, glass = false, onOpenChat }: { mobile?: 
                   onToggle={() => toggleItem(session.id)}
                   onDelete={() => requestSessionDeletion([session.id])}
                   onOpenChat={onOpenChat}
+                  onExport={exporting || importing || deleting ? undefined : () => { void exportSelected([session.id]) }}
                 />
               ))}
             </div>
@@ -177,6 +190,10 @@ export const Sider = ({ mobile = false, glass = false, onOpenChat }: { mobile?: 
         <div className={styles.bulkActions} aria-label={labels.select}>
           <span className={styles.selectionCount} aria-live="polite">{labels.selected}: {selected.length}</span>
           <div className={styles.bulkButtons}>
+            <Button variant="outlined" size="m" disabled={selected.length === 0 || importing || deleting || exporting}
+              aria-label={labels.exportSelected} onClick={() => { void exportSelected(selected) }}>
+              <IconDownloadOutline16 />{exporting ? labels.exporting : labels.exportShort}
+            </Button>
             <Button variant="outlined" size="m" disabled={selected.length === 0 || importing || deleting}
               onClick={() => { setPinnedSessions(selected, !unpin); setSelection(null) }}>
               <PinIcon />{unpin ? labels.unpin : labels.pinned}

@@ -287,13 +287,25 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         return (try? String(contentsOf: root.appendingPathComponent("preview-fit.txt"), encoding: .utf8)) ?? ""
     }()
 
+    private static let threeAliases = [
+        "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "https://unpkg.com/three@0.160.0/build/three.module.js"
+    ]
+
+    private static let threeBootstrap: String = {
+        guard let root = Bundle.module.url(forResource: "Web", withExtension: nil) else { return "" }
+        return (try? String(contentsOf: root.appendingPathComponent("preview-three-r160.txt"), encoding: .utf8)) ?? ""
+    }()
+
     private static func wrapper(for source: String) -> String {
-        let childPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+        let bootstrap = threeAliases.contains(where: { source.contains($0) }) ? threeBootstrap : ""
+        let localScripts = bootstrap.isEmpty ? "'unsafe-inline'" : "'unsafe-inline' blob:"
+        let childPolicy = "default-src 'none'; script-src \(localScripts); style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
         // srcdoc inherits the parent CSP. The parent permits these same local
         // asset types, but its only markup is fixed and the document is escaped.
         // The injected CSP is the first element parsed, even when the supplied
         // document already contains its own head or attempts to declare a base.
-        let child = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"\(childPolicy)\">" + previewLayout + source
+        let child = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"\(childPolicy)\">" + bootstrap + previewLayout + source
         let escaped = child.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "<", with: "&lt;")
@@ -302,7 +314,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="x-dns-prefetch-control" content="off">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src about:; script-src \(localScripts); style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
         <style>html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}</style>
         </head><body><iframe title="HTML preview" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="\(escaped)"></iframe></body></html>
         """

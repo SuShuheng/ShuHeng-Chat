@@ -91,6 +91,23 @@ export const createConfig = ({
         })),
         { from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' },
         { from: path.resolve(root, 'src/components/code/preview-fit.txt'), to: 'preview-fit.txt', toType: 'file' },
+        {
+          from: path.resolve(root, 'src/components/code/vendor/three-r160.module.js'),
+          to: 'preview-three-r160.txt',
+          toType: 'file',
+          transform: (bytes) => {
+            // One local JS module shared by both CDN aliases. Keep the document's
+            // original bytes, and register the import map before its scripts.
+            const source = bytes.toString('base64')
+            return '<script>(()=>{const bytes=Uint8Array.from(atob("'+source+'"),c=>c.charCodeAt(0));'+
+              'const local=URL.createObjectURL(new Blob([bytes],{type:"text/javascript"}));'+
+              'const map=document.createElement("script");map.type="importmap";map.textContent=JSON.stringify({imports:{'+
+              '"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js":local,'+
+              '"https://unpkg.com/three@0.160.0/build/three.module.js":local}});'+
+              'document.currentScript.after(map);})();</script>'
+          },
+        },
+        { from: path.resolve(root, 'src/components/code/vendor/three-r160.LICENSE'), to: 'licenses/three-r160.txt', toType: 'file' },
       ],
     }),
   ],

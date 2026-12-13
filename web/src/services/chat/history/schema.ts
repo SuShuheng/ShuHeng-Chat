@@ -126,6 +126,7 @@ const readFragment: Read<Fragment> = (value) => {
         type,
         content: string(item.content),
         elapsed_secs: nullable(number)(item.elapsed_secs),
+        ...(item.shuheng_response_plain_thinking===true && {shuheng_response_plain_thinking:true as const}),
       }
     case 'TIP':
       return { type, content: string(item.content), style: tipStyle(item.style) }

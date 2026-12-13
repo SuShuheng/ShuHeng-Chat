@@ -123,6 +123,7 @@ const toBlocks = (fragments: Fragment[], messageId: string): ReplyBlock[] => {
           {
             type: 'thinking',
             thinking: item.content,
+            ...(item.shuheng_response_plain_thinking && {responsePlainThinking:true as const}),
             ...(item.elapsed_secs === null ? {} : { elapsedSeconds: item.elapsed_secs }),
           },
         ]

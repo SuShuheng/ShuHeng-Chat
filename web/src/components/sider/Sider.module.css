@@ -279,7 +279,8 @@
 }
 .bulkButtons {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .bulkButtons > button {
   flex: 1;

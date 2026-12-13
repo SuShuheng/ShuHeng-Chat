@@ -13,9 +13,11 @@ if (!existsSync(join(dist, 'index.html')) || !existsSync(chrome)) {
 const cases = [
   ['test-retry-only.cjs'],
   ['test-sidebar.cjs'],
+  ['test-history-selective-export.cjs'],
   ['test-branch-header.cjs'],
   ['test-branch-sidebar.cjs'],
   ['test-code-pane-layout.cjs'],
+  ['test-code-preview-webgl.cjs'],
   ['test-animated-svg.cjs'],
   ['test-tool-loop.cjs'],
   ['test-thinking-pane.cjs'],

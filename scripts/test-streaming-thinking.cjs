@@ -26,7 +26,7 @@ const server=http.createServer((req,res)=>{
       {name:'iPhone',width:390,height:844,phone:true},
       {name:'iPad',width:1024,height:768},
       {name:'Android',width:412,height:915,phone:true},
-    ])for(const format of ['completions','responses','magpie-gpt','responses-interleaved','completions-interleaved','messages']){
+    ])for(const format of ['completions','responses','magpie-gpt','responses-interleaved','completions-interleaved','messages','deepseek-responses','magpie-deepseek-responses']){
       const config={...device,format,display:device.name==='Android'?'collapsed':'expanded'}
       const page=await browser.newPage({viewport:{width:device.width,height:device.height},locale:'zh-CN',colorScheme:device.phone?'dark':'light',hasTouch:true,isMobile:!!device.phone,
         userAgent:'Mozilla/5.0 ('+device.name+') AppleWebKit/605.1.15'})
@@ -36,9 +36,10 @@ const server=http.createServer((req,res)=>{
       await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
       await page.addInitScript(({name,format,display})=>{
         if(name==='Android'){window.seekDeckAndroid=true;window.seekDeckAndroidSmallestWidth=412}
-        const magpie=format==='magpie-gpt'
-        const wire=magpie?'completions':format.replace('-interleaved','')
-        const model=magpie?'codex/gpt-6.3-astra':wire==='responses'?'codex/gpt-5.4':wire==='messages'?'claude-sonnet-4-6':'deepseek-v4-pro'
+        const plain=format.endsWith('deepseek-responses')
+        const magpie=format.startsWith('magpie-')
+        const wire=plain?'responses':magpie?'completions':format.replace('-interleaved','')
+        const model=plain?'opencode/deepseek-v4.1-flash':magpie?'codex/gpt-6.3-astra':wire==='responses'?'codex/gpt-5.4':wire==='messages'?'claude-sonnet-4-6':'deepseek-v4-pro'
         const ref={connectionId:magpie?'magpie':'other',modelId:model}
         localStorage.setItem('chat-demo:locale','zh-CN')
         localStorage.setItem('chat-demo:thinking-display',display)
@@ -74,6 +75,11 @@ const server=http.createServer((req,res)=>{
               send({type:'content_block_delta',index:block,delta:{type:'thinking_delta',thinking:reasoning}})
               return
             }
+            if(plain){
+              const event=magpie?'response.reasoning_summary_text.delta':'response.reasoning_text.delta'
+              send({type:event,output_index:part*2,item_id:'think-'+part,summary_index:0,content_index:0,delta:reasoning})
+              return
+            }
             send(responses?
             {type:'response.reasoning_summary_text.delta',output_index:0,item_id:'summary-1',summary_index:part,delta:reasoning}:
             {id,model,choices:[{delta:{reasoning_content:reasoning}}]})
@@ -94,7 +100,7 @@ const server=http.createServer((req,res)=>{
             reply('response',{status:200,contentType:'text/event-stream'})
             send(responses?{type:'response.created',response:{id,model}}:messages?{type:'message_start',message:{id,model,role:'assistant',content:[]}}:{id,model,choices:[{delta:{role:'assistant'}}]})
             if(req.purpose==='turnTitle'){finish('动画设计');return}
-            if(responses)send({type:'response.reasoning_text.delta',item_id:'summary-1',delta:'PRIVATE_MARKER'})
+            if(responses&&!plain)send({type:'response.reasoning_text.delta',item_id:'summary-1',delta:'PRIVATE_MARKER'})
             window.pushThinking=delta
             window.emitPreamble=value=>{
               early=value
@@ -111,6 +117,10 @@ const server=http.createServer((req,res)=>{
                   {type:'content_block_stop',index:block})
               }else send({id,model,choices:[{delta:{content:value}}]})
             }
+            window.finishPlain=()=>{
+              const part=magpie?{summary:[{type:'summary_text',text:'第二段明文：已经核对。'}]}:{content:[{type:'reasoning_text',text:'第二段明文：已经核对。'}]}
+              send({type:'response.output_item.done',output_index:2,item:{type:'reasoning',id:'think-1',...part}})
+            }
             window.endFixture=()=>finish('动画设计已完成。')
           },30)
           return true
@@ -125,7 +135,7 @@ const server=http.createServer((req,res)=>{
         const area=page.locator('[data-turn-process]').last()
         const heading=area.locator(':scope > button')
         const pane=area.getByTestId('thinking-steps')
-        const header=heading.locator(/responses|magpie/.test(format)?'[data-response-public-status]':'[data-testid=turn-thought-preview]')
+        const header=heading.locator((!format.endsWith('deepseek-responses')&&/responses|magpie/.test(format))?'[data-response-public-status]':'[data-testid=turn-thought-preview]')
         const screenshot=async label=>{
           if(!out)return
           fs.mkdirSync(out,{recursive:true})
@@ -153,6 +163,42 @@ const server=http.createServer((req,res)=>{
         const phase=area.locator('[data-narrow-thinking] > button')
         const summary=format==='responses'
         assert.equal(await phase.count(),0)
+        if(format.endsWith('deepseek-responses')){
+          const prose=page.locator('[data-model-reply]').last().locator('.ds-assistant-message-main-content')
+          // Metadata and whitespace alone must not create an empty disclosure.
+          await page.evaluate(()=>window.pushThinking(' '))
+          assert.equal(await area.count(),0)
+          await page.evaluate(()=>window.pushThinking('首段明文：从第一个字就可以展开。'))
+          await header.getByText('首段明文：从第一个字就可以展开。',{exact:true}).waitFor()
+          assert.equal(await heading.isEnabled(),true)
+          assert.equal(await heading.getAttribute('aria-expanded'),String(config.display==='expanded'))
+          if(config.display!=='expanded')await heading.tap()
+          assert.equal(await phase.count(),1)
+          assert.equal(await phase.first().getAttribute('aria-expanded'),'true')
+          await pane.getByTestId('narrow-thinking-steps').getByText(/从第一个字/).waitFor()
+          assert.equal(await area.locator('[data-response-public-status]').count(),0)
+          await screenshot('first-plaintext')
+          await page.evaluate(()=>window.emitPreamble('我先说明处理方式。'))
+          await prose.getByText('我先说明处理方式。',{exact:true}).waitFor()
+          await page.evaluate(()=>window.pushThinking('第二段明文：已经核对。',1))
+          await header.getByText('第二段明文：已经核对。',{exact:true}).waitFor()
+          if(await heading.getAttribute('aria-expanded')==='false')await heading.tap()
+          assert.equal(await phase.count(),2)
+          assert.equal(await phase.first().getAttribute('aria-expanded'),'false')
+          if(await phase.last().getAttribute('aria-expanded')==='false')await phase.last().tap()
+          await pane.getByTestId('narrow-thinking-steps').getByText('第二段明文：已经核对。',{exact:true}).waitFor()
+          await page.evaluate(()=>window.finishPlain())
+          await area.locator('[data-narrow-thinking] > button[aria-expanded="false"]').nth(1).waitFor({state:'attached'})
+          await page.evaluate(()=>window.endFixture())
+          await prose.getByText('我先说明处理方式。动画设计已完成。',{exact:true}).waitFor()
+          assert.doesNotMatch(await prose.innerText(),/明文/)
+          assert.equal(await area.locator('[data-response-public-status]').count(),0)
+          await heading.tap()
+          assert.equal(await phase.count(),2,'a done snapshot must not duplicate a thought')
+          assert.deepEqual(errors,[])
+          console.log('PASS '+device.name+' '+format+' first plaintext disclosure, phase clocks, and final prose')
+          continue
+        }
         if(format.endsWith('-interleaved')||format==='messages'){
           const publicSummary=format==='responses-interleaved'
           const prose=page.locator('[data-model-reply]').last().locator('.ds-assistant-message-main-content')
@@ -404,7 +450,7 @@ const server=http.createServer((req,res)=>{
         await pane.getByTestId('narrow-thinking-steps').waitFor()
         assert.deepEqual(errors,[])
         console.log('PASS '+device.name+' '+format)
-      }catch(e){failures.push([device.name,format,String(e)]);console.error(...failures.at(-1))}
+      }catch(e){failures.push([device.name,format,String(e)]);console.error(...failures.at(-1),e.stack)}
       finally{await page.close()}
     }
     assert.deepEqual(failures,[])

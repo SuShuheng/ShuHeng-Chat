@@ -105,9 +105,10 @@ export const ReplyArea = memo(function ReplyArea({
   // arrived yet. A newly started reasoning block can open it again.
   const running = unified ? streaming && !hasResponse :
     Boolean(thinking && streaming && (thoughtRunning || (!hasResponse && !thoughtEnded)))
-  // Responses only exposes its public summary. Never use raw Responses
-  // reasoning as a fallback, even for a legacy/imported message.
-  const rawSummary = unified && message.responses ? message.responseSummary : undefined
+  // The adapter keeps verified displayable plaintext in thinking blocks;
+  // actual public summaries stay in their independent header field.
+  const rawSummary = unified && message.responses && !(currentThought && currentThought.responsePlainThinking && thoughtRunning)
+    ? message.responseSummary : undefined
   const publicSummary = useMemo(() => rawSummary ? readSummaryMarkdown(rawSummary) : undefined, [rawSummary])
   const publicStatus = publicSummary?.text || undefined
   const pending = (nested && running && lastThought && !lastThought.thinking.trim())
@@ -151,7 +152,7 @@ export const ReplyArea = memo(function ReplyArea({
     : null
   const newest = unified ? message.blocks.at(-1) : lastThought
   const waitingForLine = running && newest?.type === 'thinking' && !newest.thinking.trim()
-  const latestLine = !message.responses && !waitingForLine && running && (unified || (!open && !liveStatus))
+  const latestLine = !waitingForLine && running && (unified || (!open && !liveStatus))
     ? latestThoughtLine(thinkingSteps) : undefined
   const preview = latestLine && !unified ? latestLine + '…' : latestLine
   return (

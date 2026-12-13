@@ -215,7 +215,7 @@ export type OutputBlockStart = TextBlock | ThinkingBlock | ServerToolBlock | Too
 export type ContentBlockDelta =
   | { type: 'text_delta'; text: string }
   | { type: 'text_replace'; text: string }
-  | { type: 'thinking_delta'; thinking: string }
+  | { type: 'thinking_delta' | 'thinking_replace'; thinking: string }
   | { type: 'signature_delta'; signature: string }
   | { type: 'citations_delta'; citation: TextCitation }
   | { type: 'input_json_delta'; partial_json: string }
@@ -229,7 +229,7 @@ export type MessageStreamEvent =
       /** id 为不带 msg_ 前缀的 UUID，等于响应头 x-ds-request-id */
       message: { id: string; model: string; usage?: MessageUsage; modelReported?: boolean; wire?: 'responses' | 'public-summary' }
     }
-  | { type: 'content_block_start'; index: number; content_block: OutputBlockStart; responseStart?:boolean; responseProgress?:boolean }
+  | { type: 'content_block_start'; index: number; content_block: OutputBlockStart; responseStart?:boolean; responseProgress?:boolean; responsePlainThinking?:true }
   | { type: 'content_block_delta'; index: number; delta: ContentBlockDelta; responseProgress?:boolean }
   | { type: 'content_block_stop'; index: number }
   | {

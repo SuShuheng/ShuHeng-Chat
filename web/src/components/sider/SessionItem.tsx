@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { memo, useRef, useState, type CSSProperties } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { IconEditOutline16, IconEllipsisOutline16, IconTrashOutline16 } from '../base/icons.js'
+import { IconDownloadOutline16, IconEditOutline16, IconEllipsisOutline16, IconTrashOutline16 } from '../base/icons.js'
 import { createSessionBranch, renameSession, selectSession, useChatStore } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { IconButton } from '../base/IconButton.js'
@@ -24,6 +24,7 @@ export const SessionItem = memo(function SessionItem({
   selected,
   onToggle,
   onOpenChat,
+  onExport,
 }: {
   session: SessionSummary
   active: boolean
@@ -35,6 +36,7 @@ export const SessionItem = memo(function SessionItem({
   selected: boolean | undefined
   onToggle: () => void
   onOpenChat?: () => void
+  onExport?: () => void
 }) {
   const t = useTranslate()
   const labels = useSiderLabels()
@@ -149,6 +151,9 @@ export const SessionItem = memo(function SessionItem({
               icon: <BranchIcon />,
               onSelect: () => { void branch() },
             },
+            ...(onExport ? [{
+              key: 'export', label:labels.exportOne, icon:<IconDownloadOutline16 />, onSelect:onExport,
+            }] : []),
             {
               key: 'delete',
               label: t('delete'),

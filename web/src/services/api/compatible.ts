@@ -97,6 +97,9 @@ type Chunk = {
   choices?: { delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; tool_calls?: {index?:number; id?:string; function?:{name?:string;arguments?:string}}[] }; finish_reason?: unknown }[]
 }
 
+// Use an explicit model-family match, not a claim buried in an event body.
+const deepSeekPlain = (model:string) => /(?:^|[/:])deepseek[-_](?:r1|reasoner|flash|v[34])(?=[._:@-]|$)/i.test(model)
+
 export async function* compatibleEvents(
   format: Exclude<Format, 'messages'>,
   body: ReadableStream<Uint8Array>,
@@ -125,6 +128,70 @@ export async function* compatibleEvents(
   let reconcilingTerminal=false
   let terminalTextReady=false
   let phaseAware=isPublicGPTReasoningModel(model)
+  let plainResponses=format==='responses' && deepSeekPlain(model) && !phaseAware
+  let confirmedPlain=false
+  type Plain = {id?:string; slot?:number; index?:number; raw:boolean; closed:boolean; parts:Map<number,string>; shown:string}
+  const plaintextById=new Map<string,Plain>()
+  const plaintextBySlot=new Map<number,Plain>()
+  let anonymousPlain:Plain|undefined
+  let plaintextCount=0
+  // A missing reasoning index must never occupy a正文/message slot. Bind an
+  // ID and a positional hint independently inside the plaintext namespace.
+  function plainItem(id?:string,slot?:number):Plain|undefined {
+    const index=slot!==undefined&&Number.isSafeInteger(slot)&&slot>=0&&slot<=4096?slot:undefined
+    const byId=id?plaintextById.get(id):undefined
+    const bySlot=index===undefined?undefined:plaintextBySlot.get(index)
+    if(byId){
+      if(index!==undefined && (!bySlot || bySlot===byId)){
+        byId.slot=index
+        plaintextBySlot.set(index,byId)
+      }
+      return byId
+    }
+    let item=bySlot&&(!id||!bySlot.id||bySlot.id===id)?bySlot:undefined
+    if(!item) {
+      if(id===undefined&&index===undefined&&anonymousPlain)item=anonymousPlain
+      else if(anonymousPlain && !anonymousPlain.closed && anonymousPlain.slot===undefined && !anonymousPlain.id)
+        item=anonymousPlain
+    }
+    if(!item){
+      if(plaintextCount>=4096)return
+      plaintextCount++
+      item={raw:false,closed:false,parts:new Map(),shown:''}
+    }
+    if(id){item.id=id;plaintextById.set(id,item)}
+    if(index!==undefined){item.slot=index;plaintextBySlot.set(index,item)}
+    if(id===undefined&&index===undefined)anonymousPlain=item
+    return item
+  }
+  let activePlain:Plain|undefined
+  function* stopPlain(item=activePlain):Generator<MessageStreamEvent>{
+    if(!item || item.closed)return
+    item.closed=true
+    if(item===activePlain)activePlain=undefined
+    if(item.index!==undefined)yield {type:'content_block_stop',index:item.index}
+  }
+  function* emitPlain(item:Plain|undefined,part:number,value:unknown,raw:boolean,snapshot=false,whole=false):Generator<MessageStreamEvent>{
+    if(!item || (item.closed&&!snapshot) || typeof value!=='string'||!value.length || (item.raw&&!raw))return
+    if(whole || (raw&&!item.raw))item.parts.clear()
+    if(raw)item.raw=true
+    item.parts.set(part,snapshot?value:(item.parts.get(part)??'')+value)
+    const merged=joinParts(item.parts)
+    if(!merged.trim()||merged===item.shown)return
+    if(!item.closed){
+      if(activePlain && activePlain!==item)yield* stopPlain()
+      activePlain=item
+    }
+    if(item.index===undefined){
+      if(item.closed)return
+      item.index=next++
+      yield {type:'content_block_start',index:item.index,content_block:{type:'thinking',thinking:'',signature:''},responsePlainThinking:true}
+    }
+    const old=item.shown
+    item.shown=merged
+    yield {type:'content_block_delta',index:item.index,delta:merged.startsWith(old)?
+      {type:'thinking_delta',thinking:merged.slice(old.length)}:{type:'thinking_replace',thinking:merged}}
+  }
   let responseTextIndex:number|undefined
   let shownResponseText=''
   type PublicSummary = { order:number; slot?:number; part?:number; stream?:ResponseSummaryStream }
@@ -171,6 +238,7 @@ export async function* compatibleEvents(
     const merged=visible.map(i=>joinParts(responseTexts.get(i)!.parts)).filter(Boolean).join('\n\n')
     const old=shownResponseText
     if(old===merged)return
+    if(merged.trim())yield* stopPlain()
     // Early user-visible output does not end an ongoing public summary.
     const progress = !terminalTextReady && latestSummary ? {responseProgress:true as const} : {}
     if(responseTextIndex===undefined){
@@ -253,9 +321,20 @@ export async function* compatibleEvents(
       if(authoritative&&!reconcilingTerminal)yield* emitCombinedText()
     }else if(item.type==='reasoning'){
       const key=item.id??responseItems.get(index)?.id??'slot:'+slot
-      summaryItem(key,slot)
-      if(Array.isArray(item.summary))for(const [part,value] of item.summary.entries())
-        if(value?.type==='summary_text') yield* emitSummary(key,slot,part,value.text,true)
+      if(plainResponses){
+        const entry=plainItem(item.id??responseItems.get(index)?.id,slot)
+        const joined=(parts:ResponsePart[]|undefined,type:string)=>Array.isArray(parts)
+          ? parts.filter(part=>part?.type===type&&typeof part.text==='string').map(part=>part.text).join('') : ''
+        const text=confirmedPlain?joined(item.content,'reasoning_text'):''
+        if(text)yield* emitPlain(entry,0,text,true,true,true)
+        else if(magpieRelay)yield* emitPlain(entry,0,joined(item.summary,'summary_text'),false,true,true)
+        if(authoritative&&entry)yield* stopPlain(entry)
+      }
+      if(!plainResponses || !magpieRelay){
+        summaryItem(key,slot)
+        if(Array.isArray(item.summary))for(const [part,value] of item.summary.entries())
+          if(value?.type==='summary_text')yield* emitSummary(key,slot,part,value.text,true)
+      }
     }
   }
   for await (const entry of readServerSentEvents(body, signal)) {
@@ -275,12 +354,23 @@ export async function* compatibleEvents(
     if(format==='responses' && !data.type && entry.event?.startsWith('response.'))data.type=entry.event
     if (data.error || data.type === 'error' || data.type === 'response.failed' || entry.event === 'error')
       throw new Error(data.error?.message ?? data.response?.error?.message ?? data.message ?? '服务商返回错误。')
+    const observed=data.model??data.response?.model
+    // A late upstream identity can veto plaintext interpretation. Do not
+    // show raw text from a model whose upstream identity was never verified.
+    if(typeof observed==='string'&&format==='responses'){
+      if(isPublicGPTReasoningModel(observed)){
+        plainResponses=false
+        confirmedPlain=false
+        phaseAware=true
+      }else if(plainResponses&&deepSeekPlain(observed))confirmedPlain=true
+    }
     if (!appeared) {
       appeared = true
       const reported=data.model ?? data.response?.model
       if(reported && isPublicGPTReasoningModel(reported)){
         phaseAware=true
-        relayPublic ||= format==='completions' && magpieRelay
+        plainResponses=false
+        relayPublic ||= format==='completions' && magpieRelay && !deepSeekPlain(model)
       }
       yield {type:'message_start',message:{id:data.id ?? data.response?.id ?? 'stream',model:reported ?? model,...(!reported&&{modelReported:false}),
         ...(format==='responses'?{wire:'responses' as const}:relayPublic?{wire:'public-summary' as const}:{})}}
@@ -300,11 +390,21 @@ export async function* compatibleEvents(
         const item=idx===undefined?undefined:responseItems.get(idx)
         const key=data.item_id??(item?.type==='reasoning'?item.id:undefined)??(idx===undefined?'anonymous':'slot:'+idx)
         if(part!==undefined){
-          if(data.type==='response.reasoning_summary_text.delta')yield* emitSummary(key,idx,part,data.delta)
-          else if(data.type==='response.reasoning_summary_text.done')yield* emitSummary(key,idx,part,data.text,true)
-          else if((data.type==='response.reasoning_summary_part.added'||data.type==='response.reasoning_summary_part.done')&&data.part?.type==='summary_text')
-            yield* emitSummary(key,idx,part,data.part.text,true)
+          const delta=data.type==='response.reasoning_summary_text.delta'
+          const payload=delta?data.delta:data.type==='response.reasoning_summary_text.done'?data.text:
+            (data.type==='response.reasoning_summary_part.added'||data.type==='response.reasoning_summary_part.done')&&
+            data.part?.type==='summary_text'?data.part.text:undefined
+          if(plainResponses && magpieRelay)yield* emitPlain(plainItem(data.item_id??(item?.type==='reasoning'?item.id:undefined),idx),part,payload,false,!delta)
+          else yield* emitSummary(key,idx,part,payload,!delta)
         }
+      }
+      const rawPart=data.type==='response.reasoning_text.delta'||data.type==='response.reasoning_text.done'||
+        ((data.type==='response.content_part.added'||data.type==='response.content_part.done')&&data.part?.type==='reasoning_text')
+      if(plainResponses&&confirmedPlain&&rawPart){
+        const part=partIndex(data.content_index)
+        if(part!==undefined)yield* emitPlain(plainItem(data.item_id,data.output_index),part,
+          data.type==='response.reasoning_text.delta'?data.delta:
+          data.type==='response.reasoning_text.done'?data.text:data.part?.text,true,data.type!=='response.reasoning_text.delta')
       }
       const index = itemIndex(data.output_index,data.item_id??data.item?.id)
       if(index!==undefined){
@@ -367,6 +467,7 @@ export async function* compatibleEvents(
     }
     const toolToken = [...calls.values()].some(call=>call.args.length>0)
     if (calls.size && (!toolBegan || (toolToken && !toolTokenSeen))) {
+      yield* stopPlain()
       toolBegan=true
       newRelayPart=true
       toolTokenSeen ||= toolToken
@@ -523,6 +624,7 @@ export async function* compatibleEvents(
   }
   if (signal.aborted) throw signal.reason
   if (!finish) return
+  yield* stopPlain()
   if (thinking !== undefined) yield {type:'content_block_stop',index:thinking}
   if (text !== undefined) yield {type:'content_block_stop',index:text}
   if(responseTextIndex!==undefined)yield {type:'content_block_stop',index:responseTextIndex}

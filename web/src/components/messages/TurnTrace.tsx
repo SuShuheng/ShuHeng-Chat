@@ -40,7 +40,7 @@ function timeline(message:AssistantMessage,waiting:boolean):Line[] {
   }
   message.blocks.forEach((block,i)=>{
     if(block.type!=='text')putImages(order++)
-    if(block.type==='thinking'&&!message.responses&&(block.thinking.trim() ||
+    if(block.type==='thinking'&&(!message.responses||block.responsePlainThinking)&&(block.thinking.trim() ||
         (waiting && block.startedAt!==undefined && block.endedAt===undefined && block.elapsedSeconds===undefined))) {
       // Deltas already accumulate in each block. Even adjacent blocks are
       // distinct phases; synced ones carry elapsedSeconds instead of endedAt.

@@ -124,7 +124,8 @@ export const applyEvent = (
         base.blocks.some(b=>b.type==='text'&&b.text&&!b.isTemplate)
         ? [{type:'text',text:'\n\n',citations:[]}] : []
       blockIndexes.set(event.index, base.blocks.length+separator.length)
-      return { ...base, blocks: [...base.blocks, ...separator, block] }
+      return { ...base, blocks: [...base.blocks, ...separator,
+        block.type==='thinking' && event.responsePlainThinking ? {...block,responsePlainThinking:true} : block] }
     }
     case 'content_block_delta': {
       const index = blockIndexes.get(event.index)
@@ -141,8 +142,8 @@ export const applyEvent = (
         if (block.type === 'text' && (delta.type === 'text_delta' || delta.type === 'text_replace')) {
           return { ...block, text: delta.type==='text_replace' ? delta.text : block.text + delta.text }
         }
-        if (block.type === 'thinking' && delta.type === 'thinking_delta') {
-          return { ...block, thinking: block.thinking + delta.thinking }
+        if (block.type === 'thinking' && (delta.type === 'thinking_delta'||delta.type==='thinking_replace')) {
+          return { ...block, thinking: delta.type==='thinking_replace' ? delta.thinking : block.thinking + delta.thinking }
         }
         if (block.type === 'thinking' && delta.type === 'signature_delta') {
           return { ...block, signature: (block.signature ?? '') + delta.signature }
@@ -158,7 +159,9 @@ export const applyEvent = (
       if (index === undefined) {
         return next
       }
-      blockIndexes.delete(event.index)
+      // A Responses final snapshot can correct a closed plaintext phase without reopening it.
+      const block=next.blocks[index]
+      if(block?.type!=='thinking' || !block.responsePlainThinking)blockIndexes.delete(event.index)
       return updateBlock(next, index, (block) =>
         block.type === 'thinking' && block.startedAt !== undefined && block.endedAt === undefined
           ? { ...block, endedAt: now }

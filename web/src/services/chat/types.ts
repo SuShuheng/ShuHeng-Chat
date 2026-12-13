@@ -58,6 +58,8 @@ export type UserMessage = MessageBranch & {
 export type ThinkingPart = {
   type: 'thinking'
   thinking: string
+  /** Displayable plaintext from a verified Responses reasoning route. */
+  responsePlainThinking?: true
   signature?: string
   /** content_block_start 的时间；没有事件时间的历史块缺省 */
   startedAt?: number
