@@ -29,7 +29,8 @@ const server = http.createServer((req,res) => {
   await installTurnTitleFixture(page)
   await page.addInitScript(()=>{
    const nativeKey='fixture-background-journal'
-   const blank={chats:{},pictures:{},chatPosts:0,imagePosts:0,acks:[],turns:[],hiddenPolls:0}
+   const blank={chats:{},pictures:{},chatPosts:0,imagePosts:0,acks:[],turns:[],hiddenPolls:0,
+     cancellations:[],imageRejections:0,hiddenImagePosts:0}
    const read=()=>JSON.parse(sessionStorage.getItem(nativeKey)??JSON.stringify(blank))
    const write=x=>sessionStorage.setItem(nativeKey,JSON.stringify(x))
    window.mockJournal=read
@@ -50,12 +51,18 @@ const server = http.createServer((req,res) => {
     if(req.op==='location')return{status:'denied'}
     if(req.op==='publicPricing')throw Error('offline')
     const book=read()
+    if(req.op==='magpieImageCancel'||req.op==='cancel'){
+      book.cancellations.push({op:req.op,id:req.jobId??req.id})
+      write(book)
+      return true
+    }
     if(req.op==='iosTurnStatus'){if(hidden){book.hiddenPolls+=1;write(book)}return !hidden||window.leaseAvailable}
     if(req.op==='iosTurnStart'||req.op==='iosTurnEnd'){
      book.turns.push({op:req.op,id:req.taskId,success:req.success,hidden});write(book);return true
     }
     if(req.turnId&&hidden&&window.rejectOnce&&['request','magpieImageRun'].includes(req.op)){
      window.rejectOnce=false
+     if(req.op==='magpieImageRun'){book.imageRejections++;write(book)}
      return {iosTurnPaused:true}
     }
     if(req.op==='request'&&req.durableChat){
@@ -79,6 +86,11 @@ const server = http.createServer((req,res) => {
      if(!job||job.purged)return {state:'missing',events:[],cursor:0}
      const id=req.id
      if(job.planner){
+      if(window.hideBeforeImage){
+       window.hideBeforeImage=false
+       window.rejectOnce=true
+       window.hideFixture()
+      }
       const planner=[{type:'response',id,status:200,contentType:'text/event-stream'},
        sse(id,{type:'message_start',message:{id,model:'deepseek-flash'}},
        {type:'content_block_start',index:0,content_block:{type:'tool_use',id:'mock-image-plan',name:'shuheng_image',input:{action:'generate',prompt:'A planned test image'}}},
@@ -105,7 +117,12 @@ const server = http.createServer((req,res) => {
     if(req.op==='magpieImageRun'){
      if(book.pictures[req.jobId])throw Error('Duplicate POST')
      if(!req.jobId)throw Error('Missing durable image identifier')
-     book.imagePosts++;book.pictures[req.jobId]={started:Date.now()};write(book)
+     if(hidden){
+      if(!window.leaseAvailable||!req.turnId||book.turns.findLast(t=>t.id===req.turnId)?.op!=='iosTurnStart')
+       throw Error('Image accepted without a live parent turn')
+      book.hiddenImagePosts++
+     }
+     book.imagePosts++;book.pictures[req.jobId]={started:Date.now(),turnId:req.turnId};write(book)
      return{state:'pending'}
     }
     if(req.op==='magpieImagePoll'){
@@ -145,6 +162,11 @@ const server = http.createServer((req,res) => {
   await page.waitForFunction(()=>window.mockJournal().hiddenPolls>0,{},{timeout:10000})
   assert.equal(await page.evaluate(()=>window.mockJournal().turns.filter(t=>t.op==='iosTurnEnd'&&t.hidden).length),0)
   assert.equal(await page.evaluate(()=>Object.values(window.mockJournal().chats).some(c=>c.narration)),false)
+  assert.deepEqual(await page.evaluate(()=>window.mockJournal().cancellations),[])
+  await page.evaluate(()=>{window.showFixture();window.hideFixture()})
+  await page.waitForTimeout(600)
+  assert.equal(await page.evaluate(()=>window.mockJournal().imagePosts),1)
+  assert.deepEqual(await page.evaluate(()=>window.mockJournal().cancellations),[])
   await page.evaluate(()=>window.showFixture())
   await page.waitForFunction(()=>{
     const j=window.mockJournal()
@@ -176,9 +198,12 @@ const server = http.createServer((req,res) => {
   await page.getByText(/后台结果无法确认/).waitFor()
   await page.getByText('后台回复开始。',{exact:true}).waitFor()
   assert.equal(await page.evaluate(()=>window.mockJournal().chatPosts),2)
+  await page.evaluate(()=>{window.leaseAvailable=true;window.hideBeforeImage=true})
   await input.fill('/图像生成 验证许可期间能在后台结束')
   await input.press('Enter')
   await page.waitForFunction(()=>window.mockJournal().imagePosts===3)
+  assert.equal(await page.evaluate(()=>window.mockJournal().imageRejections),1)
+  assert.equal(await page.evaluate(()=>window.mockJournal().hiddenImagePosts),1)
   await page.evaluate(()=>{window.rejectOnce=true;window.hideFixture()})
   await page.waitForFunction(()=>{
     const j=window.mockJournal()
@@ -188,6 +213,33 @@ const server = http.createServer((req,res) => {
   await page.evaluate(()=>window.showFixture())
   assert.equal(await page.evaluate(()=>window.mockJournal().imagePosts),3)
   assert.equal(await page.evaluate(()=>window.rejectOnce),false)
+  assert.deepEqual(await page.evaluate(()=>window.mockJournal().cancellations),[])
+  await input.fill('测试多次切换后恢复原有流')
+  await input.press('Enter')
+  await page.getByText('后台回复开始。',{exact:true}).last().waitFor()
+  await page.waitForFunction(()=>window.mockJournal().chatPosts===3)
+  const accepted=await page.evaluate(()=>Object.values(window.mockJournal().chats).at(-1).id)
+  for(let index=0;index<2;index++){
+    await page.evaluate(()=>{window.leaseAvailable=false;window.hideFixture()})
+    await page.waitForTimeout(550)
+    await page.evaluate(()=>{window.leaseAvailable=true;window.showFixture()})
+    await page.waitForTimeout(150)
+  }
+  await page.waitForFunction(id=>{
+    const book=window.mockJournal()
+    return book.turns.some(t=>t.op==='iosTurnEnd'&&t.success===true&&t.id===book.chats[id].turnId)
+  },accepted,{timeout:15000})
+  assert.equal(await page.evaluate(()=>window.mockJournal().chatPosts),3)
+  assert.equal(await page.evaluate(()=>window.mockJournal().imagePosts),3)
+  assert.deepEqual(await page.evaluate(()=>window.mockJournal().cancellations),[])
+  await input.fill('/图像生成 验证明示停止')
+  await input.press('Enter')
+  await page.waitForFunction(()=>window.mockJournal().imagePosts===4)
+  await page.getByRole('button',{name:'停止生成',exact:true}).click()
+  await page.waitForFunction(()=>window.mockJournal().cancellations.some(c=>c.op==='magpieImageCancel'))
+  const cancelled=await page.evaluate(()=>window.mockJournal())
+  assert.equal(cancelled.cancellations.filter(c=>c.op==='magpieImageCancel').length,1)
+  assert.equal(cancelled.imagePosts,4)
   assert.deepEqual(errors,[])
   console.log('PASS background: hidden tool turn, paused lease, live stream replay without duplicate POST, durable recovery and draft restore')
  }finally{await browser.close();server.close()}

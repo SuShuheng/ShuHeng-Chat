@@ -161,12 +161,25 @@ const gatewayRows=[
   {id:'relay/Exact-1',gatewayPricing:{prompt:'1e-6',completion:'2e-6',input_cache_read:'0'}},
   {id:'other/Exact-1',gatewayPricing:{prompt:'3e-6',completion:'4e-6'}},
   {id:'relay/no-price'},
+  {id:'codex/gpt-6.2-sol',gatewayPricing:{prompt:0.000001,completion:0.000004,input_cache_read:0}},
+  {id:'relay/missing-output',gatewayPricing:{prompt:0.000001}},
+  {id:'relay/boolean',gatewayPricing:{prompt:true,completion:0.000004}},
+  {id:'relay/negative',gatewayPricing:{prompt:-0.000001,completion:0.000004}},
+  {id:'relay/infinite',gatewayPricing:{prompt:Infinity,completion:0.000004}},
+  {id:'relay/underflow',gatewayPricing:{prompt:'1e-9999',completion:'2e-6'}},
+  {id:'relay/no-cache',gatewayPricing:{prompt:'1e-6',completion:'2e-6'}},
   {id:'gateway-group',gatewayPricing:{prompt:'0',completion:'0'}},
 ]
 const parsedGateway=parseMagpieRates(gatewayRows)
 assert.equal(parsedGateway['relay/Exact-1'].cacheHit,0)
 assert.equal(parsedGateway['relay/Exact-1'].cacheWrite,undefined)
 assert.equal(parsedGateway['gateway-group'],undefined)
+assert.equal(parsedGateway['codex/gpt-6.2-sol'].cacheMiss,1)
+assert.equal(parsedGateway['codex/gpt-6.2-sol'].output,4)
+assert.equal(parsedGateway['codex/gpt-6.2-sol'].cacheHit,0)
+for(const id of ['relay/missing-output','relay/boolean','relay/negative','relay/infinite','relay/underflow']){
+  assert.equal(parsedGateway[id],undefined)
+}
 assert.equal(parseMagpieRates([...gatewayRows,gatewayRows[0]])['relay/Exact-1'],undefined)
 const observed=[]
 window.webkit.messageHandlers.seekDeck.postMessage=async msg=>{
@@ -175,10 +188,35 @@ window.webkit.messageHandlers.seekDeck.postMessage=async msg=>{
   if(msg.op==='providerBudget')return approvedWallet
   throw Error('offline')
 }
-const cold=captureBillingPricing('custom','relay/Exact-1',time('12:52'),gatewayOpts)
+mockClock=gatewayClock-25
+const coldStart=mockClock
+const cold=captureBillingPricing('custom','relay/Exact-1',coldStart,gatewayOpts)
+const coldSol=captureBillingPricing('custom','codex/gpt-6.2-sol',coldStart,gatewayOpts)
+const solUsage={...usage,input_tokens:7500,output_tokens:500}
+const beforeCatalog=coldSol(solUsage,coldStart,'gpt-6.2-sol')
+assert.equal(beforeCatalog.price,undefined)
+assert.ok(cold.ready)
+assert.ok(coldSol.ready)
 prepareBillingPricing('official','deepseek-flash',{connectionId:'deepseek',epoch:'a'})
+mockClock=gatewayClock
+await Promise.all([cold.ready,coldSol.ready])
 await new Promise(resolve=>setTimeout(resolve,30))
-assert.equal(cold(usage).price,undefined)
+assert.equal(cold(usage).price.rates.cacheMiss,1)
+const coldBilled=coldSol(solUsage,mockClock,'gpt-6.2-sol')
+assert.equal(coldBilled.model,'gpt-6.2-sol')
+assert.equal(coldBilled.price.model,'codex/gpt-6.2-sol')
+assert.equal(coldBilled.price.source,'magpie')
+assert.equal(coldBilled.price.retrieved,gatewayClock)
+assert.equal(billingTotal([coldBilled]).tokens,8000)
+assert.equal(billingTotal([coldBilled]).byCurrency.USD.min,.0095)
+assert.equal(coldSol(solUsage,coldStart,'gpt-6.2-sol').price,undefined)
+assert.equal(beforeCatalog.price,undefined)
+assert.equal(getPriceSnapshots('custom','codex/gpt-6.2-sol',coldStart,gatewayClock,solUsage,gatewayOpts).officialPrice,undefined)
+assert.equal(coldSol(solUsage,mockClock,'gpt-6.2-sol',false).price,undefined)
+assert.equal(coldSol(solUsage,mockClock,'Exact-1').price,undefined)
+assert.equal(coldSol(solUsage,mockClock,'gpt-6.2-sol-extra').price,undefined)
+assert.equal(coldSol(solUsage,mockClock,'unpriced/gpt-6.2-sol').price,undefined)
+assert.equal(coldSol(solUsage,mockClock,'gpt-5-mini').channelQuote,undefined)
 const capture=captureBillingPricing('custom','relay/Exact-1',time('12:52'),gatewayOpts)
 const billed=capture(usage,time('12:53'),'relay/Exact-1')
 assert.equal(billed.price.source,'magpie')
@@ -191,13 +229,74 @@ mockClock=gatewayClock
 assert.equal(capture(usage,time('12:53'),'relay/Exact-1',false).price,undefined)
 assert.equal(capture(usage,time('12:53'),'other/Exact-1').price.rates.cacheMiss,3)
 assert.equal(capture(usage,time('12:53'),'Relay/Exact-1').price,undefined)
-assert.equal(capture(usage,time('12:53'),'Exact-1').price,undefined)
+const requestedAlias=capture(usage,time('12:53'),'Exact-1')
+assert.equal(requestedAlias.price.model,'relay/Exact-1')
+assert.equal(requestedAlias.price.rates.cacheMiss,1)
+assert.equal(requestedAlias.model,'Exact-1')
+assert.equal(capture(usage,time('12:53'),'exact-1').price,undefined)
+const bareAmbiguous=captureBillingPricing('custom','Exact-1',gatewayClock,gatewayOpts)
+assert.equal(bareAmbiguous(usage,mockClock,'Exact-1').price,undefined)
+const bareUnique=captureBillingPricing('custom','gpt-6.2-sol',gatewayClock,gatewayOpts)
+assert.equal(bareUnique(solUsage,mockClock,'gpt-6.2-sol').price,undefined)
+const missingRoute=captureBillingPricing('custom','missing/gpt-6.2-sol',gatewayClock,gatewayOpts)
+assert.equal(missingRoute(solUsage,mockClock,'gpt-6.2-sol').price,undefined)
+const unpricedRoute=captureBillingPricing('custom','relay/missing-output',gatewayClock,gatewayOpts)
+assert.equal(unpricedRoute(usage,mockClock,'missing-output').price,undefined)
+const noCache=captureBillingPricing('custom','relay/no-cache',gatewayClock,gatewayOpts)
+assert.equal(billingTotal([noCache({...usage,cache_read_input_tokens:4},mockClock,'no-cache')]).known,0)
+assert.equal(capture({...usage,billing_standard_text:false},mockClock,'Exact-1').price,undefined)
+assert.equal(capture({...usage,billing_service_tier:'priority'},mockClock,'Exact-1').price,undefined)
 assert.equal(capture(usage,time('12:53'),'gateway-group').price,undefined)
 assert.equal(capture(usage,time('12:53'),'rogue/gpt-5-mini').channelQuote,undefined)
 assert.equal(billingTotal([billed]).byCurrency.USD.min,.000801)
 assert.equal(getPriceSnapshots('custom','relay/Exact-1',time('12:52'),time('12:53'),usage,{...gatewayOpts,epoch:'b'}).officialPrice,undefined)
 assert.equal(observed.filter(x=>x.pricingOnly).length,1)
+assert.equal(observed.find(x=>x.pricingOnly).epoch,'a')
 assert.ok(observed.some(x=>x.op==='providerBudget'&&x.connectionId==='deepseek'))
+for(const other of [
+  {...gatewayOpts,connectionId:'other'},
+  {...gatewayOpts,base:'https://other.example/v1'},
+  {...gatewayOpts,epoch:'b'},
+  {...gatewayOpts,epoch:undefined},
+  {...gatewayOpts,epoch:123},
+]){
+  const isolated=getPriceSnapshots('custom','gpt-6.2-sol',gatewayClock,gatewayClock,solUsage,other)
+  assert.equal(isolated.officialPrice,undefined)
+  assert.equal(isolated.channelQuote,undefined)
+}
+const mutableOptions={...gatewayOpts}
+const pinned=captureBillingPricing('custom','codex/gpt-6.2-sol',gatewayClock,mutableOptions)
+mutableOptions.epoch='b'
+mutableOptions.base='https://other.example/v1'
+assert.equal(pinned(solUsage,gatewayClock,'gpt-6.2-sol').price.rates.output,4)
+mockClock=gatewayClock+100
+let resolveOld
+const pendingOld=new Promise(resolve=>{resolveOld=resolve})
+window.webkit.messageHandlers.seekDeck.postMessage=async msg=>{
+  observed.push(msg)
+  if(msg.op!=='modelConnectionCatalog'||!msg.pricingOnly)throw Error('offline')
+  if(msg.epoch==='old')return pendingOld
+  if(msg.epoch==='new')return {models:[
+    {id:'codex/gpt-6.2-sol',gatewayPricing:{prompt:'2e-6',completion:'8e-6'}},
+  ]}
+  throw Error('unexpected account')
+}
+const oldOptions={...gatewayOpts,epoch:'old'}
+const newOptions={...gatewayOpts,epoch:'new'}
+const oldCapture=captureBillingPricing('custom','codex/gpt-6.2-sol',mockClock,oldOptions)
+await Promise.resolve()
+const newCapture=captureBillingPricing('custom','codex/gpt-6.2-sol',mockClock,newOptions)
+await newCapture.ready
+resolveOld({models:gatewayRows})
+await oldCapture.ready
+assert.equal(oldCapture(solUsage,mockClock,'gpt-6.2-sol').price,undefined)
+assert.equal(newCapture(solUsage,mockClock,'gpt-6.2-sol').price.rates.output,8)
+assert.equal(getPriceSnapshots('custom','codex/gpt-6.2-sol',mockClock,mockClock,solUsage,oldOptions).officialPrice,undefined)
+assert.equal(pinned(solUsage,mockClock,'gpt-6.2-sol').price.rates.output,4)
+assert.equal(coldSol(solUsage,mockClock,'gpt-6.2-sol').price.rates.output,4)
+assert.equal(coldBilled.price.rates.output,4)
+assert.equal(beforeCatalog.price,undefined)
+mockClock=gatewayClock
 const billingAccount=getPriceSnapshots('official','deepseek-flash',time('12:52'),time('12:53'),usage,{connectionId:'deepseek',epoch:'a'})
 assert.equal(billingAccount.officialPrice.currency,'USD')
 assert.equal(billingAccount.officialPrice.currencyUnverified,undefined)

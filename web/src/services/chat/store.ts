@@ -14,7 +14,7 @@ import { captureAppTool, completeToolInput, getFinalImageCall, latestBatchSelect
 import { normalizeBillingUsage } from './billingUsage.js'
 import { chatRasterBlob, imageOutputKey, prepareImageTextInputs, prepareVisionInputs, VisionFileError, type VisionInputs } from './visionFiles.js'
 import { fastestTitleEffort, getDefaultBinding, getModelConfig, useModelCatalog, type ModelBinding } from '../models/catalog.js'
-import { acknowledgeNativeChat, createNativeWorkID, isNative, isAndroid, sendNativeMessage, bindIOSChatTurn, useNativeProvider, type NativeTarget } from '../api/nativeBridge.js'
+import { acknowledgeNativeChat, createNativeWorkID, isNative, isAndroid, sendNativeMessage, bindIOSChatTurn, saveYield, useNativeProvider, type NativeTarget } from '../api/nativeBridge.js'
 import { billingTotal, captureBillingPricing, retainTitleBilling, type PricingOptions } from './billing.js'
 import { bookBillingAssistance } from './titleBilling.js'
 import { createReplyPerformance, replyEventText } from './performance.js'
@@ -804,6 +804,9 @@ const removeSessionData = async (ids: ReadonlySet<string>): Promise<boolean> => 
 
 export const stopReply = (sessionId: string) => getStreamController(sessionId)?.abort()
 
+const waitForGatewayPrice = (ready:Promise<void>,signal:AbortSignal) =>
+  Promise.race([ready,saveYield(400,signal).catch(()=>{})])
+
 const runNewTurnTitle = (sessionId: string, question: UserMessage, replyId:string) => {
   const titleRef = useModelCatalog.getState().titleRef
   const route = titleRef ? getModelConfig(titleRef) : conversationRoute(sessionId)
@@ -826,7 +829,10 @@ const runNewTurnTitle = (sessionId: string, question: UserMessage, replyId:strin
   titleJobs.set(sessionId,jobs)
   const timeout = window.setTimeout(() => controller.abort(), 20_000)
   // Start after the main stream has been launched. A title never delays an answer.
-  void requestTurnTitle(apiKey ?? '', model, selection, stripImageCommand(question.content), locale, controller.signal).then(result => {
+  void requestTurnTitle(apiKey ?? '', model, selection, stripImageCommand(question.content), locale, controller.signal).then(async result => {
+    if (capture.ready && result.usage && result.modelConfirmed && !controller.signal.aborted) {
+      await waitForGatewayPrice(capture.ready,controller.signal)
+    }
     if (epoch !== historyEpoch || get().importingHistory || deletingSessions.has(sessionId)) return
     const title=controller.signal.aborted?'':result.title
     const call={...capture(result.usage,Date.now(),result.responseModel,result.modelConfirmed),purpose:'title' as const}
@@ -1020,7 +1026,7 @@ const narrateImageResult = async (
     throwIfAborted(signal)
     if (useNativeProvider.getState().status?.epoch!==native?.epoch) return unavailable(partial)
     const id=isNative&&native?.durableChat ? createNativeWorkID() : undefined
-    partial={...partial,billing:[...prev,price()],...(id&&{chatRecovery:{id,format:mode==='official'?'messages':resolved?.format??native?.format??'messages',model,baseBlocks:base.length}})}
+    partial={...partial,billing:[...prev,price(undefined,Date.now(),model,false)],...(id&&{chatRecovery:{id,format:mode==='official'?'messages':resolved?.format??native?.format??'messages',model,baseBlocks:base.length}})}
     updateReply(sessionId,partial)
     if (id && !await persist(sessionId)) return unavailable({...partial,billing:prev})
     throwIfAborted(signal)
@@ -1049,6 +1055,10 @@ const narrateImageResult = async (
         updateReply(sessionId,partial)
       }
     }
+    if (price.ready && usage && responseModelConfirmed && !signal.aborted) {
+      await waitForGatewayPrice(price.ready,signal)
+    }
+    throwIfAborted(signal)
     const finished={...settleReply(partial,'done',Date.now()),chatRecovery:undefined,billing:[...prev,price(usage,Date.now(),responseModel,responseModelConfirmed)],
       performance:sample.finish(usage,thinking,true,partial.stopReason==='refusal')}
     const selection=canSelect && finished.stopReason==='tool_use' ? getFinalImageCall(selections,candidateCount) : undefined
@@ -1056,6 +1066,7 @@ const narrateImageResult = async (
     return getReplyText({...finished,blocks:finished.blocks.slice(base.length)}).trim() && finished.stopReason!=='tool_use'
       ? keepLatestImageBatch({...finished,imageSummary:undefined}) : unavailable(finished)
   } catch {
+    if(signal.aborted) return keepLatestImageBatch(settleReply({...partial,chatRecovery:undefined,imageSummary:undefined},'stopped',Date.now()))
     return unavailable(settleReply({...partial,...(usage&&{billing:[...prev,price(usage,Date.now(),responseModel,responseModelConfirmed)]})},'done',Date.now()))
   } finally {
     if(streamFlushes.get(sessionId)===checkpoint)streamFlushes.delete(sessionId)
@@ -1933,6 +1944,11 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
           } else {
             frame ||= requestAnimationFrame(flush)
           }
+        }
+        if (priceReply.ready && finalUsage && billingModelConfirmed && !controller.signal.aborted) {
+          await waitForGatewayPrice(priceReply.ready,controller.signal)
+          logBilling(finalUsage)
+          throwIfAborted(controller.signal)
         }
         metricCompleted = true
         reply = settleReply(reply, 'done', Date.now())

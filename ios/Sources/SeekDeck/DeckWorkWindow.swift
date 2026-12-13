@@ -12,7 +12,8 @@ import UIKit
     private var lease: UIBackgroundTaskIdentifier = .invalid
     private var leaseGeneration: UUID?
     private let keepsChatRequest: Bool
-    private var nextBackground: (any NSObjectProtocol)?
+    private var activationObservers: [any NSObjectProtocol] = []
+    private var renewedWhileActive = false
     private var leaseLost: (@MainActor @Sendable () -> Void)?
     private var expiration: (@MainActor @Sendable () -> Void)?
     private var finished = false
@@ -34,6 +35,7 @@ import UIKit
                       onExpire: @escaping @MainActor @Sendable () -> Void) -> DeckWorkWindow {
         let window = DeckWorkWindow(keepsChatRequest:keepsChatRequest,onExpire:onExpire)
         window.leaseLost = onLeaseLost
+        if keepsChatRequest { window.observeActivation() }
         window.startUIKit()
         if #available(iOS 26, *), continued, UUID(uuidString:id) != nil {
             window.startContinued(title:title,subtitle:subtitle)
@@ -41,8 +43,22 @@ import UIKit
         return window
     }
 
+    private func observeActivation() {
+        guard activationObservers.isEmpty else { return }
+        for name in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
+            let observer = NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.finished, UIApplication.shared.applicationState == .active else { return }
+                    self.renewedWhileActive = false
+                    self.startUIKit()
+                }
+            }
+            activationObservers.append(observer)
+        }
+    }
+
     private func startUIKit() {
-        guard !finished, lease == .invalid else { return }
+        guard !finished, lease == .invalid, task == nil else { return }
         let generation = UUID()
         leaseGeneration = generation
         lease = UIApplication.shared.beginBackgroundTask(withName:"ShuHengChat.ResumableWork") { [weak self] in
@@ -94,9 +110,10 @@ import UIKit
             // Prefer the full-error async API on iOS 27, retain the short
             // UIKit lease while the system decides whether to accept.
             Task { [weak self] in
+                guard self?.identifier == name, self?.finished == false else { return }
                 do {
                     try await BGTaskScheduler.shared.submitTaskRequest(request)
-                    if self?.finished != false { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:name) }
+                    if self?.identifier != name { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:name) }
                 } catch {
                     if self?.identifier == name { self?.identifier = nil }
                 }
@@ -148,16 +165,10 @@ import UIKit
             let background = UIApplication.shared.applicationState == .background
             DeckDiagnostics.shared.record(.app,.finished,detail:background ? .backgroundLeaseExpired : .foregroundLeaseEnded,operation:.chat)
             releaseLease(success:false)
-            if let leaseLost { leaseLost(); return }
-            if nextBackground == nil {
-                nextBackground = NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,
-                    object:nil,queue:.main) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.removeBackgroundObserver()
-                        self.startUIKit()
-                    }
-                }
+            leaseLost?()
+            if !finished, UIApplication.shared.applicationState == .active, !renewedWhileActive {
+                renewedWhileActive = true
+                startUIKit()
             }
             return
         }
@@ -166,17 +177,13 @@ import UIKit
         callback?()
     }
 
-    private func removeBackgroundObserver() {
-        if let nextBackground { NotificationCenter.default.removeObserver(nextBackground) }
-        nextBackground = nil
-    }
-
     func finish(success: Bool) {
         guard !finished else { return }
         finished = true
         expiration = nil
         leaseLost = nil
-        removeBackgroundObserver()
+        for observer in activationObservers { NotificationCenter.default.removeObserver(observer) }
+        activationObservers.removeAll()
         releaseLease(success:success)
     }
 

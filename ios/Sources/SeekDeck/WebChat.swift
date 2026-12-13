@@ -170,7 +170,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
               turnWindows.count < 8, turnWindows[id] == nil else { return false }
         let window = DeckWorkWindow.begin(id:id.uuidString,title:"书蘅 Chat",
             subtitle:state.localized("正在生成回复","正在產生回覆","Generating a reply"),
-            keepsChatRequest:true,onLeaseLost:{ [weak self] in self?.endTurn(id,success:false) }) {}
+            keepsChatRequest:true) {}
         window.progress(completedUnits:0,totalUnits:1)
         let deadline = Task { @MainActor [weak self] in
             do { try await Task.sleep(for:.seconds(900)) } catch { return }
@@ -570,10 +570,13 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
             if magpieImageRunning {
                 replyHandler(["state": "failed", "code": "image-busy"], nil); return
             }
+            let owner = (obj["turnId"] as? String).flatMap(UUID.init(uuidString:))
+            let parentWindow = owner.flatMap { turnWindows[$0]?.window }
             replyHandler(DeckImageWork.shared.start(id: id, input: obj, connection: modelConnections.get("magpie"),
                 session: network,
                 title: state.localized("正在生成或编辑图片", "正在產生或編輯圖片", "Creating or editing an image"),
-                subtitle: state.localized("书蘅 Chat 图片任务", "書蘅 Chat 圖片任務", "ShuHeng Chat image task")), nil)
+                subtitle: state.localized("书蘅 Chat 图片任务", "書蘅 Chat 圖片任務", "ShuHeng Chat image task"),
+                parentWindow: parentWindow), nil)
         case "magpieImageModels", "magpieImageRun":
             guard let connection = modelConnections.get("magpie"), connection.kind == .magpie else {
                 replyHandler(nil, "image-not-configured"); return
@@ -658,13 +661,19 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
             if op == "modelConnectionProbe", model.map(connection.kind == .magpie ? validMagpieModelID : validModelID) != true {
                 replyHandler(nil, "connection-invalid"); return
             }
+            let pricingEpoch = providerEpoch
+            if pricingOnly, (obj["epoch"] as? String) != pricingEpoch {
+                replyHandler(nil, "connection-changed"); return
+            }
             let priorPricingKey = pricingOnly ? connection.key : nil
             catalogJobs += 1
             Task {
                 defer { catalogJobs -= 1 }
                 do {
                     let result = try await inspectConnection(connection, testModel: model, pricingOnly: pricingOnly)
-                    guard !pricingOnly || connection == modelConnections.get(id) && connection.key == priorPricingKey else { replyHandler(nil, "connection-changed"); return }
+                    guard !pricingOnly || (pricingEpoch == providerEpoch &&
+                        connection == modelConnections.get(id) && priorPricingKey == modelConnections.get(id)?.key)
+                    else { replyHandler(nil, "connection-changed"); return }
                     replyHandler(result, nil)
                 }
                 catch { replyHandler(nil, (error as? ConnectionFailure)?.code ?? "connection-unavailable") }
@@ -995,9 +1004,15 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
             return ["models": list.compactMap { raw -> [String: Any]? in
                 guard raw["lifecycle"] as? String != "retired", let id = raw["id"] as? String, validMagpieModelID(id),
                       let rawPrices = raw["pricing"] as? [String: Any] else { return nil }
-                var prices: [String: String] = [:]
+                var prices: [String: Any] = [:]
                 for field in ["prompt", "completion", "input_cache_read", "input_cache_write", "input_cache_write_1h"] {
-                    if let value = rawPrices[field] as? String, value.utf8.count <= 40 { prices[field] = value }
+                    if let value = rawPrices[field] as? String, value.utf8.count <= 40 {
+                        prices[field] = value
+                    } else if let value = rawPrices[field] as? NSNumber,
+                              CFGetTypeID(value) != CFBooleanGetTypeID(),
+                              value.doubleValue.isFinite, (0.0...0.1).contains(value.doubleValue) {
+                        prices[field] = value.doubleValue
+                    }
                 }
                 return ["id": id, "gatewayPricing": prices]
             }]

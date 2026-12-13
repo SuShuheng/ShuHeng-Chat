@@ -1,8 +1,8 @@
 import Foundation
 import UIKit
 
-/// One foreground-started, user-initiated image task. The operating system may give this work
-/// extra background time, but cannot guarantee it after expiration or force quit.
+/// A user-initiated image task may continue under its parent turn's live lease.
+/// iOS can suspend or terminate the process after its bounded allowance expires.
 @MainActor final class DeckImageWork {
     static let shared = DeckImageWork()
     private var tasks: [String: Task<Void, Never>] = [:]
@@ -20,12 +20,13 @@ import UIKit
     }
 
     func start(id: String, input: [String: Any], connection: ModelConnection?,
-               session: URLSession, title: String, subtitle: String) -> [String: Any] {
+               session: URLSession, title: String, subtitle: String,
+               parentWindow: DeckWorkWindow? = nil) -> [String: Any] {
         guard DeckImageJournal.validID(id) else { return ["state": "failed", "code": "image-invalid"] }
         do {
             let journal = try journal()
             if try journal.claimed(id) { return try journal.poll(id, active: tasks[id] != nil) }
-            guard UIApplication.shared.applicationState == .active else {
+            guard UIApplication.shared.applicationState == .active || parentWindow?.hasLease == true else {
                 return ["state": "failed", "code": "image-not-active"]
             }
             guard !isRunning else { return ["state": "failed", "code": "image-busy"] }
@@ -33,12 +34,11 @@ import UIKit
                 return ["state": "failed", "code": "image-not-configured"]
             }
             guard try journal.claim(id) else { return try journal.poll(id, active: tasks[id] != nil) }
+            let window = DeckWorkWindow.begin(id: UUID().uuidString, title: title, subtitle: subtitle,
+                keepsChatRequest: true, continued: parentWindow == nil) {}
+            window.progress(completedUnits: 1, totalUnits: 3)
             // Native job lifetime is intentionally independent of the initiating WebView/DeckBridge.
             let task = Task { [self] in
-                let window = DeckWorkWindow.begin(id: UUID().uuidString, title: title, subtitle: subtitle) {
-                    DeckImageWork.shared.interrupt(id: id, code: "image-background-expired")
-                }
-                window.progress(completedUnits: 1, totalUnits: 3) // receipt reserved
                 var success = false
                 do {
                     try Task.checkCancellation()
@@ -49,7 +49,7 @@ import UIKit
                     DeckDiagnostics.shared.record(.image,.finished)
                     success = true
                 } catch {
-                    // The explicit cancel/expiry handler already wrote its more specific unknown reason.
+                    // Explicit cancellation already recorded its uncertain outcome.
                     if !Task.isCancelled {
                         let code = (error as? DeckMagpieImages.Failure)?.code ?? "image-outcome-uncertain"
                         DeckDiagnostics.shared.record(.image,.failed,detail:.init(rawValue:code),code:(error as? URLError)?.code.rawValue)

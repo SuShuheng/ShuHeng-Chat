@@ -16,7 +16,8 @@ final class Features {
         JSONObject c=v.config(q.getString("id"));String id=c.getString("id"),fmt=c.getString("format"),key=v.secret(id);
         String action=fmt.equals("messages")?"messages":fmt.equals("responses")?"responses":"chat/completions";
         boolean pricingOnly=q.optBoolean("pricingOnly");
-        if(pricingOnly&&(probe||!c.optString("kind").equals("magpie")||key.isEmpty()))throw new IOException();
+        if(pricingOnly&&(probe||!c.optString("kind").equals("magpie")||key.isEmpty()||!(q.opt("epoch") instanceof String)||!v.epoch.equals(q.opt("epoch"))))throw new IOException();
+        String pricingEpoch=v.epoch;
         if(id.equals("deepseek")&&key.isEmpty())throw new Exception("connection-key-required");
         String url=id.equals("deepseek")?Vault.OFFICIAL+(probe?"/anthropic/v1/messages":"/models"):route(c,probe?action:"models");
         HttpURLConnection h=http(url,probe?"POST":"GET");
@@ -31,7 +32,7 @@ final class Features {
         JSONObject out=readObject(h,2500000);JSONArray raw=out.optJSONArray("data");
         if(raw==null)raw=out.optJSONArray("models");if(raw==null)throw new IOException();
         if(pricingOnly){
-            if(!v.config(id).toString().equals(c.toString())||!key.equals(v.secret(id)))throw new IOException();
+            if(!pricingEpoch.equals(v.epoch)||!v.config(id).toString().equals(c.toString())||!key.equals(v.secret(id)))throw new IOException();
             JSONArray priced=new JSONArray();
             for(int i=0;i<raw.length()&&i<3000;i++){
                 JSONObject row=raw.optJSONObject(i);
@@ -42,6 +43,10 @@ final class Features {
                 for(String field:new String[]{"prompt","completion","input_cache_read","input_cache_write","input_cache_write_1h"}){
                     Object amount=input.opt(field);
                     if(amount instanceof String&&((String)amount).length()<=40)rates.put(field,amount);
+                    else if(amount instanceof Number){
+                        double value=((Number)amount).doubleValue();
+                        if(value>=0 && value<=0.1)rates.put(field,value);
+                    }
                 }
                 priced.put(obj("id",model,"gatewayPricing",rates));
             }

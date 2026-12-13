@@ -247,15 +247,30 @@ const flights = new Map<FetchSource,Promise<void>>()
 const active = new Set<FetchSource>(['deepseek','deepseek-usd'])
 const cache=(source:FetchSource) => memory.get(source) ?? loadCache(source)
 type PricingState = { cache: (source:FetchSource)=>Store|undefined; hasFailure: (source:FetchSource)=>boolean;
-  gateway?:(key:string)=>Store|undefined; wallet?:(key:string)=>BillingCurrency|undefined }
+  gateway?:(key:string)=>Store|undefined; wallet?:(key:string)=>BillingCurrency|undefined
+  turnGateway?:(key:string,start:number,finish:number)=>Store|undefined
+  ready?:Promise<void> }
 const nowPricing:PricingState={cache,hasFailure:source=>failure.has(source),gateway:key=>gatewayPrices.get(key),wallet:walletCurrency}
-export const freezePricing = ():PricingState => {
+export const freezePricing = (opts?:PricingOptions,start=Date.now()):PricingState => {
   const sources=Object.keys(endpoints) as FetchSource[]
   const records=new Map(sources.map(source=>[source,cache(source)]))
   const failed=new Set(failure.keys())
   const gateways=new Map(gatewayPrices)
   const wallet=lastWallet && Date.now()-lastWallet.at<2*fiveMinutes ? lastWallet:undefined
-  return {cache:source=>records.get(source),hasFailure:source=>failed.has(source),gateway:key=>gateways.get(key),wallet:key=>wallet?.key===key?wallet?.currency:undefined}
+  const frozen:PricingState={
+    cache:source=>records.get(source),hasFailure:source=>failed.has(source),
+    gateway:key=>gateways.get(key),wallet:key=>wallet?.key===key?wallet?.currency:undefined,
+  }
+  const key=gatewayKey(opts)
+  const flight=key ? gatewayFlights.get(key) : undefined
+  if (key && flight && !freshGateway(gateways.get(key),start)) {
+    frozen.ready=flight.then(snapshot=>{
+      if (!snapshot || snapshot.fetched<start || snapshot.fetched-start>=2*fiveMinutes) return
+      frozen.turnGateway=(account,when,finish)=>
+        account===key && when===start && snapshot.fetched<=finish ? snapshot : undefined
+    })
+  }
+  return frozen
 }
 let started=false
 const bridge = () => (window as unknown as {webkit?: { messageHandlers?: {seekDeck?: {postMessage: (value:object)=>Promise<unknown>}}}}).webkit?.messageHandlers?.seekDeck
@@ -334,21 +349,28 @@ const refresh=(source:FetchSource):Promise<void> => {
 // Magpie emits OpenRouter-compatible numbers, but these come only from
 // its credential-scoped /v1/models, not from the OpenRouter public catalog.
 const gatewayPrices=new Map<string,Store>()
-const gatewayFlights=new Map<string,Promise<void>>()
+const gatewayFlights=new Map<string,Promise<Store|undefined>>()
 const gatewayAttempt=new Map<string,number>()
 const gatewaySelection=new Map<string,PricingOptions>()
 const gatewayKey=(options?:PricingOptions) => options?.kind==='magpie' && options.connectionId &&
-  options.connectionId.length<=128 && options.base
-  ? JSON.stringify([options.connectionId,options.base,options.epoch??null]) : undefined
+  options.connectionId.length<=128 && options.base &&
+  typeof options.epoch==='string' && options.epoch.length>0
+  ? JSON.stringify([options.connectionId,options.base,options.epoch]) : undefined
+const freshGateway=(snapshot:Store|undefined,start:number):Store|undefined =>
+  snapshot && start>=snapshot.fetched && start-snapshot.fetched<2*fiveMinutes ? snapshot : undefined
 const exactGatewayModel=(id:string) => /^[A-Za-z0-9][A-Za-z0-9_.:+@-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.:+@-]*)+$/.test(id) && id.length<=160
 export const parseMagpieRates=(models:unknown):Store['rows']=>{
   const rates:Store['rows']=Object.create(null)
   if (!Array.isArray(models)) return rates
   const seen=new Set<string>()
-  const convert=(value:unknown) => {
-    if (typeof value!=='string' || !/^(?:0|[1-9]\d*)(?:\.\d+)?(?:e-\d+)?$/i.test(value)) return undefined
-    const n=Number(value)*1e6
-    return Number.isFinite(n)&&n>=0&&n<=100_000 ? n : undefined
+  const convert=(value:unknown):number|undefined => {
+    if (typeof value==='string') {
+      if (value.length>40 || !/^(?:0|[1-9]\d*)(?:\.\d+)?(?:e-\d+)?$/i.test(value)) return
+      if (Number(value)===0 && /[1-9]/.test(value.split(/e/i)[0]!)) return
+    } else if (typeof value!=='number') return
+    const perToken=Number(value)
+    if (!Number.isFinite(perToken) || perToken<0 || perToken>0.1) return
+    return perToken*1e6
   }
   for (const row of models.slice(0,3000)) {
     if (!row || typeof row.id!=='string' || !exactGatewayModel(row.id)) continue
@@ -362,25 +384,52 @@ export const parseMagpieRates=(models:unknown):Store['rows']=>{
   }
   return rates
 }
+const gatewayRoute=(rows:Store['rows'],reported:string,requested:string):string|undefined=>{
+  if (exactGatewayModel(reported)) {
+    return Object.hasOwn(rows,reported) ? reported : undefined
+  }
+  if (!reported || reported.includes('/') || lastModelID(requested)!==reported) return
+  if (requested.includes('/')) {
+    return exactGatewayModel(requested) && Object.hasOwn(rows,requested) ? requested : undefined
+  }
+  // An unqualified request does not identify a provider route. Unpriced
+  // sibling routes still exist, so uniqueness among priced rows proves nothing.
+  return undefined
+}
 const refreshGateway=(opts:PricingOptions):void=>{
   const key=gatewayKey(opts)
-  if (!key || typeof window==='undefined' || document.visibilityState==='hidden' || gatewayFlights.has(key) ||
-      Date.now()-(gatewayAttempt.get(key)??0)<fiveMinutes) return
+  if (!key || typeof window==='undefined' || document.visibilityState==='hidden' || gatewayFlights.has(key)) return
+  const attempted=gatewayAttempt.get(key)
+  if (attempted!==undefined && Date.now()-attempted<fiveMinutes) return
   const native=bridge()
   if (!native) return
   for (const [prior,option] of gatewaySelection) {
     if (prior!==key && option.connectionId===opts.connectionId) {
-      gatewaySelection.delete(prior); gatewayPrices.delete(prior); gatewayAttempt.delete(prior)
+      gatewaySelection.delete(prior)
+      gatewayPrices.delete(prior)
+      gatewayAttempt.delete(prior)
+      gatewayFlights.delete(prior)
     }
   }
   if (!gatewaySelection.has(key) && gatewaySelection.size>=16) return
-  gatewaySelection.set(key,opts); gatewayAttempt.set(key,Date.now())
-  const flight=Promise.resolve().then(()=>native.postMessage({op:'modelConnectionCatalog',id:opts.connectionId,pricingOnly:true}))
-    .then(reply=>{
-      if (!gatewaySelection.has(key)) return
-      const rows=parseMagpieRates((reply as {models?:unknown}|null)?.models)
-      gatewayPrices.set(key,{fetched:Date.now(),rows})
-    }).catch(()=>{gatewayPrices.delete(key)}).finally(()=>gatewayFlights.delete(key))
+  const selection={...opts}
+  gatewaySelection.set(key,selection)
+  gatewayAttempt.set(key,Date.now())
+  const flight=Promise.resolve().then(()=>{
+    if (gatewaySelection.get(key)!==selection) return undefined
+    return native.postMessage({op:'modelConnectionCatalog',id:selection.connectionId,pricingOnly:true,epoch:selection.epoch})
+  }).then(reply=>{
+    if (gatewaySelection.get(key)!==selection) return undefined
+    const rows=parseMagpieRates((reply as {models?:unknown}|null)?.models)
+    const snapshot:Store={fetched:Date.now(),rows}
+    gatewayPrices.set(key,snapshot)
+    return snapshot
+  }).catch(()=>{
+    if (gatewaySelection.get(key)===selection) gatewayPrices.delete(key)
+    return undefined
+  }).finally(()=>{
+    if (gatewaySelection.get(key)===selection) gatewayFlights.delete(key)
+  })
   gatewayFlights.set(key,flight)
 }
 const walletKey=(opts?:PricingOptions) => opts?.connectionId==='deepseek' && opts.epoch!==undefined ? String(opts.epoch) : undefined
@@ -507,16 +556,16 @@ const routerMatch=(rows:Store['rows'],original:string,intent?:Intent):[string,Un
   }
   return accepted
 }
-export const getPriceSnapshots = (mode:'official'|'custom'|'unknown',model:string,start:number,finish:number,usage?:BillingUsage,opts?:PricingOptions,state:PricingState=nowPricing) => {
+export const getPriceSnapshots = (mode:'official'|'custom'|'unknown',model:string,start:number,finish:number,usage?:BillingUsage,opts?:PricingOptions,state:PricingState=nowPricing,requestedModel=model) => {
   if (opts?.kind==='magpie') {
     const key=gatewayKey(opts)
-    const snapshot=key && state.gateway?.(key)
-    const rates=snapshot && start>=snapshot.fetched && start-snapshot.fetched<2*fiveMinutes && exactGatewayModel(model) &&
-      Object.hasOwn(snapshot.rows,model) && snapshot.rows[model]
+    const snapshot=key ? freshGateway(state.gateway?.(key),start) ?? state.turnGateway?.(key,start,finish) : undefined
+    const route=snapshot ? gatewayRoute(snapshot.rows,model,requestedModel) : undefined
+    const rates=snapshot && route ? snapshot.rows[route] : undefined
     const tier=opts.tier??usage?.billing_service_tier
-    const officialPrice:PriceSnapshot|undefined=rates&&snapshot&&(!tier||['standard','default','auto'].includes(tier.toLowerCase()))&&
+    const officialPrice:PriceSnapshot|undefined=rates&&snapshot&&route&&(!tier||['standard','default','auto'].includes(tier.toLowerCase()))&&
       usage?.billing_standard_text!==false ? {
-        source:'magpie',url:magpiePricingSource,model,currency:'USD',rates,region:'Magpie',tier:'Gateway catalog',
+        source:'magpie',url:magpiePricingSource,model:route,currency:'USD',rates:{...rates},region:'Magpie',tier:'Gateway catalog',
         checked:new Date(snapshot.fetched).toISOString().slice(0,10),retrieved:snapshot.fetched,origin:'live',
       } : undefined
     return {officialPrice,channelQuote:undefined,alternatePrice:undefined}

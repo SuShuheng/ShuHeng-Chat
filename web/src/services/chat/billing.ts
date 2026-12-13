@@ -32,13 +32,15 @@ export const retainTitleBilling=(current?:BillingCall[],incoming?:BillingCall[])
 export const captureBillingPricing = (
   mode:BillingCall['mode'], model:string, start:number, options?:PricingOptions
 ) => {
-  const pricing=freezePricing()
-  prepareBillingPricing(mode,model,options)
-  return (usage?:MessageUsage, finish=Date.now(), responseModel=model,confirmed=true):BillingCall => {
-    if (options?.kind==='magpie'&&!confirmed) return {mode,model:responseModel,usage}
-    const {officialPrice,channelQuote,alternatePrice}=getPriceSnapshots(mode,responseModel,start,finish,usage,options,pricing)
+  const selected=options ? {...options} : undefined
+  prepareBillingPricing(mode,model,selected)
+  const pricing=freezePricing(selected,start)
+  const capture=(usage?:MessageUsage, finish=Date.now(), responseModel=model,confirmed=true):BillingCall => {
+    if (selected?.kind==='magpie'&&!confirmed) return {mode,model:responseModel,usage}
+    const {officialPrice,channelQuote,alternatePrice}=getPriceSnapshots(mode,responseModel,start,finish,usage,selected,pricing,model)
     return {mode,model:responseModel,usage,price:officialPrice,channelQuote,alternatePrice}
   }
+  return Object.assign(capture,{ready:pricing.ready})
 }
 
 export const billingCall = (
