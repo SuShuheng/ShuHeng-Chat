@@ -52,11 +52,22 @@ import Foundation
         let noCap: B.JSON = ["limited":false,"full":true]
         let allWindows: B.JSON = ["version":"v0.1.5560","readOnly":false,
                                     "usage":["today":zero,"7d":week,"30d":zero],"limits":[Any]()]
-        precondition(B.fallback(allWindows,limit:noCap,period:"all",quotas:[])["reason"] as? String == "no-ledger")
+        precondition(B.fallback(allWindows,limit:noCap,period:"all",quotas:[])["reason"] as? String == "unrestricted")
+        for other in [["limited":false], ["limited":false,"full":false], ["limited":false,"full":true,"expires":"future"],
+                      ["limited":false,"full":true,"issuerLimits":[["cap":10]]]] as [B.JSON] {
+            precondition(B.fallback(allWindows,limit:other,period:"all",quotas:[])["reason"] as? String == "no-ledger")
+        }
+        var readOnly = allWindows
+        readOnly["readOnly"] = true
+        precondition(B.fallback(readOnly,limit:noCap,period:"all",quotas:[])["reason"] as? String == "no-ledger")
         precondition(B.fallback(allWindows,limit:noCap,period:"7d",quotas:[])["status"] as? String == "available")
         var summaryAll = allWindows
         summaryAll["usage"] = ["today":zero,"7d":week,"30d":zero,"all":week]
-        precondition(B.fallback(summaryAll,limit:noCap,period:"all",quotas:[])["status"] as? String == "available")
+        precondition(B.fallback(summaryAll,limit:noCap,period:"all",quotas:[])["reason"] as? String == "unrestricted")
+        precondition(B.fallback(summaryAll,limit:["limited":false],period:"all",quotas:[])["status"] as? String == "available")
+        var malformedAll = allWindows
+        malformedAll["usage"] = ["today":zero,"7d":week,"30d":zero,"all":["calls":-1]]
+        precondition(B.fallback(malformedAll,limit:noCap,period:"all",quotas:[])["reason"] as? String == "unscoped")
         precondition(B.fallback(summaryAll,limit:noCap,period:"2026-12-07..2026-12-12",quotas:[])["reason"] as? String == "unscoped")
         precondition(B.fallback(numericProof,limit:noCap,period:"all",quotas:[])["reason"] as? String == "unscoped")
         precondition(B.fallback(allWindows,limit:["limited":false,"heldTo":["models"]],period:"all",quotas:[])["reason"] as? String == "unscoped")

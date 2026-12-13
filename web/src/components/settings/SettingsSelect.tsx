@@ -33,7 +33,7 @@ function AndroidSelect({children,onValueChange,value,disabled,className,id,...ar
   const [shown,setShown]=useState(false)
   const [active,setActive]=useState(-1)
   const open=shown&&!disabled
-  const {anchorRef,floatingRef,position}=useAnchoredPosition<HTMLButtonElement,HTMLDivElement>(open,{align:'end',maxHeight:324})
+  const {anchorRef,floatingRef,position}=useAnchoredPosition<HTMLButtonElement,HTMLDivElement>(open,{clampToViewport:true,maxHeight:324})
   const close=(focus=false)=>{setShown(false);if(focus)anchorRef.current?.focus({preventScroll:true})}
   const start=()=>{setActive(choices.includes(selected)?selected:choices[0]??-1);setShown(true)}
   const select=(index:number)=>{
@@ -75,7 +75,7 @@ function AndroidSelect({children,onValueChange,value,disabled,className,id,...ar
     </button>
     {open&&createPortal(<div id={listId} ref={floatingRef} role="listbox"
       aria-label={aria['aria-label']} className={css.menu} data-settings-picker
-      style={{...position, minWidth:Math.min(anchorRef.current?.offsetWidth??160,window.innerWidth-16), visibility:position?'visible':'hidden'}}>
+      style={{...position, minWidth:Math.min(anchorRef.current?.getBoundingClientRect().width??160,window.innerWidth-16), visibility:position?'visible':'hidden'}}>
       {items.map((row,index)=>row.type==='group'
         ? <div key={index} className={css.group} role="presentation">{row.label}</div>
         : <div key={index} id={listId+'-'+index} role="option" data-option-index={index}

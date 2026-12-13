@@ -6,7 +6,7 @@ import {
 } from './billingFields.js'
 
 const statuses = ['available', 'unavailable', 'unsupported'] as const
-const reasons = ['no-key', 'no-ledger', 'not-supported', 'unavailable', 'forbidden', 'transient', 'unscoped'] as const
+const reasons = ['no-key', 'no-ledger', 'unrestricted', 'not-supported', 'unavailable', 'forbidden', 'transient', 'unscoped'] as const
 const quotaLabels: NonNullable<ProviderQuota['label']>[] = ['5h', '7d', 'month', 'period', 'account', 'lifetime', 'day', 'week', 'days', 'hours']
 const rowStatuses = ['success', 'failed', 'error', 'ok', 'cancelled', 'completed', 'pending'] as const
 export type BillingStatus = typeof statuses[number]
@@ -48,6 +48,9 @@ export function parseMagpieBilling(raw: unknown): BillingPage {
   if (!value || !status) return offline()
   const reason = reasons.find(reason => reason === value.reason)
   const quotas = Array.isArray(value.quotas) ? value.quotas.slice(0, 12).flatMap(quota) : []
+  if (reason === 'unrestricted' && (status !== 'unavailable' || !Array.isArray(value.quotas) ||
+      value.quotas.length || !Array.isArray(value.rows) || value.rows.length ||
+      value.hasMore !== false || value.summary !== undefined)) return offline()
   if (status !== 'available') return {...offline(reason), status, quotas}
   if(value.summary!==undefined) {
     const raw=object(value.summary)

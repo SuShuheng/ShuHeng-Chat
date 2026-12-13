@@ -84,25 +84,28 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
       const covered=Array.from(document.querySelectorAll('dialog[open], [role="dialog"]:not([hidden]), [role="menu"], [role="listbox"]'))
         .some(other=>!other.contains(element)&&other.getClientRects().length>0)
       if(covered || width<8 || height<8 || getComputedStyle(element).visibility==='hidden'){hide();return}
-      const handle=element.closest('#conversation-details')?.querySelector('[data-right-pane-grip]')
-      const bounds=handle?.getBoundingClientRect()
-      const gripHeight=Math.min(height,bounds?.height??0)
-      const grip=bounds&&bounds.width>0&&gripHeight>0 ? {
-        x:bounds.x,y:Math.max(y,Math.min(bounds.y,y+height-gripHeight)),width:bounds.width,height:gripHeight,
-        label:handle?.getAttribute('aria-label'),
-      }:null
-      const next=JSON.stringify([x,y,width,height,grip])
+      // Native always draws its own accessible handle at the left of its
+      // preview. Only forward the localized action, never CSS grip geometry.
+      const gripLabel=element.closest('#conversation-details')?.querySelector('[data-right-pane-grip]')?.getAttribute('aria-label')??'Back'
+      const next=JSON.stringify([x,y,width,height,gripLabel])
       if(next===last)return
       last=next
       const show=!shown
       shown=true
-      void sendNativeMessage(show ? {op:'codePreviewShow',id:preview.id,html:preview.code,x,y,width,height,grip} :
-        {op:'codePreviewMove',id:preview.id,x,y,width,height,grip}).then(result=>{
-          if(!disposed&&show){
+      void sendNativeMessage(show ? {op:'codePreviewShow',id:preview.id,html:preview.code,x,y,width,height,gripLabel} :
+        {op:'codePreviewMove',id:preview.id,x,y,width,height,gripLabel}).then(result=>{
+          if(disposed||!shown||last!==next)return
+          if(!show && result===false){
+            // The native surface can be discarded during rotation or a
+            // background transition. Recreate only a still-visible preview.
+            shown=false
+            last=''
+            schedule()
+          }else if(show){
             setFailure(result===true ? null : preview.id)
             if(result!==true){shown=false;last=''}
           }
-        }).catch(()=>{if(!disposed&&show){shown=false;last='';setFailure(preview.id)}})
+        }).catch(()=>{if(!disposed&&show&&last===next){shown=false;last='';setFailure(preview.id)}})
     }
     const schedule=()=>{if(!frame)frame=requestAnimationFrame(inspect)}
     const resize=new ResizeObserver(schedule)
@@ -111,9 +114,9 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
     // portal elements (settings/share menus) participate independently.
     const mutations=new MutationObserver(schedule)
     for(let parent:HTMLElement|null=element;parent;parent=parent.parentElement)
-      mutations.observe(parent,{attributes:true,attributeFilter:['class','style','hidden','aria-hidden']})
+      mutations.observe(parent,{attributes:true,attributeFilter:['class','style','hidden','aria-hidden','data-expanded-preview']})
     const portal=new MutationObserver(schedule)
-    portal.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open','hidden','aria-modal','role']})
+    portal.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open','hidden','aria-modal','aria-label','role']})
     const onVisibility=()=>{if(document.hidden)hide();else schedule()}
     document.addEventListener('visibilitychange',onVisibility)
     window.addEventListener('focus',schedule)

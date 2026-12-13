@@ -8,7 +8,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
     private weak var owner: WKWebView?
     private var container: UIView?
     private var preview: WKWebView?
-    private var gripView: UIVisualEffectView?
+    private var gripView: UIButton?
     private var requestID: String?
     private var source: String?
     private var generation = UUID()
@@ -77,70 +77,69 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         return true
     }
 
-    /// The HTML surface sits above the chat WKWebView. Mirror just the small
-    /// grip in UIKit so the page can fill the whole viewport behind its blur.
-    func placeGrip(_ rect: CGRect?, label: String) {
-        guard let container, let rect else { gripView?.isHidden = true; return }
-        let local = rect.offsetBy(dx: -container.frame.minX, dy: -container.frame.minY)
-        guard local.intersects(container.bounds) else { gripView?.isHidden = true; return }
-        let grip: UIVisualEffectView
-        if let existing = gripView { grip = existing }
-        else {
-            grip = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
-            grip.layer.cornerRadius = 13
-            grip.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
-            grip.clipsToBounds = true
-            let arrow = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .medium)))
-            arrow.tintColor = .secondaryLabel
-            arrow.contentMode = .center
-            arrow.frame = grip.contentView.bounds
-            arrow.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            grip.contentView.addSubview(arrow)
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(dragGrip(_:)))
-            pan.maximumNumberOfTouches = 1
-            grip.addGestureRecognizer(pan)
-            let tap = UIButton(type: .custom)
-            tap.frame = grip.contentView.bounds
-            tap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            tap.addTarget(self, action: #selector(activateGrip), for: .touchUpInside)
-            grip.contentView.addSubview(tap)
-            gripView = grip
-            container.addSubview(grip)
+    /// A sibling above the isolated renderer, independent of DOM layout timing,
+    /// CSS zoom, and the preview's coordinates. Do not put this inside HTML.
+    func placeGrip(label: String) {
+        guard let container else { return }
+        if let button = gripView {
+            button.accessibilityLabel = label
+            container.bringSubviewToFront(button)
+            return
         }
-        grip.contentView.subviews.compactMap { $0 as? UIButton }.first?.accessibilityLabel = label
-        grip.frame = local
-        grip.isHidden = false
-        container.bringSubviewToFront(grip)
+        let button = UIButton(type: .custom)
+        button.accessibilityLabel = label
+        button.accessibilityIdentifier = "html-preview-back"
+        button.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(button)
+        gripView = button
+
+        let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        glass.isUserInteractionEnabled = false
+        glass.layer.cornerRadius = 12
+        glass.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        glass.layer.borderWidth = 0.75
+        glass.layer.borderColor = UIColor(white: 0.53, alpha: 0.55).cgColor
+        glass.clipsToBounds = true
+        button.addSubview(glass)
+
+        let arrow = UIImageView(image: UIImage(systemName: "chevron.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)))
+        arrow.translatesAutoresizingMaskIntoConstraints = false
+        arrow.tintColor = .label
+        arrow.contentMode = .center
+        glass.contentView.addSubview(arrow)
+        let safe = container.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            button.leftAnchor.constraint(equalTo: safe.leftAnchor),
+            button.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 40),
+            button.heightAnchor.constraint(equalToConstant: 92),
+            glass.leftAnchor.constraint(equalTo: button.leftAnchor),
+            glass.widthAnchor.constraint(equalToConstant: 24),
+            glass.topAnchor.constraint(equalTo: button.topAnchor),
+            glass.bottomAnchor.constraint(equalTo: button.bottomAnchor),
+            arrow.centerXAnchor.constraint(equalTo: glass.contentView.centerXAnchor),
+            arrow.centerYAnchor.constraint(equalTo: glass.contentView.centerYAnchor)
+        ])
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(dragGrip(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        button.addGestureRecognizer(pan)
+        button.addTarget(self, action: #selector(activateGrip), for: .touchUpInside)
     }
 
     @objc private func activateGrip() {
         guard let owner, container?.isHidden == false else { return }
+        // Only the trusted app owns the full screen → preview → chat route.
         owner.evaluateJavaScript("document.querySelector('#conversation-details [data-right-pane-grip]')?.click()")
     }
 
     @objc private func dragGrip(_ gesture: UIPanGestureRecognizer) {
-        guard let owner, container?.isHidden == false else { return }
-        let phase: String
-        switch gesture.state {
-        case .began: phase = "begin"
-        case .changed: phase = "move"
-        case .ended: phase = "end"
-        case .cancelled, .failed: phase = "cancel"
-        default: return
-        }
+        guard gesture.state == .ended, let owner else { return }
         let motion = gesture.translation(in: owner)
-        guard motion.x.isFinite, motion.y.isFinite else { return }
-        // Send fixed gesture data to the trusted parent document, never to the HTML preview.
-        owner.callAsyncJavaScript(
-            """
-            document.querySelector('#conversation-details [data-right-pane-grip]')?.dispatchEvent(
-                new CustomEvent('shuheng-preview-grip', { detail: { phase, x, y } }))
-            """,
-            arguments: ["phase": phase, "x": motion.x, "y": motion.y], in: nil, in: .page,
-            completionHandler: nil
-        )
+        if motion.x > 48 && motion.x > abs(motion.y) * 1.55 { activateGrip() }
     }
-
     /// Retain the user's running preview while another pane or sheet is shown.
     func suspend() {
         container?.endEditing(true)
@@ -198,8 +197,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         web.navigationDelegate = self
         web.uiDelegate = self
         preview = web
-        container.addSubview(web)
-        if let gripView { container.bringSubviewToFront(gripView) }
+        container.insertSubview(web, at: 0)
         initialMainFrame = true
         initialSubframe = true
         web.loadHTMLString(Self.wrapper(for: html), baseURL: nil)
@@ -213,7 +211,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         label.textAlignment = .center
         label.numberOfLines = 2
         label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        container.addSubview(label)
+        container.insertSubview(label, at: 0)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

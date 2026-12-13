@@ -104,14 +104,24 @@ enum DeckMagpieBillingPayload {
     // A key without a budget may still be scoped by models or accounts.
     static func fallback(_ body: JSON, limit: JSON, period: String, quotas: [JSON]) -> JSON {
         let own = summary(body, period: period, quotas: quotas)
-        guard period == "all", own["reason"] as? String == "unscoped", reviewedGateway(body),
+        guard period == "all", reviewedGateway(body),
               boolean(limit["limited"]) == false, limit["heldTo"] == nil,
               limit["full"] == nil || boolean(limit["full"]) != nil,
               (body["limits"] as? [Any])?.isEmpty == true,
-              let usage = body["usage"] as? JSON, usage[period] == nil,
-              ["today", "7d", "30d"].allSatisfy({ summaryWindow(usage, $0) != nil || summaryWindow(usage, alias($0)) != nil })
+              let usage = body["usage"] as? JSON
         else { return own }
-        return unavailable("no-ledger")
+        // /magpie/limit fullCaller: an unrestricted key has no other holds,
+        // including inherited caps or expiration. Only assert this for the
+        // authenticated /me + the reviewed, explicit full caller wire shape.
+        let full = boolean(limit["full"]) == true && boolean(body["readOnly"]) == false &&
+            Set(limit.keys).isSubset(of: ["limited", "full", "key"]) && quotas.isEmpty
+        // A complete own-key aggregate is not a request ledger. For full
+        // callers the product shows VIP instead, but never on a malformed reply.
+        if usage[period] != nil {
+            return full && own["status"] as? String == "available" ? unavailable("unrestricted") : own
+        }
+        guard ["today", "7d", "30d"].allSatisfy({ summaryWindow(usage, $0) != nil || summaryWindow(usage, alias($0)) != nil }) else { return own }
+        return unavailable(full ? "unrestricted" : "no-ledger")
     }
 
     static func summary(_ body: JSON, period: String, quotas: [JSON]) -> JSON {

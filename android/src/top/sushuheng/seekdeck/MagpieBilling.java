@@ -97,16 +97,22 @@ final class MagpieBilling {
     // No budget does not imply no scope: a model/account hold is sufficient.
     static JSONObject fallback(JSONObject proof, JSONObject limit, String period, JSONArray quotas) throws Exception {
         JSONObject own = summary(proof, period, quotas);
-        if (!"all".equals(period) || !"unscoped".equals(own.optString("reason")) || !reviewedGateway(proof)
+        if (!"all".equals(period) || !reviewedGateway(proof)
             || !Boolean.FALSE.equals(limit.opt("limited")) || limit.has("heldTo")
             || (limit.has("full") && !(limit.opt("full") instanceof Boolean))
             || proof.getJSONArray("limits").length() != 0) return own;
         JSONObject usage = proof.getJSONObject("usage");
-        if (usage.has(period)) return own;
+        // fullCaller is explicit on /magpie/limit. Reject contradictory
+        // restrictions (including inherited caps and expiry), never infer it.
+        boolean full = Boolean.TRUE.equals(limit.opt("full")) && Boolean.FALSE.equals(proof.opt("readOnly"))
+            && limit.length() == (limit.has("key") ? 3 : 2) && quotas.length() == 0;
+        // A valid own-key aggregate still isn't a request ledger.
+        if (usage.has(period)) return full && "available".equals(own.optString("status"))
+            ? unavailable("unrestricted", quotas) : own;
         for (String key : new String[]{"today", "7d", "30d"}) {
             if (summaryWindow(usage, key) == null && summaryWindow(usage, alias(key)) == null) return own;
         }
-        return unavailable("no-ledger", quotas);
+        return unavailable(full ? "unrestricted" : "no-ledger", quotas);
     }
 
     static JSONObject summary(JSONObject proof, String period, JSONArray quotas) throws Exception {

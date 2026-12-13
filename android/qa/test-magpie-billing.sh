@@ -118,10 +118,18 @@ public class Test {
                             "callerKeyName","PRIVATE","providerAccount","MAIL","archive","https://private","rid","REQ","err","SECRET");
         JSONObject windows=obj("today",totals,"7d",totals,"30d",totals);
         JSONObject noLedger=request(obj("period","all"),200,full,null,"v0.1.5560",windows);
-        check(requests.size()==2&&noLedger.getString("reason").equals("no-ledger"));
+        check(requests.size()==2&&noLedger.getString("reason").equals("unrestricted"));
+        for(JSONObject other:new JSONObject[]{obj("limited",false),obj("limited",false,"full",false),
+                obj("limited",false,"full",true,"expires","future"), obj("limited",false,"full",true,"issuerLimits",a(totals))})
+            check(request(obj("period","all"),200,other,null,"v0.1.5560",windows).getString("reason").equals("no-ledger"));
+        check(MagpieBilling.fallback(obj("version","v0.1.5560","readOnly",true,"usage",windows,"limits",a()),
+                full,"all",a()).getString("reason").equals("no-ledger"));
         check(request(obj("period","all"),200,full,null,"dev",windows).getString("reason").equals("unscoped"));
         JSONObject allSummary=windows.put("all",totals);
-        check(request(obj("period","all"),200,full,null,"v0.1.5560",allSummary).getString("status").equals("available"));
+        check(request(obj("period","all"),200,full,null,"v0.1.5560",allSummary).getString("reason").equals("unrestricted"));
+        check(request(obj("period","all"),200,obj("limited",false),null,"v0.1.5560",allSummary).getString("status").equals("available"));
+        JSONObject malformedAll=new JSONObject(allSummary.toString()).put("all",obj("calls",-1));
+        check(request(obj("period","all"),200,full,null,"v0.1.5560",malformedAll).getString("reason").equals("unscoped"));
         check(request(obj("period","2026-12-07..2026-12-12"),200,full,null,"v0.1.5560",allSummary).getString("reason").equals("unscoped"));
         JSONObject noBudget=request(obj("period","all"),200,obj("limited",false,"heldTo",a("models")),ledger(row).put("period","all"));
         check(requests.size()==4&&noBudget.getJSONArray("rows").length()==1&&noBudget.getString("status").equals("available"));

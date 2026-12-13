@@ -49,6 +49,10 @@ const devices = [
           if(msg.op==='location')return{status:'denied'}
           if(msg.op==='magpieBillingRead'){
             const quotas=[{label:'day',unit:'USD',limit:15,remaining:10,usedPercent:33,resetAt:Date.parse('2026-12-13T00:00:00Z')}]
+            if(window.holdBilling){
+              const reason=await new Promise(resolve=>{window.releaseBilling=resolve})
+              if(reason)return {status:'unavailable',reason,rows:[],quotas:[],hasMore:false}
+            }
             if(window.noLedger)return {status:'unavailable',reason:'no-ledger',rows:[],quotas:[],hasMore:false}
             if(window.unknownScope)return {status:'unavailable',reason:'unscoped',rows:[],quotas:[],hasMore:false}
             if(themeDemo) {
@@ -107,6 +111,14 @@ const devices = [
         await page.getByRole(phone?'button':'tab',{name:'账单',exact:true}).click()
         return page.locator('[data-billing-settings]')
       }
+      if(themeDemo)await page.evaluate(()=>{
+        window.holdBilling=true
+        window.frames=[]
+        new MutationObserver(()=>{
+          const el=document.querySelector('.bill-sticker[data-state=loading] img:not([hidden])')
+          if(el&&window.frames.at(-1)?.url!==el.src)window.frames.push({url:el.src,at:performance.now()})
+        }).observe(document.documentElement,{attributes:true,attributeFilter:['hidden'],subtree:true,childList:true})
+      })
       const ui = await open()
       page.setDefaultTimeout(8000)
       if(themeDemo){
@@ -115,8 +127,9 @@ const devices = [
         const shot=async(name)=>{if(out)await page.screenshot({path:path.join(out,label+'-'+name+'.png')})}
         const otherThemeShot=async(name,locator)=>{
           if(!out)return
-          const other=scheme==='dark'?'light':'dark'
-          for(const target of [other,scheme]){
+          const active=await locator.evaluate(el=>getComputedStyle(el).colorScheme)
+          const other=active==='dark'?'light':'dark'
+          for(const target of [other,active]){
             await page.emulateMedia({colorScheme:target})
             await page.waitForFunction(([el,target])=>getComputedStyle(el).colorScheme===target,[await locator.elementHandle(),target])
             await page.waitForTimeout(280)
@@ -128,7 +141,39 @@ const devices = [
         const report=ui
         const stack=report.locator('.bill-stack')
         const month=report.locator('.bill-filter-trigger')
+        const loading=ui.locator('.bill-sticker[data-state=loading]')
+        const vip=ui.locator('.bill-sticker[data-state=vip]')
+        const release=reason=>page.evaluate(reason=>{
+          const done=window.releaseBilling
+          delete window.releaseBilling
+          done(reason)
+        },reason)
+        const ready=()=>page.waitForFunction(()=>!!window.releaseBilling)
+        const waitArtwork=()=>page.waitForFunction(()=>[...document.querySelectorAll('.bill-sticker img')].length>0&&
+          [...document.querySelectorAll('.bill-sticker img')].every(img=>img.complete&&img.naturalWidth>0&&new URL(img.src).origin===location.origin))
+        await ready()
+        await loading.waitFor()
+        await waitArtwork()
+        await page.getByText(/通过选中的 Magpie 网关联网搜索/).waitFor({state:'hidden'})
+        assert.equal(await ui.locator('.bill-kpis,.bill-assistance').count(),0)
+        await shot('Loading')
+        const at=await page.evaluate(()=>window.frames.length)
+        await page.waitForFunction(n=>window.frames.length>=n+1,at)
+        await shot('Loading-next')
+        const changes=await page.evaluate(()=>window.frames)
+        assert.ok(changes[0].url.endsWith('/resume-1.png')&&changes[1].url.endsWith('/resume-2.png'))
+        assert.ok(changes[1].at-changes[0].at>800&&changes[1].at-changes[0].at<1750,JSON.stringify(changes))
+        await page.emulateMedia({reducedMotion:'reduce'})
+        await page.waitForTimeout(100)
+        const frameCount=await page.evaluate(()=>window.frames.length)
+        await otherThemeShot('Loading',loading)
+        await page.waitForTimeout(1050)
+        assert.equal(await page.evaluate(()=>window.frames.length),frameCount)
+        await page.evaluate(()=>{window.holdBilling=false})
+        await release()
         await stack.waitFor()
+        assert.equal(await loading.count(),0)
+        await page.emulateMedia({reducedMotion:'no-preference'})
         const reveal=async locator=>{
           await locator.evaluate(el=>el.scrollIntoView({block:'start'}))
           await page.waitForTimeout(300)
@@ -246,6 +291,49 @@ const devices = [
         await page.evaluate(()=>{window.noLedger=false;window.unknownScope=true})
         await ui.locator('.bill-refresh').click()
         await ui.getByText(/无法确认账单仅属于当前密钥/).waitFor()
+        assert.equal(await vip.count(),0)
+        await page.evaluate(()=>{window.holdBilling=true;window.unknownScope=false})
+        const refresh=ui.locator('.bill-refresh')
+        await refresh.click()
+        await ready()
+        await loading.waitFor()
+        await release('unrestricted')
+        await vip.getByText('你是尊贵的VIP无限制用户！不需要账单！',{exact:true}).waitFor()
+        await waitArtwork()
+        assert.equal(await ui.locator('.bill-kpis,.bill-date-control,.bill-records,.bill-assistance').count(),0)
+        assert.equal(await loading.count(),0)
+        await shot('VIP')
+        await otherThemeShot('VIP',vip)
+        for(const reason of ['transient','forbidden','no-key','unscoped']){
+          await refresh.click()
+          await ready()
+          await loading.waitFor()
+          assert.equal(await vip.count(),0)
+          await release(reason)
+          await ui.locator('.bill-note[role=status]').filter({hasText:/\S/}).waitFor()
+          assert.equal(await loading.count()+await vip.count(),0)
+        }
+        await refresh.click()
+        await ready()
+        await page.evaluate(()=>{
+          window.resolveOld=window.releaseBilling
+          delete window.releaseBilling
+          window.seekDeckReceive({type:'status',status:{
+            ready:true,officialKeyReady:false,registry:true,epoch:'mock-current',mode:'custom',model:'magpie/primary',format:'completions',
+          }})
+        })
+        await ready()
+        await page.evaluate(()=>window.resolveOld('unrestricted'))
+        await release('forbidden')
+        await ui.getByText(/当前 Magpie 密钥无权读取/).waitFor()
+        assert.equal(await vip.count(),0)
+        await refresh.click()
+        await ready()
+        await loading.waitFor()
+        await page.locator('[data-glass-tab=chat]').click()
+        await loading.waitFor({state:'detached'})
+        await release('unrestricted')
+        assert.equal(await vip.count(),0)
         assert.deepEqual(errors,[])
         console.log('PASS billing appearance, calendar and both interactive charts: '+label)
         await page.close()

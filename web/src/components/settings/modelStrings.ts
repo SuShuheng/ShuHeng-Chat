@@ -5,7 +5,6 @@ const labels = {
   modelDefault: ['默认对话模型', '預設對話模型', 'Default conversation model'],
   modelDefaultNote: ['首次发送时锁定模型。修改默认模型仅影响新会话。', '首次傳送時鎖定模型。修改預設模型僅影響新對話。', 'The first message locks the model. Changing the default affects new conversations only.'],
   pageZoom: ['页面缩放', '頁面縮放', 'Page zoom'],
-  resetPageZoom: ['恢复默认', '恢復預設', 'Reset zoom'],
   appearanceSection: ['外观与语言', '外觀與語言', 'Appearance and language'],
   deviceSection: ['语音与位置', '語音與位置', 'Voice and location'],
   dataAccessSection: ['访问密钥', '存取金鑰', 'Access key'],

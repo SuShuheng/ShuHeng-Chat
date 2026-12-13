@@ -15,6 +15,36 @@ export function BillingSettings() {
   return <BillingView key={epoch ?? ''} epoch={epoch} locale={locale} />
 }
 
+// Keep status animation separate from billing reads: changing the sticker
+// never re-requests data, and replacing this component clears the interval.
+function BillingSticker({loading,label}:{loading:boolean;label:string}) {
+  const [frame,setFrame]=useState(0)
+  useEffect(()=>{
+    if(!loading)return
+    const motion=window.matchMedia('(prefers-reduced-motion: reduce)')
+    let timer:number|undefined
+    const sync=()=>{
+      window.clearInterval(timer)
+      if(!motion.matches&&!document.hidden)timer=window.setInterval(()=>setFrame(n=>(n+1)%4),1000)
+    }
+    sync()
+    motion.addEventListener('change',sync)
+    document.addEventListener('visibilitychange',sync)
+    return ()=>{
+      window.clearInterval(timer)
+      motion.removeEventListener('change',sync)
+      document.removeEventListener('visibilitychange',sync)
+    }
+  },[loading])
+  return <div className="bill-sticker" role="status" data-state={loading?'loading':'vip'}>
+    <div aria-hidden="true">
+      {(loading?[1,2,3,4]:[4]).map(n=><img key={n} width="148" height="148"
+        alt="" src={'./static/billing/resume-'+n+'.png'} hidden={loading&&n!==frame+1}/>)}
+    </div>
+    <span>{label}</span>
+  </div>
+}
+
 function BillingView({epoch, locale}: {epoch?:string; locale:keyof typeof billingStrings}) {
   const c = billingStrings[locale]
   const [period, setPeriod] = useState<BillingPeriod>('all')
@@ -58,15 +88,18 @@ function BillingView({epoch, locale}: {epoch?:string; locale:keyof typeof billin
     return ()=>{token.current++}
   // This component remounts for a changed native credential epoch.
   },[])
+  const vip=period==='all'&&!busy&&!home&&homeError?.status==='unavailable'&&homeError.reason==='unrestricted'
   const noLedger=period==='all'&&!busy&&!home&&homeError?.reason==='no-ledger'
   const emptyAll=!busy&&!homeError&&period==='all'&&!home?.quotas.length&&emptyBillingPeriod(home)
   return <div className="billing-settings" data-billing-settings>
     <div className="bill-toolbar">
       <span className="bill-app-badge" title={c.scope}><BillingGlyph name="wallet"/>Magpie</span>
-      {!noLedger&&<BillingDateFilter c={c} locale={locale} busy={busy} period={period} onChange={read} />}
+      {!vip&&!noLedger&&<BillingDateFilter c={c} locale={locale} busy={busy} period={period} onChange={read} />}
       <button className="bill-refresh" type="button" aria-label={c.refresh} title={c.refresh} disabled={busy} onClick={()=>void read(period)}><BillingGlyph name="refresh"/></button>
     </div>
-    {noLedger||emptyAll?<p role="status" className="bill-empty">{c.noLedger}</p>:<>
+    {busy&&!home?<BillingSticker key="waiting" loading label={c.loading}/>:
+      vip?<BillingSticker key="vip" loading={false} label={c.vip}/>:
+      noLedger||emptyAll?<p role="status" className="bill-empty">{c.noLedger}</p>:<>
     <div role="status" className="bill-note">
       {busy ? c.loading : homeError && (home ? c.keepPage : errorText(homeError))}
     </div>

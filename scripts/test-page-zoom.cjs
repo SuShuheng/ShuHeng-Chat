@@ -3,13 +3,25 @@ const assert = require('node:assert/strict')
 // Run from the existing glass fixture so Android selects, browser portals,
 // and a populated local conversation use the same app entry as the release.
 exports.testPageZoom = async ({page, platform, width, height, tab, shot}) => {
-  const slider = page.locator('#app-page-zoom')
+  const picker = page.locator('#app-page-zoom')
+  const android = platform === 'android'
+  const selected = () => android ? picker.locator('span').innerText() : picker.locator('option:checked').innerText()
+  const choose = async zoom => {
+    if (android) {
+      await picker.click()
+      await page.locator('[data-settings-picker]').waitFor()
+      await withinScreen('[data-settings-picker]')
+      await page.getByRole('option',{name:new RegExp('^'+zoom+'%')}).click()
+    } else await picker.selectOption(String(zoom))
+    await frame(zoom)
+    assert.equal(parseInt(await selected(),10),zoom)
+  }
   const general = async () => {
     await tab('settings')
     await page.locator('[data-section=general]').click()
     const panel = page.getByTestId('general-appearance')
     if (!await panel.evaluate(e => e.open)) await panel.locator('summary').click()
-    await slider.waitFor()
+    await picker.waitFor()
   }
   const withinScreen = async selector => {
     const box = await page.locator(selector).first().boundingBox()
@@ -28,15 +40,23 @@ exports.testPageZoom = async ({page, platform, width, height, tab, shot}) => {
     assert(facts.every((n,i) => Math.abs(n - expected[i]) < 1.2), JSON.stringify({facts,expected}))
   }
   await general()
-  assert.equal(await slider.inputValue(), '100')
-  if (platform === 'android') {
+  assert.equal(parseInt(await selected(),10),100)
+  assert.equal(await page.locator('[data-page-zoom-setting] input[type=range]').count(),0)
+  if (android) await picker.click()
+  const options = android ? page.getByRole('option') : picker.locator('option')
+  await options.first().waitFor({state:'attached'})
+  assert.deepEqual((await options.allTextContents()).map(s=>parseInt(s,10)),[70,80,90,100,110,120])
+  if (android) {
+    await shot('zoom-options')
+    await page.keyboard.press('Escape')
+    await page.locator('[data-settings-picker]').waitFor({state:'detached'})
+    assert.equal(parseInt(await selected(),10),100)
     await page.locator('#app-text-size').click()
     await page.getByRole('option',{name:'115%'}).click()
   } else await page.locator('#app-text-size').selectOption('115')
   const base = (await page.locator('.glass-crumb').boundingBox()).height
-  for (const [key, zoom] of [['Home',70], ['End',120]]) {
-    await slider.press(key)
-    await frame(zoom)
+  for (const zoom of [70,120]) {
+    await choose(zoom)
     assert.equal(await page.evaluate(() => localStorage.getItem('chat-demo:text-size')), '115')
     assert(Math.abs((await withinScreen('.glass-crumb')).height - base * zoom / 100) < 1)
     assert(await page.locator('[data-glass-controls]').evaluate(e=>e.scrollWidth <= e.clientWidth + 1))
@@ -88,18 +108,21 @@ exports.testPageZoom = async ({page, platform, width, height, tab, shot}) => {
     await spacer.evaluate(e=>e.remove())
     await general()
   }
-  await slider.evaluate(e => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'86.25')
-    e.dispatchEvent(new Event('input',{bubbles:true}))
-  })
-  await frame(86.25)
+  for (const zoom of [80,110,90]) await choose(zoom)
   await page.reload()
   await page.locator('[data-pane-frame]').waitFor()
-  await frame(86.25)
+  await frame(90)
   await general()
-  assert.equal(await slider.inputValue(),'86.25')
+  assert.equal(await selected(),'90%')
   await shot('appearance')
-  await page.locator('[data-page-zoom-setting] button').click()
-  await frame(100)
+  await choose(100)
+  assert.equal(await page.evaluate(() => localStorage.getItem('chat-demo:text-size')), '115')
+  // Each simulated device covers one previous value, including rounding ties.
+  const [old,expected] = width===320 ? ['bad',100] : width===360 ? ['123',100] :
+    width===834 ? ['95',100] : width===1024 ? ['114.99',110] : ['86.25',90]
+  await page.evaluate(raw => localStorage.setItem('chat-demo:page-zoom',raw),old)
+  await page.reload()
+  await page.locator('[data-pane-frame]').waitFor()
+  await frame(expected)
   assert.equal(await page.evaluate(() => localStorage.getItem('chat-demo:text-size')), '115')
 }

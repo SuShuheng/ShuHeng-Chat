@@ -23,11 +23,13 @@ export type TextSize = typeof textSizes[number]
 const parseTextSize = (value: unknown): TextSize =>
   textSizes.find(size => String(size) === String(value)) ?? 100
 
-export const minPageZoom = 70
-export const maxPageZoom = 120
-const parsePageZoom = (value: string | null) => {
-  const n = Number(value)
-  return Number.isFinite(n) && n >= minPageZoom && n <= maxPageZoom ? n : 100
+export const pageZoomSteps = [70, 80, 90, 100, 110, 120] as const
+type PageZoom = typeof pageZoomSteps[number]
+
+/** Snap legacy slider values to the nearest step; ties use the larger size. */
+const parsePageZoom = (value: number): PageZoom => {
+  if (!Number.isFinite(value) || value < pageZoomSteps[0] || value > pageZoomSteps[pageZoomSteps.length - 1]!) return 100
+  return pageZoomSteps.find(step => step === Math.round(value / 10) * 10) ?? 100
 }
 
 export type ThinkingDisplay = 'expanded' | 'collapsed'
@@ -39,7 +41,7 @@ type Settings = {
   localePreference: LocalePreference
   themePreference: ThemePreference
   textSize: TextSize
-  pageZoom: number
+  pageZoom: PageZoom
   location: UserLocation | null
   shareLocation: boolean
   ttsVoice: TtsVoice
@@ -120,6 +122,13 @@ const initialThemePreference = (): ThemePreference => {
 /** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 
+const initialPageZoom = (): PageZoom => {
+  const stored = read(KEYS.pageZoom)
+  const zoom = parsePageZoom(Number(stored))
+  if (stored !== null && stored !== String(zoom)) write(KEYS.pageZoom, String(zoom))
+  return zoom
+}
+
 const savedLocale = initialLocalePreference()
 export const useSettings = create<Settings>(() => ({
   apiKey: isNative ? null : read(KEYS.apiKey),
@@ -129,7 +138,7 @@ export const useSettings = create<Settings>(() => ({
   shareLocation: !isNative || read(KEYS.shareLocation) === 'true',
   themePreference: initialThemePreference(),
   textSize: parseTextSize(read(KEYS.textSize)),
-  pageZoom: parsePageZoom(read(KEYS.pageZoom)),
+  pageZoom: initialPageZoom(),
   ttsVoice: initialTtsVoice(),
   thinking: read(KEYS.thinking) === 'true',
   thinkingDisplay: read(KEYS.thinkingDisplay) === 'collapsed' ? 'collapsed' : 'expanded',
@@ -174,7 +183,7 @@ export const setTextSize = (value: number) => {
 export const pageZoomRatio = () => useSettings.getState().pageZoom / 100
 
 export const setPageZoom = (value: number) => {
-  const pageZoom = parsePageZoom(String(value))
+  const pageZoom = parsePageZoom(value)
   write(KEYS.pageZoom, String(pageZoom))
   useSettings.setState({ pageZoom })
 }

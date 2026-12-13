@@ -35,8 +35,7 @@ import {
   setThemePreference,
   setTextSize,
   setPageZoom,
-  minPageZoom,
-  maxPageZoom,
+  pageZoomSteps,
   textSizes,
   setTtsVoice,
   useSettings,
@@ -500,26 +499,41 @@ const ImportConfirm = ({
   )
 }
 
+const PercentSelect = ({id, label, value, options, onChange, hint}: {
+  id: string
+  label: string
+  value: number
+  options: readonly number[]
+  onChange: (value: number) => void
+  hint?: string
+}) => {
+  const t = useTranslate()
+  return (
+    <>
+      <label className={styles.textSizeLabel} htmlFor={id}>{label}</label>
+      <SettingsSelect
+        id={id}
+        className={styles.textSizeSelect}
+        value={value}
+        aria-describedby={hint ? id + '-hint' : undefined}
+        onValueChange={picked => onChange(Number(picked))}
+      >
+        {options.map(size => (
+          <option key={size} value={size}>{size === 100 ? t('settingsTextSizeDefault') : size + '%'}</option>
+        ))}
+      </SettingsSelect>
+      {hint && <div id={id + '-hint'} className={styles.description}>{hint}</div>}
+    </>
+  )
+}
+
 const PageZoomSetting = () => {
   const tm = useModelText()
   const zoom = useSettings(state => state.pageZoom)
-  const percent = Number(zoom.toFixed(1)) + '%'
   return (
     <div className={styles.cell} data-page-zoom-setting>
-      <div className="page-zoom-heading">
-        <label htmlFor="app-page-zoom">{tm('pageZoom')}</label>
-        <output htmlFor="app-page-zoom">{percent}</output>
-        <button type="button" disabled={zoom === 100} onClick={() => setPageZoom(100)}>
-          {tm('resetPageZoom')}
-        </button>
-      </div>
-      <div className="page-zoom-track">
-        <span aria-hidden="true">{minPageZoom}%</span>
-        <input id="app-page-zoom" type="range" min={minPageZoom} max={maxPageZoom} step="any"
-          value={zoom} aria-valuetext={percent}
-          onChange={event => setPageZoom(event.currentTarget.valueAsNumber)} />
-        <span aria-hidden="true">{maxPageZoom}%</span>
-      </div>
+      <PercentSelect id="app-page-zoom" label={tm('pageZoom')} value={zoom}
+        options={pageZoomSteps} onChange={setPageZoom} />
     </div>
   )
 }
@@ -529,19 +543,8 @@ const TextSizeSetting = () => {
   const textSize = useSettings(state => state.textSize)
   return (
     <div className={styles.cell} data-text-size-setting>
-      <label className={styles.textSizeLabel} htmlFor="app-text-size">{t('settingsTextSize')}</label>
-      <SettingsSelect
-        id="app-text-size"
-        className={styles.textSizeSelect}
-        value={textSize}
-        aria-describedby="app-text-size-hint"
-        onValueChange={picked => setTextSize(Number(picked))}
-      >
-        {textSizes.map(size => (
-          <option key={size} value={size}>{size === 100 ? t('settingsTextSizeDefault') : size + '%'}</option>
-        ))}
-      </SettingsSelect>
-      <div id="app-text-size-hint" className={styles.description}>{t('settingsTextSizeHint')}</div>
+      <PercentSelect id="app-text-size" label={t('settingsTextSize')} value={textSize}
+        options={textSizes} onChange={setTextSize} hint={t('settingsTextSizeHint')} />
     </div>
   )
 }

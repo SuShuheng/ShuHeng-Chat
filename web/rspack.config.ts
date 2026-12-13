@@ -83,6 +83,12 @@ export const createConfig = ({
     new rspack.DefinePlugin({ __API_ORIGIN__: JSON.stringify(apiOrigin) }),
     new rspack.CopyRspackPlugin({
       patterns: [
+        // Same four local illustrations used by the native resume overlay.
+        ...[1,2,3,4].map(i => ({
+          from: path.resolve(root, '../ios/Sources/SeekDeck/ResumeStickers/resume-' + i + '.png'),
+          to: 'static/billing/resume-' + i + '.png',
+          toType: 'file' as const,
+        })),
         { from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' },
         { from: path.resolve(root, 'src/components/code/preview-fit.txt'), to: 'preview-fit.txt', toType: 'file' },
       ],

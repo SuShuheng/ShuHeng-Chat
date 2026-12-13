@@ -26,7 +26,9 @@ public final class MainActivity extends Activity {
     static final String HOST="appassets.androidplatform.net", ORIGIN="https://"+HOST, PAGE=ORIGIN+"/index.html";
     FrameLayout root;
     WebView web,preview;
-    TextView previewGrip;
+    FrameLayout previewSurface;
+    ImageButton previewGrip;
+    android.graphics.drawable.GradientDrawable gripMaterial;
     LaunchOverlay launch;
     boolean webPainted, pageCommitted, pageFailed, returning, needsResumeProbe;
     long paintTicket;
@@ -423,6 +425,7 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(backgroundColor(preference));
         launch.colors(dark);
         if(web!=null)web.setBackgroundColor(backgroundColor(preference));
+        tintGrip(preference);
         if(Build.VERSION.SDK_INT>=30){
             WindowInsetsController i=getWindow().getInsetsController();
             if(i!=null){int mask=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;i.setSystemBarsAppearance(dark?0:mask,mask);}
@@ -463,8 +466,14 @@ public final class MainActivity extends Activity {
     }
     private void open(Uri uri){try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(ActivityNotFoundException ignored){}}
     private void removePreview(){
-        if(previewGrip!=null){root.removeView(previewGrip);previewGrip=null;}
-        if(preview!=null){root.removeView(preview);preview.destroy();preview=null;previewId=null;}
+        if(previewSurface!=null){
+            root.removeView(previewSurface);
+            previewSurface.removeAllViews();
+            previewSurface=null;
+            previewGrip=null;
+            gripMaterial=null;
+        }
+        if(preview!=null){preview.destroy();preview=null;previewId=null;}
     }
     private String previewLayout(){
         try(BufferedReader reader=new BufferedReader(new InputStreamReader(getAssets().open("preview-fit.txt"),StandardCharsets.UTF_8))){
@@ -474,27 +483,32 @@ public final class MainActivity extends Activity {
             return html.toString();
         }catch(IOException missing){return "";}
     }
-    // The preview is an isolated sibling WebView, so a DOM overlay in the
-    // underlying chat cannot receive touches. Mirror ONLY the trusted grip.
-    private void placeGrip(JSONObject g,FrameLayout.LayoutParams frame,float d){
-        if(previewGrip!=null)previewGrip.setVisibility(View.GONE);
-        if(g==null)return;
-        int x=Math.round((float)g.optDouble("x",-1)*d),y=Math.round((float)g.optDouble("y",-1)*d);
-        int w=Math.round((float)g.optDouble("width",0)*d),h=Math.round((float)g.optDouble("height",0)*d);
-        if(w<=0||h<=0||w>28*d||h>100*d||Math.abs((long)x-frame.leftMargin)>32*d||
-           y<frame.topMargin||y+(long)h>frame.topMargin+frame.height+1)return;
+    private void tintGrip(String preference){
+        if(previewGrip==null||gripMaterial==null)return;
+        boolean dark=darkMode(preference);
+        gripMaterial.setColor(dark?0xe6363841:0xe6f1f3f7);
+        previewGrip.setColorFilter(dark?Color.WHITE:0xff20232c);
+    }
+    // The renderer is an isolated WebView. Its trusted sibling is always on
+    // top and anchored in native dp, even before the DOM grip has been measured.
+    private void placeGrip(String label,float d){
         if(previewGrip==null){
-            TextView button=new TextView(this);
+            ImageButton button=new ImageButton(this);
             previewGrip=button;
-            button.setText("›");button.setTextSize(20);button.setTextColor(0xff343640);
-            button.setGravity(Gravity.CENTER);button.setFocusable(true);
+            button.setImageResource(R.drawable.preview_chevron);
+            button.setScaleType(ImageView.ScaleType.CENTER);
+            button.setFocusable(true);
+            int inset=Math.round(16*d);
             android.graphics.drawable.GradientDrawable surface=new android.graphics.drawable.GradientDrawable();
-            float r=13*d;
+            float r=12*d;
             surface.setCornerRadii(new float[]{0,0,r,r,r,r,0,0});
-            surface.setColor(0xb0edf0f5);surface.setStroke(1,0x8cffffff);
-            button.setBackground(surface);
+            gripMaterial=surface;
+            surface.setStroke(Math.max(1,Math.round(d*.75f)),0x99909098);
+            tintGrip(vault.preferences.getString("appearance","system"));
+            button.setBackground(new android.graphics.drawable.InsetDrawable(surface,0,0,inset,0));
+            button.setPadding(0,0,inset,0);
             button.setOnClickListener(v->{
-                if(v==previewGrip&&v.getVisibility()==View.VISIBLE)
+                if(v==previewGrip&&v.isShown())
                     web.evaluateJavascript("document.querySelector('#conversation-details [data-right-pane-grip]')?.click()",null);
             });
             button.setOnTouchListener(new View.OnTouchListener(){
@@ -514,13 +528,15 @@ public final class MainActivity extends Activity {
                     return true;
                 }
             });
-            root.addView(button);
+            // Root already applies display cutout and IME insets. Do not add
+            // a second inset; align the grip with the actual visible child.
+            int w=Math.round(40*d),h=Math.round(92*d);
+            previewSurface.addView(button,new FrameLayout.LayoutParams(w,h,Gravity.LEFT|Gravity.CENTER_VERTICAL));
+            if(Build.VERSION.SDK_INT>=29)
+                button.setSystemGestureExclusionRects(Collections.singletonList(new android.graphics.Rect(0,0,w,h)));
         }
-        previewGrip.setContentDescription(g.optString("label","Back"));
-        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);lp.leftMargin=x;lp.topMargin=y;
-        previewGrip.setLayoutParams(lp);previewGrip.setVisibility(View.VISIBLE);
-        if(Build.VERSION.SDK_INT>=29)
-            previewGrip.setSystemGestureExclusionRects(Collections.singletonList(new android.graphics.Rect(0,0,w,h)));
+        previewGrip.setContentDescription(label);
+        previewGrip.bringToFront();
     }
     private boolean placePreview(JSONObject q,boolean show){
         String id=q.optString("id");if(!id.matches("[a-zA-Z0-9._-]{1,96}"))return false;
@@ -533,14 +549,17 @@ public final class MainActivity extends Activity {
             String html=q.optString("html");if(html.isEmpty()||html.length()>750000)return false;
             removePreview();preview=new WebView(this);settings(preview);preview.getSettings().setBlockNetworkLoads(true);
             preview.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest request){return true;}});
-            previewId=id;root.addView(preview);
+            previewId=id;
+            previewSurface=new FrameLayout(this);
+            previewSurface.addView(preview,new FrameLayout.LayoutParams(-1,-1));
+            root.addView(previewSurface);
             if(launch.getVisibility()==View.VISIBLE)launch.bringToFront();
             preview.loadDataWithBaseURL("https://preview.invalid/",
                 "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:\">"+previewLayout()+html,"text/html","UTF-8",null);
         }
         if(preview==null||!id.equals(previewId))return false;
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);lp.leftMargin=x;lp.topMargin=y;
-        preview.setLayoutParams(lp);placeGrip(q.optJSONObject("grip"),lp,d);return true;
+        previewSurface.setLayoutParams(lp);placeGrip(q.optString("gripLabel","Back"),d);return true;
     }
     File pendingInstall;
     void install(File f){

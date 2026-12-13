@@ -90,6 +90,11 @@ const server = http.createServer((req,res) => {
           if(msg.op==='status') return{ready:true,officialKeyReady:true,mode:'official',format:'messages',model:'deepseek-flash',epoch:'test'}
           if(msg.op.startsWith('codePreview')){
             window.previewWire.push(msg)
+            if(msg.op==='codePreviewMove' && window.dropNativeSurface){
+              window.dropNativeSurface=false
+              document.querySelector('[data-native-facsimile]')?.remove()
+              return false
+            }
             // Mirror the native child frame using this test's local fixture,
             // never a bridge or a same-origin permission in the frame.
             if(msg.op==='codePreviewShow'){
@@ -151,8 +156,8 @@ const server = http.createServer((req,res) => {
       assert.match(nativeRect.html,/武汉 · 未来七天/)
       assert(nativeRect.x<=1 && nativeRect.y>=60 && nativeRect.width>=device.width-1,
         'the HTML preview fills the full width instead of reserving a grip column')
-      assert(nativeRect.grip && nativeRect.grip.x<2 && nativeRect.grip.width<=24 &&
-        nativeRect.grip.y>nativeRect.y,'native grip lies over the preview within its full-width bounds')
+      assert.equal(nativeRect.gripLabel,'返回对话')
+      assert(!('grip' in nativeRect),'native visibility must not depend on DOM geometry')
       assert.equal(await preview.getAttribute('aria-selected'),'true')
       assert.equal(await tree.count(),1)
       assert.equal((await panel.boundingBox()).width,device.width)
@@ -183,7 +188,7 @@ const server = http.createServer((req,res) => {
         assert.equal(await dock.count(),0)
         assert.equal(await panel.locator('header:visible').count(),0)
         assert.equal(await gripButton.getAttribute('aria-label'),'退出全屏')
-        assert.equal((await latest()).grip.label,'退出全屏')
+        assert.equal((await latest()).gripLabel,'退出全屏')
         const rect=await page.locator('[data-native-facsimile]').boundingBox()
         assert(Math.abs(rect.width-w)<1&&Math.abs(rect.height-h)<1,JSON.stringify(rect))
       }
@@ -197,7 +202,7 @@ const server = http.createServer((req,res) => {
         await expand.waitFor()
         await page.waitForFunction(()=>{
           const r=window.previewWire.filter(msg=>msg.op==='codePreviewMove'||msg.op==='codePreviewShow').at(-1)
-          return r?.y>60&&r?.grip?.label==='返回对话'
+          return r?.y>60&&r?.gripLabel==='返回对话'
         })
         assert.equal(await preview.getAttribute('aria-selected'),'true')
       }
@@ -221,8 +226,13 @@ const server = http.createServer((req,res) => {
       await page.waitForFunction(()=>window.previewWire.at(-1).op==='codePreviewHide')
       await page.evaluate(()=>document.querySelector('#test-dialog').close())
       await page.waitForFunction(()=>window.previewWire.at(-1).op==='codePreviewShow')
-      await page.evaluate(()=>document.querySelector('#test-dialog').remove())
+      await page.evaluate(()=>{
+        document.querySelector('#test-dialog').remove()
+        window.dropNativeSurface=true
+      })
       await page.keyboard.press('Escape')
+      await page.waitForFunction(()=>window.previewWire.at(-1).op==='codePreviewShow'&&window.previewWire.at(-1).gripLabel==='返回对话')
+      await nativeFrame.locator('main').waitFor()
       await restore()
       await expand.click()
       await fullSize(device.width,device.height)
@@ -247,8 +257,7 @@ const server = http.createServer((req,res) => {
         await page.evaluate(z=>document.querySelector('.glass-app').style.setProperty('--app-page-zoom',z),zoom)
         await page.waitForTimeout(120)
         await fullSize(device.width,device.height)
-        const grip=(await latest()).grip
-        assert(grip.width<=28&&grip.height<=100)
+        assert(!('grip' in await latest()),'native handle cannot be rejected due to zoom or clipped coordinates')
       }
       assert.equal(await back(),true)
       await restore()

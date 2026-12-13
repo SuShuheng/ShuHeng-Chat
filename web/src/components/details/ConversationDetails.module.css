@@ -145,18 +145,18 @@
 .panel[data-expanded-preview] { padding:0; }
 .grip {
   padding:0; border:0; box-sizing:border-box;
-  position: absolute; z-index: 3; left: 0; width: calc(20px / var(--app-page-zoom,1));
+  position: absolute; z-index: 3; left: var(--app-safe-left, 0px); width: calc(24px / var(--app-page-zoom,1));
   top: 50%; transform: translateY(-50%); height: calc(92px / var(--app-page-zoom,1));
   border-radius: 0 13px 13px 0; display: grid; place-items: center;
   background: color-mix(in srgb, var(--dsw-alias-bg-base) 69%, transparent);
   -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-  box-shadow: 1px 0 10px rgba(34, 50, 75, .12);
+  box-shadow: inset 0 0 0 1px rgba(125, 125, 135, .45),1px 0 10px rgba(34, 50, 75, .12);
   touch-action: none; cursor: ew-resize;
 }
 .grip:focus-visible { outline: 2px solid var(--glass-focus); outline-offset:-2px; }
 .grip span {
-  width: 6px; height: 6px; margin-left: -2px; transform: rotate(45deg);
-  border: solid var(--dsw-alias-label-secondary); border-width: 1.5px 1.5px 0 0;
+  width: 8px; height: 8px; margin-left: -2px; transform: rotate(45deg);
+  border: solid var(--dsw-alias-label-primary); border-width: 2.25px 2.25px 0 0;
 }
 
 /* Keep a horizontal drag in a scrolled source/preview from chaining to
