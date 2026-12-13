@@ -176,12 +176,10 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
     streaming && latestWork?.kind==='web' && !latestWork.answer
       ? latestWork.call.input.action==='search' ? t.liveSearch : t.liveBrowse
       : undefined
-  const liveThought = latestWork?.kind==='think' && latestWork.step.blocks.at(-1)?.endedAt===undefined &&
-    latestWork.step.blocks.at(-1)?.elapsedSeconds===undefined
   return <ReplyArea unified message={message} view={view}
     streaming={streaming || pendingImage} hasResponse={hasResponse && !pendingImage &&
       !(message.responses && streaming && (message.responseStatusActive || liveStatus))}
-    liveStatus={liveStatus} showThoughtPreview={liveThought}>
+    liveStatus={liveStatus}>
     <div className="turn-trace turn-trace-inner" data-turn-trace>{assembled}</div>
   </ReplyArea>
 }

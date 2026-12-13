@@ -119,7 +119,7 @@ public class Test {
         JSONObject unknown=new JSONObject(row.toString()).put("priced",false).put("cache_unknown",true);
         JSONObject malformed=new JSONObject(row.toString()).put("model","https://private.example");
         JSONObject out=request(q,200,held,ledger(row,unknown,malformed));
-        check(requests.get(2).equals("https://mock.invalid/v1/magpie/usage/requests?period=today&offset=0&limit=25"));
+        check(requests.get(2).equals("https://mock.invalid/v1/magpie/usage/requests?period=today&offset=0&limit=500"));
         JSONObject week=request(obj("period","7d"),200,held,ledger(row).put("period","week"));
         check(week.getString("status").equals("available")&&requests.get(2).contains("period=week&"));
         JSONObject month=request(obj("period","30d"),200,held,ledger(row).put("period","month"));
@@ -160,14 +160,23 @@ public class Test {
         JSONObject wrong=new JSONObject(row.toString()).put("callerKeyId","OTHER");
         check(request(q,200,held,ledger(row,wrong)).getString("reason").equals("unscoped"));
         check(request(q,200,held,ledger(row).put("callerKeys",a(obj("callerKeyId","OWN123"),obj("callerKeyId","OTHER")))).getJSONArray("rows").length()==0);
-        Object[] pageRows=new Object[25];
+        Object[] pageRows=new Object[500];
         java.util.Arrays.fill(pageRows,row);
-        pageRows[24]=malformed;
-        JSONObject page=MagpieBilling.page(obj("period","today","offset",0,"total",51,"rows",a(pageRows)),"today",0,a());
-        check(page.getBoolean("hasMore")&&page.getInt("nextOffset")==25&&page.getBoolean("partial"));
-        java.util.Arrays.fill(pageRows,row);
+        pageRows[499]=malformed;
+        JSONObject page=MagpieBilling.page(obj("period","today","offset",0,"total",501,"rows",a(pageRows)),"today",0,a());
+        check(page.getBoolean("hasMore")&&!page.has("nextOffset")&&page.getBoolean("partial"));
         page=MagpieBilling.page(obj("period","today","offset",975,"total",1010,"rows",a(pageRows)),"today",975,a());
-        check(!page.getBoolean("hasMore")&&!page.has("nextOffset")&&page.getBoolean("partial"));
+        check(page.getString("status").equals("unavailable"));
+        requests.clear();responses.clear();
+        responses.add(new FakeConnection(200,held.toString()));
+        responses.add(new FakeConnection(200,obj("version","v0.1.5560","readOnly",false,"usage",obj(),"limits",a()).toString()));
+        responses.add(new FakeConnection(200,new String(new char[4_000_001])));
+        responses.add(new FakeConnection(200,obj("period","today","offset",0,"total",501,
+            "rows",a(java.util.Arrays.copyOf(pageRows,100))).toString()));
+        responses.add(new FakeConnection(200,held.toString()));
+        JSONObject reduced=MagpieBilling.read(new Vault(),q,0);
+        check(reduced.getJSONArray("rows").length()==100&&reduced.getBoolean("partial")&&!reduced.has("nextOffset"));
+        check(requests.get(2).endsWith("&offset=0&limit=500")&&requests.get(3).endsWith("&offset=0&limit=100"));
         // Mutation DURING the last request must suppress both successful rows
         // and earlier quotas retained by final request failures. Third case is ABA.
         for(int mode=0;mode<3;mode++){

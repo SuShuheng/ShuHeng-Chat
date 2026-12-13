@@ -74,7 +74,9 @@ const server=http.createServer(async (req,res)=>{
      case 'chatSyncObjectName':result='obj-'+journalTag('obj',Buffer.from(r.body,'base64'));break
      case 'chatSyncGet':
       assert.notEqual(name,'state.json');assert.equal(etag,undefined)
-      result=store.files.has(name)?{code:200,body:open(name,store.files.get(name)).toString('base64')}:{code:404}
+      if(!store.files.has(name))result={code:404}
+      else try{result={code:200,body:open(name,store.files.get(name)).toString('base64')}}
+      catch(error){if(!name.startsWith('evt-'))throw error;result={code:200,eventCorrupt:true}}
       break
      case 'chatSyncPut':{
       assert.notEqual(name,'state.json');assert.equal(etag,undefined)
@@ -357,6 +359,67 @@ const evolve=(base,suffix)=>{
    await Promise.all([a.reload(),b.reload()])
    await new Promise(r=>setTimeout(r,250))
    assert.equal(journals.get(provider).writes,3,'remote fork must not republish on reload')
+   if(provider==='fnos'){
+    const store=journals.get(provider)
+    const addEvent=(chat,parents,ref,damaged=false)=>{
+     const bytes=Buffer.from(JSON.stringify({chat,parents:parents.slice().sort(),ref}))
+     const id='evt-'+journalTag('evt',bytes)
+     const encrypted=seal(id,bytes)
+     store.files.set(id,damaged?Buffer.alloc(32):encrypted)
+     return {id,encrypted}
+    }
+    const addHealthy=id=>{
+     const session=initial(id)
+     session.messages[0].files=[]
+     const bytes=Buffer.from(JSON.stringify({version:1,session,files:{}}))
+     const name='obj-'+journalTag('obj',bytes)
+     store.files.set(name,seal(name,bytes))
+     return addEvent(id,[],name)
+    }
+    // The damaged parent is attributed only by the authenticated child.
+    const topicHead=[...store.files.keys()].find(id=>id.startsWith('evt-'))
+    const damaged=addEvent('topic',[topicHead],'obj-'+'d'.repeat(64),true)
+    const deletion=addEvent('topic',[damaged.id],'deleted')
+    addHealthy('healthy-inbound')
+    const local=initial('healthy-outbound')
+    await seed(a,local,false,true)
+    await a.reload()
+    await until(async()=>(await read(a,'sessions')).some(row=>row.id==='healthy-inbound'))
+    await until(()=>store.writes===4)
+    await openForm(a)
+    await a.getByText('部分同步',{exact:true}).first().waitFor()
+    const kept=(await read(a,'sessions')).find(row=>row.id==='topic')
+    assert(kept,'an incomplete tombstone must not delete local chat')
+    assert.equal(kept.messages.at(-1).id,av.find(row=>row[0]==='topic')[1])
+    const unknown=addEvent('unknown',[],'obj-'+'e'.repeat(64),true)
+    addHealthy('healthy-after-unknown')
+    const notSent=initial('paused-outbound')
+    await seed(a,notSent,false,true)
+    await a.reload()
+    await until(async()=>(await read(a,'sessions')).some(row=>row.id==='healthy-after-unknown'))
+    await openForm(a)
+    await a.getByText('部分同步',{exact:true}).first().waitFor()
+    assert.equal(store.writes,4,'unknown corruption permits healthy imports but no remote writes')
+    // Remove the unclassified fixture from the server and restart the peer.
+    // It still joins with an explicitly labeled partial remote count.
+    store.files.delete(unknown.id)
+    const newPeer=await device('v2-fnos-join',390,844,phoneUA)
+    await openForm(newPeer)
+    await newPeer.getByRole('switch',{name:'WebDAV 实时数据同步',exact:true}).check()
+    await newPeer.getByLabel('WebDAV 地址（HTTP / HTTPS）').fill('https://fixture.example.test/dav/')
+    await newPeer.getByLabel('恢复密码（独立于 WebDAV 密码）').fill(recoveryFixture)
+    await newPeer.getByRole('button',{name:'连接',exact:true}).click()
+    await newPeer.getByText(/有变更尚未完整可见/).waitFor()
+    await newPeer.getByRole('button',{name:'启用并合并',exact:true}).click()
+    await until(async()=>(await read(newPeer,'sessions')).some(row=>row.id==='healthy-inbound'))
+    assert(!(await read(newPeer,'sessions')).some(row=>row.id==='topic'))
+    await newPeer.getByText('部分同步',{exact:true}).first().waitFor()
+    store.files.set(damaged.id,damaged.encrypted)
+    await a.reload()
+    await until(async()=>(await read(a,'syncBases')).some(row=>row.id==='topic'&&row.remote===deletion.id))
+    assert(!(await read(a,'sessions')).some(row=>row.id==='topic'))
+    await newPeer.close()
+   }
    await a.close();await b.close()
    console.log('Journal '+provider+' fixture: create, join, encrypted attachments, concurrent convergence; no state overwrite')
   }

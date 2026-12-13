@@ -41,6 +41,20 @@ import Foundation
         catch DeckUpdateError.catalog {}
         do { _ = try select([newer, row("0.1.7", "10", sha: String(repeating: "b", count: 64))]); fatalError("ambiguous version") }
         catch DeckUpdateError.catalog {}
+        func selectApps(_ apps: [Any]) throws -> DeckUpdateCatalog.Candidates {
+            let data = try JSONSerialization.data(withJSONObject: ["apps": apps])
+            return try DeckUpdateCatalog.select(data, installed: DeckUpdateVersion("0.1.7")!,
+                build: DeckUpdateVersion("9")!, os: DeckUpdateVersion("17.5")!)
+        }
+        let validApp: [String: Any] = ["bundleIdentifier": DeckUpdateCatalog.appID, "versions": [newer]]
+        let malformedOther: [String: Any] = ["bundleIdentifier": "another.app", "versions": "not an array"]
+        let malformedTarget: [String: Any] = ["bundleIdentifier": DeckUpdateCatalog.appID, "versions": "not an array"]
+        let mixedApps = try selectApps([NSNull(), 7, ["bundleIdentifier": 7], malformedOther, validApp])
+        precondition(mixedApps.newer?.buildVersion == "10")
+        do { _ = try selectApps([malformedOther, malformedTarget]); fatalError("accepted malformed target") }
+        catch DeckUpdateError.catalog {}
+        do { _ = try selectApps([validApp, malformedTarget]); fatalError("accepted malformed duplicate target") }
+        catch DeckUpdateError.catalog {}
         func initial(_ suffix: String) -> Bool {
             DeckUpdateCatalog.validInitialIPA(URL(string: "https://cnb.cool/sushuheng.top/pan/-/releases/download/ipa-app/" + suffix)!)
         }

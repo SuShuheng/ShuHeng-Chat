@@ -16,6 +16,7 @@ import {
 } from '../base/icons.js'
 import { useSettings } from '../../services/settings.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
+import { processSeconds } from '../../services/chat/processDuration.js'
 import {
   getAreaTitle,
   getTotalThinkingSeconds,
@@ -71,7 +72,6 @@ export const ReplyArea = memo(function ReplyArea({
   unified = false,
   nested = false,
   liveStatus,
-  showThoughtPreview = true,
   children,
 }: {
   message: AssistantMessage
@@ -81,7 +81,6 @@ export const ReplyArea = memo(function ReplyArea({
   unified?: boolean
   nested?: boolean
   liveStatus?: string
-  showThoughtPreview?: boolean
   children?: ReactNode
 }) {
   const t = useTranslate()
@@ -102,13 +101,16 @@ export const ReplyArea = memo(function ReplyArea({
   // arrived yet. A newly started reasoning block can open it again.
   const running = unified ? streaming && !hasResponse :
     Boolean(thinking && streaming && (thoughtRunning || (!hasResponse && !thoughtEnded)))
+  // Responses only exposes its public summary. Never use raw Responses
+  // reasoning as a fallback, even for a legacy/imported message.
   const publicStatus = unified && message.responses ? message.responseSummary : undefined
-  const expandable = Boolean(children || view.steps.length)
+  const summaryOnly = Boolean(publicStatus && !children && view.steps.length === 0)
+  const expandable = Boolean(children || view.steps.length || summaryOnly)
   const defaultOpen = running && (nested || thinkingDisplay === 'expanded') && (!message.responses || expandable)
-  const [expansion, setExpansion] = useState({ running, open: defaultOpen })
-  const open = expansion.running === running ? expansion.open : defaultOpen
-  if (expansion.running !== running) setExpansion({ running, open: defaultOpen })
-  useTicker(running && !open, 1000)
+  const [expansion, setExpansion] = useState<{running:boolean; open:boolean}>()
+  const open = expansion?.running === running ? expansion.open : defaultOpen
+  if (expansion && expansion.running !== running) setExpansion(undefined)
+  useTicker(running && (unified || !open), 1000)
   const followRef = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     const scroller = scrollRef.current
@@ -123,13 +125,11 @@ export const ReplyArea = memo(function ReplyArea({
   useLayoutEffect(() => { followRef.current?.() }, [view.steps, children])
   if (!children && view.steps.length === 0 && !publicStatus && !((message.thinking || message.responses) && streaming)) return null
   const now = Date.now()
+  const processCount = unified ? running ? processSeconds(message.createdAt,now) : message.processElapsedSeconds : undefined
   const title = unified
-    ? running ? open ? t('messageThinking') : t('turnActiveDuration', {
-        count: thinkingSteps.length ? getTotalThinkingSeconds(view.steps, now) ??
-          Math.max(0, Math.floor((now - message.createdAt) / 1000)) :
-          Math.max(0, Math.floor((now - message.createdAt) / 1000)),
-      })
-      : !hasResponse && !streaming ? t('messageThinkStopped')
+    ? running ? open ? t('messageThinking') : t('turnActiveDuration', {count:processCount ?? 0})
+      : !hasResponse && !streaming && message.status!=='done' ? t('messageThinkStopped')
+      : processCount!==undefined ? t('turnActiveDuration',{count:processCount})
       : thinkingSteps.length ? getAreaTitle(view, false, now, true) : t('turnProcessCompleted')
     : thinking ? getAreaTitle(view, streaming, now, !running && (hasResponse || (streaming && thoughtEnded))) : null
   const stopped = !streaming && !hasResponse
@@ -137,8 +137,9 @@ export const ReplyArea = memo(function ReplyArea({
     ? (thinkingSteps.length ? getTotalThinkingSeconds(view.steps, now) : null) ??
       Math.max(0, Math.floor((now - message.createdAt) / 1000))
     : null
-  const latestLine = running && !open && showThoughtPreview && !liveStatus ? lastThought?.thinking.trim().split(/\r?\n/).at(-1)?.trim() : undefined
-  const preview = latestLine ? Array.from(latestLine).slice(0, 88).join('') + '…' : undefined
+  const latestLine = unified && !message.responses ? latestThoughtLine(thinkingSteps) :
+    !unified && running && !open && !liveStatus ? lastThought?.thinking.trim().split(/\r?\n/).at(-1)?.trim() : undefined
+  const preview = latestLine ? unified ? latestLine : Array.from(latestLine).slice(0, 88).join('') + '…' : undefined
   return (
     <div className={clsx(styles.area, title && styles.areaThinking)} data-thinking-area data-turn-process={unified || undefined} data-narrow-thinking={nested || undefined}>
       {title ? (
@@ -148,10 +149,14 @@ export const ReplyArea = memo(function ReplyArea({
             {nested ? <NarrowBrainIcon /> : <IconThinkOutline16 />}
           </span>
           <span className={clsx(styles.titleText, running && styles.shimmer)}>{title}</span>
-          {count !== null ? <span className={styles.elapsed}>{t('messageThinkElapsed', { count })}</span> : null}
+          {unified && running && open && processCount!==undefined
+            ? <span className={styles.elapsed}>{t('messageThinkElapsed', {count:processCount})}</span>
+            : count !== null ? <span className={styles.elapsed}>{t('messageThinkElapsed', { count })}</span> : null}
           {running && !open && liveStatus ? <span className={styles.liveStatus} data-turn-live-state>{liveStatus}</span> : null}
           {publicStatus ? <span className={styles.publicStatus} title={publicStatus} data-response-public-status>{publicStatus}</span> :
-            preview ? <span className={styles.preview} data-testid="thinking-preview">{preview}</span> : null}
+            preview ? <span className={clsx(styles.preview, unified && styles.thoughtHeaderPreview)}
+              title={unified ? preview : undefined}
+              data-testid={unified ? 'turn-thought-preview' : 'thinking-preview'}>{preview}</span> : null}
           <span className={styles.chevron}>
             {open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
           </span>
@@ -162,7 +167,8 @@ export const ReplyArea = memo(function ReplyArea({
         tabIndex={title && open ? 0 : undefined}
         className={title ? styles.thinkingSteps : undefined}
         data-testid={title ? nested ? 'narrow-thinking-steps' : 'thinking-steps' : undefined}>
-        {children ?? (open || !title ? view.steps.map((step, index) => (
+        {children ?? (open && summaryOnly ? <p className={styles.summaryDetail}>{publicStatus}</p> :
+          open || !title ? view.steps.map((step, index) => (
           <StepItem
             key={stepKey(step, index)}
             step={step}
@@ -176,6 +182,23 @@ export const ReplyArea = memo(function ReplyArea({
     </div>
   )
 })
+
+const latestThoughtLine = (steps: readonly Extract<Step, {type: 'thinking'}>[]): string | undefined => {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const blocks = steps[i].blocks
+    for (let j = blocks.length - 1; j >= 0; j--) {
+      const text = blocks[j].thinking.trimEnd()
+      if (!text) continue
+      const start = Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1
+      // Keep the newest part of a long line without processing all streamed text.
+      const tail = Array.from(text.slice(Math.max(start, text.length - 224)).trimStart())
+      if (tail.length > 110 || text.length - start > 224)
+        return '…' + tail.slice(-109).join('')
+      if (tail.length) return tail.join('')
+    }
+  }
+  return undefined
+}
 
 const manualScrollPauseMs = 5000
 const inputTailMs = 260

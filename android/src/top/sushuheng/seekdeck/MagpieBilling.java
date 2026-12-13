@@ -1,5 +1,7 @@
 package top.sushuheng.seekdeck;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
@@ -15,7 +17,8 @@ import org.json.JSONObject;
 import static top.sushuheng.seekdeck.Transport.*;
 
 final class MagpieBilling {
-    static final int LIMIT = 25, MAX_OFFSET = 975;
+    // One bounded ledger read; offset reads are not a consistent snapshot.
+    static final int LIMIT = 500, FALLBACK_LIMIT = 100, MAX_OFFSET = 0;
     static long integer(Object value, long min, long max) {
         if (!(value instanceof Number)) return -1;
         double n = ((Number)value).doubleValue();
@@ -117,12 +120,15 @@ final class MagpieBilling {
         return page(body,period,offset,quotas,period);
     }
     static JSONObject page(JSONObject body, String period, long offset, JSONArray quotas, String wirePeriod) throws Exception {
+        return page(body,period,offset,quotas,wirePeriod,LIMIT);
+    }
+    static JSONObject page(JSONObject body, String period, long offset, JSONArray quotas, String wirePeriod, int requestedLimit) throws Exception {
         if (!period.equals(wirePeriod) && !alias(period).equals(wirePeriod)) return unavailable("unavailable", quotas);
         long total = integer(body.opt("total"), 0, 1_000_000_000);
-        if (total < 0 || !wirePeriod.equals(body.opt("period")) || integer(body.opt("offset"), 0, MAX_OFFSET) != Math.min(offset, total)) return unavailable("unavailable", quotas);
+        if (total < 0 || !wirePeriod.equals(body.opt("period")) || offset != 0 || integer(body.opt("offset"), 0, MAX_OFFSET) != 0) return unavailable("unavailable", quotas);
         JSONArray raw = body.optJSONArray("rows"), rows = new JSONArray();
         if (raw == null && body.has("rows") && JSONObject.NULL.equals(body.opt("rows")) && total <= offset) raw = new JSONArray();
-        if (raw == null || raw.length() != Math.min(LIMIT, Math.max(0, total - offset))) return unavailable("unavailable", quotas);
+        if (raw == null || raw.length() != Math.min(requestedLimit, total)) return unavailable("unavailable", quotas);
         String owner = null;
         JSONArray keys = body.optJSONArray("callerKeys");
         if (!body.isNull("callerKeys") && keys == null) return unavailable("unscoped", quotas);
@@ -143,11 +149,8 @@ final class MagpieBilling {
             JSONObject sanitized = row(row);
             if (sanitized != null) rows.put(sanitized);
         }
-        boolean further = offset + raw.length() < total, more = further && offset < MAX_OFFSET;
-        JSONObject result = obj("status", "available", "rows", rows, "quotas", quotas,
-            "hasMore", more, "total", total, "partial", rows.length() < raw.length() || (further && !more));
-        if (more) result.put("nextOffset", offset + LIMIT);
-        return result;
+        return obj("status", "available", "rows", rows, "quotas", quotas,
+            "hasMore", raw.length() < total, "total", total, "partial", rows.length() < total);
     }
     static String ownerID(Object value) {
         if (!(value instanceof String)) return null;
@@ -180,7 +183,22 @@ final class MagpieBilling {
         final String reason;
         ReadFailure(String reason) { this.reason = reason; }
     }
+    private static final class ResponseTooLarge extends Exception {}
+    private static byte[] boundedLedger(InputStream stream, int max) throws Exception {
+        try (InputStream in = stream; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[16384];
+            int count;
+            while ((count = in.read(buffer)) != -1) {
+                if (out.size() + count > max) throw new ResponseTooLarge();
+                out.write(buffer, 0, count);
+            }
+            return out.toByteArray();
+        }
+    }
     private static JSONObject fetch(String url, String key) throws Exception {
+        return fetch(url, key, 750000);
+    }
+    private static JSONObject fetch(String url, String key, int responseLimit) throws Exception {
         HttpURLConnection h = http(url, "GET");
         h.setConnectTimeout(8000); h.setReadTimeout(12000);
         h.setRequestProperty("Accept", "application/json");
@@ -192,7 +210,7 @@ final class MagpieBilling {
             if (code == 401 || code == 403) throw new ReadFailure("forbidden");
             if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) throw new ReadFailure("transient");
             if (code != 200) throw new ReadFailure("unavailable");
-            return new JSONObject(new String(limited(h.getInputStream(), 750000), StandardCharsets.UTF_8));
+            return new JSONObject(new String((responseLimit == 750000 ? limited(h.getInputStream(), responseLimit) : boundedLedger(h.getInputStream(), responseLimit)), StandardCharsets.UTF_8));
         } finally { h.disconnect(); }
     }
     static JSONObject read(Vault vault, JSONObject args, long expectedRevision) {
@@ -237,11 +255,20 @@ final class MagpieBilling {
             if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
             if (!scoped(ownLimit) || !reviewedGateway(proof)) return offset == 0 ? summary(proof, period, quotas) : unavailable("unscoped", quotas);
             String wirePeriod = gatewayPeriod(period, proof);
-            JSONObject ledger = fetch(route(cfg, "magpie/usage/requests") + "?period=" + wirePeriod + "&offset=" + offset + "&limit=" + LIMIT, key);
+            String ledgerURL = route(cfg, "magpie/usage/requests") + "?period=" + wirePeriod + "&offset=0&limit=";
+            int count = LIMIT;
+            JSONObject ledger;
+            try { ledger = fetch(ledgerURL + count, key, 4000000); }
+            catch (ResponseTooLarge e) {
+                // Retry a smaller first page, not a continuation of the oversized response.
+                if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
+                count = FALLBACK_LIMIT;
+                ledger = fetch(ledgerURL + count, key, 4000000);
+            }
             if (!current(vault, cfg, key, revision)) return unavailable("unavailable", new JSONArray());
             JSONObject checked = fetch(route(cfg, "magpie/limit"), key);
             if (!scoped(checked)) return unavailable("unscoped", quotas);
-            return page(ledger, period, offset, quotas(checked, model), wirePeriod);
+            return page(ledger, period, offset, quotas(checked, model), wirePeriod, count);
         } catch (ReadFailure e) { return unavailable(e.reason, quotas); }
           catch (SocketTimeoutException | UnknownHostException | ConnectException e) { return unavailable("transient", quotas); }
           catch (Exception e) { return unavailable("unavailable", quotas); }

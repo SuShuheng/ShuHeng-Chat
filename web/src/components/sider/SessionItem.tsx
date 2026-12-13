@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { memo, useRef, useState, type CSSProperties } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { IconEditOutline16, IconEllipsisOutline16, IconTrashOutline16 } from '../base/icons.js'
-import { createSessionBranch, renameSession, selectSession } from '../../services/chat/store.js'
+import { createSessionBranch, renameSession, selectSession, useChatStore } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { IconButton } from '../base/IconButton.js'
 import { Menu } from '../base/Menu.js'
@@ -36,6 +36,10 @@ export const SessionItem = memo(function SessionItem({
 }) {
   const t = useTranslate()
   const labels = useSiderLabels()
+  // Track the process, not the currently selected conversation or cached message status.
+  const running = useChatStore(state => Object.hasOwn(state.streaming, session.id))
+  const indicator = running ? <span className={styles.runningRing} role="img"
+    aria-label={labels.running} title={labels.running} data-testid="session-running" /> : null
   const [editing, setEditing] = useState(false)
   const creating = useRef(false)
   const displayTitle = session.title || t('untitledChat')
@@ -86,6 +90,7 @@ export const SessionItem = memo(function SessionItem({
           }
         }}
         />
+        {indicator}
       </div>
     )
   }
@@ -154,6 +159,7 @@ export const SessionItem = memo(function SessionItem({
           )}
         </Menu>
       </div>
+      {indicator}
     </div>
   )
 })

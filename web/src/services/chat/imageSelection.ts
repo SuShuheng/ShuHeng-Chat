@@ -1,7 +1,8 @@
 import type { ClientFunctionTool, MessageStreamEvent } from '../api/types.js'
+import { MAX_APP_TOOL_CALLS, MAX_TURN_IMAGE_CANDIDATES as MAX_CANDIDATES } from '../api/appToolLimits.js'
 
 export const SELECT_IMAGES_TOOL_NAME = 'shuheng_select_images'
-const MAX_CANDIDATES = 32 // Shared allowance (8) × at most four outputs per image call.
+
 export const SELECT_IMAGES_TOOL: ClientFunctionTool = {
   name: SELECT_IMAGES_TOOL_NAME,
   description: 'Finish this turn by selecting the final candidate images the user should see. This tool is local; it does not generate another image. Keep the quantity the user explicitly requested when enough suitable images exist. Exclude rejected drafts and superseded edits. Use ONLY the 1-based IDs labeled “Image tool output” for this turn, in display order; these IDs are distinct from the global edit-source catalog. Optionally include the final answer in the user’s language. If no pixels are shown, do not claim visual inspection. This tool ends the turn; do not request it alongside another tool.',
@@ -37,7 +38,7 @@ export const latestBatchSelection = (batches:readonly {images:readonly unknown[]
 
 export type CapturedTool = { name:string; input:unknown; json:string; complete:boolean }
 export const captureAppTool = (calls:Map<number,CapturedTool>,event:MessageStreamEvent) => {
-  if (event.type==='content_block_start' && event.content_block.type==='tool_use' && calls.size<8) {
+  if (event.type==='content_block_start' && event.content_block.type==='tool_use' && (calls.has(event.index)||calls.size<MAX_APP_TOOL_CALLS)) {
     calls.set(event.index,{name:event.content_block.name,input:event.content_block.input,json:'',complete:false})
   }
   if (event.type==='content_block_delta' && event.delta.type==='input_json_delta') {

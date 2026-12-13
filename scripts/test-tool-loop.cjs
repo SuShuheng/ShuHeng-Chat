@@ -25,12 +25,16 @@ const server = http.createServer((req,res) => {
    {device:'iPhone',provider:'deepseek',format:'messages',w:390,h:844,limit:3},
    {device:'iPad',provider:'magpie',format:'completions',w:1024,h:768,limit:2},
    {device:'iPad',provider:'custom',format:'responses',w:1024,h:768,limit:3},
-   {device:'iPad',provider:'magpie',format:'completions',w:1024,h:768,limit:2,image:true},
+   {device:'iPhone',provider:'magpie',format:'completions',w:390,h:844,limit:30,parallel:true},
+   {device:'iPad',provider:'custom',format:'responses',w:1024,h:768,limit:30,publicPrompt:true},
+   {device:'iPad',provider:'magpie',format:'completions',w:1024,h:768,limit:4,image:true,imagePrompt:'请先生成一张红色样图，然后再生成一张蓝色样图。',imageCount:2},
+   {device:'iPad',provider:'magpie',format:'completions',w:1024,h:768,limit:4,image:true,imagePrompt:'先解释构图，然后生成一张海报。',imageCount:1},
+   {device:'iPad',provider:'magpie',format:'completions',w:1024,h:768,limit:4,image:true,imagePrompt:'先生成一张封面样图，再生成一份产品文案样例。',imageCount:1},
   ]){
    const phone=fixture.device==='iPhone'
    const page=await browser.newPage({viewport:{width:fixture.w,height:fixture.h},locale:'zh-CN',hasTouch:true,isMobile:phone,
     userAgent:phone?'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15':'Mozilla/5.0 (iPad; CPU OS 27_2 like Mac OS X) AppleWebKit/605.1.15'})
-   page.setDefaultTimeout(9000)
+   page.setDefaultTimeout(fixture.limit===30?30000:9000)
    const errors=[];page.on('pageerror',e=>errors.push(e.message))
    await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
    await installTurnTitleFixture(page)
@@ -77,8 +81,16 @@ const server = http.createServer((req,res) => {
      }
      const n=window.modelCalls.push(body)
      const names=(body.tools??[]).map(t=>t.name??t.function?.name)
-     const tool=cfg.image?'shuheng_image':'shuheng_web_search'
-     const args=cfg.image?{action:'generate',prompt:n===1?'create first red sample':'create second blue sample'}:{query:'继续查证资料 '+n}
+     const select=cfg.image&&cfg.imageCount===2&&names.includes('shuheng_select_images')&&!names.includes('shuheng_image')
+     const tool=select?'shuheng_select_images':cfg.image?'shuheng_image':cfg.publicPrompt&&n===1?'shuheng_get_system_prompt':'shuheng_web_search'
+     const args=select?{ids:[2],answer:'循环完成。'}:cfg.image?{action:'generate',prompt:n===1?'create first red sample':'create second blue sample'}:
+       tool==='shuheng_get_system_prompt'?{}:{query:'继续查证资料 '+n}
+     if(cfg.parallel&&n===1){
+       const tool_calls=Array.from({length:31},(_,index)=>({index,id:'parallel_'+index,
+         function:{name:tool,arguments:JSON.stringify({query:'并行查询 '+(index+1)})}}))
+       emit(req,[{model,choices:[{delta:{tool_calls},finish_reason:'tool_calls'}]},'[DONE]'])
+       return true
+     }
      const wants=names.includes(tool)&&!JSON.stringify(body).includes('无需搜索，只回复我收到。')
      if(req.format==='messages')emit(req,[{type:'message_start',message:{id:req.id,model}},
       {type:'content_block_start',index:0,content_block:wants?{type:'tool_use',name:tool,id:'call_'+n,input:args}:{type:'text',text:'循环完成。'}},
@@ -106,21 +118,33 @@ const server = http.createServer((req,res) => {
    if(phone)await page.getByRole('button',{name:'收起边栏',exact:true}).click()
    if(!fixture.image)await page.getByRole('button',{name:'智能搜索',exact:true}).click()
    const input=page.locator('textarea:visible').first()
-   await input.fill(fixture.image?'请先生成红色样例，然后再生成蓝色样例。':'帮我查证绿色通勤的公开资料。')
+   await input.fill(fixture.image?fixture.imagePrompt:'帮我查证绿色通勤的公开资料。')
    await input.press('Enter')
    await page.getByText('循环完成。',{exact:true}).waitFor()
    const counts=await page.evaluate(()=>({search:window.searchCalls,models:window.modelCalls,images:window.imageCalls.length}))
    if(fixture.image){
-     assert.equal(counts.images,2)
+     assert.equal(counts.images,fixture.imageCount)
      assert.equal(counts.search.length,0)
    }else{
-     assert.equal(counts.search.length,fixture.limit)
-     assert.equal(new Set(counts.search.map(r=>r.question)).size,fixture.limit)
+     const searchCount=fixture.limit-(fixture.publicPrompt?1:0)
+     assert.equal(counts.search.length,searchCount)
+     assert.equal(new Set(counts.search.map(r=>r.question)).size,searchCount)
+     if(fixture.publicPrompt){
+       assert(counts.models[0].tools.some(t=>t.name==='shuheng_get_system_prompt'))
+       assert.match(counts.models[1].instructions,/"tool":"shuheng_get_system_prompt","result":"You are the assistant selected by the user in ShuHeng Chat\."/)
+       assert(counts.models.slice(1).every(m=>!m.tools?.some(t=>t.name==='shuheng_get_system_prompt')))
+       assert.equal(counts.models.length,31,'30 calls then one tool-free completion')
+     }
+     if(fixture.parallel){
+       assert.equal(counts.models.length,2,'one parallel batch then one tool-free completion')
+       assert.equal(counts.search.at(-1).question,'并行查询 30')
+     }
      assert(counts.search.every(r=>r.purpose===(fixture.provider==='magpie'?'magpieSearch':'deepSeekSearch')))
      assert.equal(counts.images,0)
-     assert(JSON.stringify(counts.models.at(-1)).includes('https://example.com/result-'+fixture.limit))
+     assert(JSON.stringify(counts.models.at(-1)).includes('https://example.com/result-'+searchCount))
    }
-   assert((counts.models.at(-1).tools??[]).every(t=>fixture.image&&(t.name??t.function?.name)==='shuheng_select_images'))
+   assert((counts.models.at(-1).tools??[]).every(t=>fixture.image&&['shuheng_select_images','shuheng_get_system_prompt'].includes(t.name??t.function?.name)))
+   if(fixture.imageCount===2)assert((counts.models.at(-1).tools??[]).some(t=>(t.name??t.function?.name)==='shuheng_select_images'))
    assert.equal((counts.models[0].tools??[]).length>0,true)
    assert(!JSON.stringify(counts.models[0]).includes('Web search references'))
    assert(!counts.search.some(r=>r.question.includes('帮我查证绿色通勤的公开资料。')))
@@ -128,10 +152,10 @@ const server = http.createServer((req,res) => {
      await input.fill('无需搜索，只回复我收到。')
      await input.press('Enter')
      await page.getByText('循环完成。',{exact:true}).nth(1).waitFor()
-     assert.equal(await page.evaluate(()=>window.searchCalls.length),fixture.limit,'no tool call means no outbound search')
+     assert.equal(await page.evaluate(()=>window.searchCalls.length),fixture.limit-(fixture.publicPrompt?1:0),'no tool call means no outbound search')
    }
    assert.deepEqual(errors,[])
-   console.log('PASS',fixture.provider,fixture.format,fixture.image?'two image calls':'repeated search','limit',fixture.limit)
+   console.log('PASS',fixture.provider,fixture.format,fixture.image?fixture.imageCount+' authorized image call(s)':'repeated search','limit',fixture.limit)
    await page.close()
   }
  }finally{await browser.close();server.close()}

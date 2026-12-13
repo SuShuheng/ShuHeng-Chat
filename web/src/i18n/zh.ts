@@ -53,6 +53,7 @@ export const zh = {
   davJournalPrepare: "创建同步库并测试",
   davJournalMultiple: "发现多个同步库标记，已停止同步。请勿删除任何文件，先确认创建情况。",
   davJournalMissing: "未找到已确认的新版同步库，暂不同步。请确认目录，或先在一台设备创建。",
+  davPartial: "部分同步",
   davJournalPending: "有变更尚未完整可见，本机记录保留。应用会在下次同步时重试。",
   davJournalOriginalMissing: "会话有附件原件不可用，本次未上传这条会话。请在原设备下载原件后再试。",
   davAddressHint: "HTTP 地址会尝试升级为 HTTPS，不会明文发送密码。",

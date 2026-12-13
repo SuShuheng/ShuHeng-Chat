@@ -18,6 +18,7 @@
 .status { display:inline-flex; align-items:center; gap:7px; font-size:12px; line-height:20px; opacity:.8; min-width:0; white-space:nowrap; }
 .dot { width:6px; height:6px; margin:0 5px; background:currentColor; border-radius:50%; opacity:.55; }
 .dot[data-phase=synced] { background:#258354; opacity:1; }
+.dot[data-phase=partial] { background:#d7a029; opacity:1; }
 .dot[data-phase=failed] { background:#cc4d53; opacity:1; }
 .ring { width:16px; height:16px; transform:rotate(-90deg); color:#3877d4; flex:none; }
 .spin { transform-origin:center; animation:dav-spin 1s linear infinite; }
@@ -27,8 +28,8 @@
 .signal { display:inline-flex; align-items:center; gap:8px; font-size:12px; line-height:20px; color:var(--dav-signal-text); }
 .light { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--dav-signal-dot); flex:none; }
 .sidebar[data-sync-status=offline] { --dav-signal-dot:#dc5258; --dav-signal-text:#a82935; }
-.sidebar[data-sync-status=syncing] { --dav-signal-dot:#edb837; --dav-signal-text:#805a00; }
+.sidebar:is([data-sync-status=syncing],[data-sync-status=partial]) { --dav-signal-dot:#edb837; --dav-signal-text:#805a00; }
 .sidebar[data-sync-status=online] { --dav-signal-dot:#2aad69; --dav-signal-text:#176a42; }
 :global([data-ds-dark-theme]) .sidebar[data-sync-status=offline] { --dav-signal-text:#ff8b90; }
-:global([data-ds-dark-theme]) .sidebar[data-sync-status=syncing] { --dav-signal-text:#ffd26b; }
+:global([data-ds-dark-theme]) .sidebar:is([data-sync-status=syncing],[data-sync-status=partial]) { --dav-signal-text:#ffd26b; }
 :global([data-ds-dark-theme]) .sidebar[data-sync-status=online] { --dav-signal-text:#76da9e; }

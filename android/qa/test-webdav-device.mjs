@@ -86,7 +86,16 @@ try{
  assert.equal((await req({op:'chatSyncPut',scope,name:evt,body})).code,204)
  assert.equal((await req({op:'chatSyncGet',scope,name:evt})).body,body)
  assert.deepEqual(await req({op:'chatSyncJournalList',scope}),[evt])
- assert.deepEqual(open([...bodies.entries()].find(([k])=>k.endsWith(evt))[1],evt,0),plain)
+ const [eventPath,eventBytes]=[...bodies.entries()].find(([k])=>k.endsWith(evt))
+ assert.deepEqual(open(eventBytes,evt,0),plain)
+ bodies.set(eventPath,Buffer.alloc(32))
+ assert.deepEqual(await req({op:'chatSyncJournalList',scope}),[evt])
+ assert.deepEqual(await req({op:'chatSyncGet',scope,name:evt}),{code:200,eventCorrupt:true})
+ bodies.set(eventPath,eventBytes)
+ const wrongMarker=Buffer.from(bytes);wrongMarker[wrongMarker.length-1]^=0x80
+ bodies.set(marker,wrongMarker)
+ await assert.rejects(req({op:'chatSyncJournalList',scope}),/dav-recovery-key/)
+ bodies.set(marker,bytes)
  assert.equal((await req(base)).remote,true)
  assert.equal(await req({op:'chatSyncReveal',scope,field:'recovery'}),recovery)
  const bad='/dav/'+runName+'/occupied/'+scopeRoot+'/'

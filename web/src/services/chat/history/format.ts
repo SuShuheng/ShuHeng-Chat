@@ -60,6 +60,7 @@ export type ChatMessage = {
   shuheng_turn_title?: string
   shuheng_message_key?: string
   shuheng_performance?: ReplyPerformance
+  shuheng_process_elapsed_seconds?: number
   shuheng_billing?: BillingCall[]
   shuheng_billing_earlier_unknown?:true
   shuheng_image_job?: ImageJob

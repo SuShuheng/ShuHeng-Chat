@@ -55,6 +55,7 @@ export const zhTW = {
   davJournalPrepare: "建立同步庫並測試",
   davJournalMultiple: "發現多個同步庫標記，已停止同步。請勿刪除任何檔案，先確認建立情況。",
   davJournalMissing: "找不到已確認的新版同步庫。請確認目錄，或先在一部裝置建立。",
+  davPartial: "部分同步",
   davJournalPending: "有變更尚未完整可見，本機記錄保留。下次同步將再試。",
   davJournalOriginalMissing: "對話的附件原檔不可用，未上傳這筆對話。請在原裝置下載原檔後再試。",
   davAddressHint: "HTTP 位址會嘗試升級為 HTTPS，不會以明文傳送密碼。",

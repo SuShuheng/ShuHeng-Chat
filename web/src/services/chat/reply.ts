@@ -1,4 +1,5 @@
 import { cleanResponseSummary } from '../api/responseSummary.js'
+import { processSeconds } from './processDuration.js'
 import { allGeneratedImages } from './imageJobs.js'
 import { imageOutputKey, legacyImageInputKey, type VisionInputs, type VisionPart } from './visionFiles.js'
 import type {
@@ -82,14 +83,22 @@ export const applyEvent = (
     reply.status === 'streaming' ? reply : { ...reply, status: 'streaming' }
   switch (event.type) {
     case 'message_start':
-      return { ...next, usage: event.message.usage ?? next.usage, ...(event.message.wire === 'responses' && {responses:true as const,responseStatusActive:true}) }
+      // A tool continuation starts a new output phase, not a new turn.
+      return { ...next, processElapsedSeconds:undefined, usage: event.message.usage ?? next.usage, ...(event.message.wire === 'responses' && {responses:true as const,responseStatusActive:true}) }
+    case 'tool_stream_progress':
+      return {...next,processElapsedSeconds:undefined}
     case 'response_summary':
       return next.responses ? {...next,responseSummary:cleanResponseSummary(event.summary),responseStatusActive:true} : next
     case 'content_block_start': {
-      const phase = next.responses && event.content_block.type==='text' ? {...next,responseStatusActive:false} : next
+      const type = event.content_block.type
+      let phase = next.responses && type==='text' ? {...next,responseStatusActive:false} : next
+      if(type==='thinking' || type==='tool_use' || type==='server_tool_use') {
+        phase={...phase,processElapsedSeconds:undefined}
+      } else if(event.content_block.type==='text' && event.content_block.text.trim() && phase.processElapsedSeconds===undefined) {
+        phase={...phase,processElapsedSeconds:processSeconds(phase.createdAt,now)}
+      }
       blockIndexes.delete(event.index)
       const block = toReplyBlock(event.content_block, now)
-      const type = event.content_block.type
       // Providers can start the next phase without a distinct thinking-stop frame.
       const followingPhase = type === 'text' || type === 'tool_use' || type === 'server_tool_use' ||
         type === 'web_search_tool_result' || type === 'web_fetch_tool_result'
@@ -114,8 +123,11 @@ export const applyEvent = (
         return next
       }
       const { delta } = event
-      const phase=next.responses&&(delta.type==='text_delta'||delta.type==='text_replace')
-        ? {...next,responseStatusActive:false}:next
+      const textEvent = delta.type==='text_delta'||delta.type==='text_replace'
+      let phase=next.responses&&textEvent ? {...next,responseStatusActive:false}:next
+      if(textEvent && phase.blocks[index]?.type==='text' && delta.text.trim() && phase.processElapsedSeconds===undefined) {
+        phase={...phase,processElapsedSeconds:processSeconds(phase.createdAt,now)}
+      }
       return updateBlock(phase, index, (block) => {
         if (block.type === 'text' && (delta.type === 'text_delta' || delta.type === 'text_replace')) {
           return { ...block, text: delta.type==='text_replace' ? delta.text : block.text + delta.text }
@@ -171,6 +183,8 @@ export const settleReply = (
   error,
   ...(reply.responses&&{responseStatusActive:undefined}),
   ...(reply.stopReason==='refusal'&&{responseSummary:undefined}),
+  ...(status==='done' && reply.stopReason==='end_turn' && reply.processElapsedSeconds===undefined &&
+    {processElapsedSeconds:processSeconds(reply.createdAt,now)}),
   blocks: reply.blocks.flatMap((block): ReplyBlock[] => {
     if (reply.stopReason === 'refusal' && (block.type === 'thinking' || block.type === 'text')) {
       return []
@@ -375,7 +389,7 @@ export const toRequestMessages = (
     if (outputs.length) {
       const edit = Boolean(reply.imageJob?.request.source)
       const omission = included.length < outputs.length ? ' Some or all image pixels are not included in this request; do not infer unseen details.' : ''
-      answer.content.push({type:'text',text:'[Image tool '+(edit?'edited':'generated')+' '+outputs.length+' image(s).'+omission+']'})
+      answer.content.push({type:'text',text:'[Image tool '+(edit?'edited':'generated')+' '+outputs.length+' image(s) according to the saved app result. This is historical evidence, not a new tool request.'+omission+']'})
     }
     messages.push(input,answer)
     if (included.length) {

@@ -416,6 +416,9 @@ private final class DavSessionDelegate: NSObject, URLSessionTaskDelegate, @unche
                 if libraries.count>1 {throw Failure("dav-journal-multiple")}
                 throw Failure("dav-journal-no-library")
             }
+            let (marker,bytes)=try await request(e,password,"GET",library)
+            guard marker.statusCode==200 else {throw Failure("dav-read")}
+            guard try unpack(bytes,material,library,journal:true)==Data(library.utf8) else {throw Failure("dav-format")}
             return list.filter{$0.hasPrefix("evt-")}
         }
         if op == "chatSyncObjectName" || op == "chatSyncJournalTag" {
@@ -441,7 +444,12 @@ private final class DavSessionDelegate: NSObject, URLSessionTaskDelegate, @unche
             guard code == 200 else { throw Failure("dav-read") }
             let etag = strongTag(read.value(forHTTPHeaderField:"ETag"))
             if name == "state.json", etag == nil { throw Failure("dav-conditional") }
-            return ["code":code,"etag":etag ?? "","body":try unpack(bytes,material,name,journal:e.journal).base64EncodedString()]
+            let plain:Data
+            do {plain=try unpack(bytes,material,name,journal:e.journal)}
+            catch let failure as Failure where e.journal && name.hasPrefix("evt-") && failure.code=="dav-recovery-key" {
+                return ["code":code,"eventCorrupt":true]
+            }
+            return ["code":code,"etag":etag ?? "","body":plain.base64EncodedString()]
         }
         let header = name == "state.json" ? material.header : Data()
         guard let raw = obj["body"] as? String, raw.utf8.count < limit * 4 / 3,

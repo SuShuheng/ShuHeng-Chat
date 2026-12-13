@@ -123,7 +123,11 @@
 }
 
 .liveStatus {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-inline-size: 37%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -131,10 +135,22 @@
   font-variant-numeric: tabular-nums;
 }
 
-.publicStatus {
+.publicStatus,
+.thoughtHeaderPreview {
   margin-inline-start: auto;
+  text-align: end;
+}
+.summaryDetail {
+  margin-block: 4px 8px;
+  overflow-wrap: anywhere;
+  font: var(--dsw-font-markdown-small);
 }
 
+/* Leave room for the summary and chevron on compact viewports. */
+.areaThinking[data-turn-process] > .title > .titleText {
+  flex-shrink: 1;
+  min-width: 0;
+}
 .preview,
 .publicStatus {
   min-width: 0;

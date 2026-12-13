@@ -1,3 +1,4 @@
+const { waitForChatDatabase } = require('./mock-chat-db.cjs')
 const { chromium } = require('playwright-core')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -48,16 +49,11 @@ const server = http.createServer((req,res) => {
         }}}}
       })
       await page.goto(url)
+      await waitForChatDatabase(page)
       await page.evaluate(async()=>{
         const db=await new Promise((resolve,reject)=>{
-          const request=indexedDB.open('chat-demo',12)
-          request.onupgradeneeded=()=>{
-            for(const name of ['sessions','sessionSummaries','files','sessionsStaging','filesStaging']){
-              if(request.result.objectStoreNames.contains(name))continue
-              const store=request.result.createObjectStore(name,{keyPath:'id'})
-              if(name==='sessionSummaries')store.createIndex('fileIds','fileIds',{multiEntry:true})
-            }
-          }
+          const request=indexedDB.open('chat-demo')
+          request.onupgradeneeded = () => request.transaction.abort()
           request.onsuccess=()=>resolve(request.result)
           request.onerror=()=>reject(request.error)
         })
@@ -79,7 +75,6 @@ const server = http.createServer((req,res) => {
       await page.reload()
       if(device.id==='iPhone') await page.getByRole('button',{name:'打开边栏',exact:true}).click()
       await page.locator('[data-session-id="rotation-fixture"]').click()
-      const toggle=page.locator('#open-conversation-tree')
       const panel=page.locator('#conversation-details')
       const tree=panel.getByRole('tab',{name:'分支图',exact:true})
       const preview=panel.getByRole('tab',{name:'代码预览',exact:true})
@@ -110,7 +105,12 @@ const server = http.createServer((req,res) => {
       const cdp=await page.context().newCDPSession(page)
       const swipe=async(x,y,dx,dy)=>{
         await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y,id:5}]})
-        await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+dx,y:y+dy,id:5}]})
+        const frame=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>resolve())))
+        for(const part of [.2,.4,.7,1]){
+          await frame()
+          await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+dx*part,y:y+dy*part,id:5}]})
+        }
+        await frame()
         await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
       }
       const source=await page.getByTestId('code-preview-source').boundingBox()
@@ -123,9 +123,12 @@ const server = http.createServer((req,res) => {
       const chat=await page.locator('[data-layout-pane="chat"]').boundingBox()
       assert(chat.width>=device.height/2)
       await page.setViewportSize({width:device.width,height:device.height})
+      await split.waitFor({state:'hidden'})
       await fullscreen.waitFor({state:'hidden'})
       assert.equal(await page.getByTestId('code-preview-source').count(),1,'retained while full pane is closed')
-      await toggle.press('Enter')
+      // A touch device reopens the portrait pane with the edge gesture. The
+      // keyboard/mouse fallback is intentionally not interactive on touch.
+      await swipe(device.width-3,Math.round(device.height*.47),-105,4)
       await fullscreen.waitFor()
       assert.equal(await content.getAttribute('data-rotation-probe'),'same-instance')
       assert.match(await page.getByTestId('code-preview-source').textContent(),/First artifact/)

@@ -73,6 +73,25 @@ export const imageGenerationFollowUp = (input:string):'requested'|'non-executabl
       /(?:不要|不用|别|別|无需|無需)(?:真的?|实际|實際|立即|直接|再次|再|去|先|现在|現在|帮我|幫我|\s){0,4}(?:生成|生[图圖]|出[图圖]|[画畫]|(?:调用|調用)(?:.{0,8})工具)|如果|仅当|僅當|除非|提示[词詞]|教程|方案|计划|計劃|草案|创意|創意|文案|思路|\b(?:if|unless|only when|prompts?|ideas?|(?:do not|don't)\s+(?:actually\s+)?(?:generate|create|draw|call|use)|(?:description|list|guide)\s+(?:of|for|to))\b/iu.test(text)) return 'non-executable'
   return 'requested'
 }
+/**
+ * Extra paid dispatches must come from separate, explicit image instructions
+ * in this user turn. Image quantity (n) is not a dispatch count.
+ */
+export const authorizedImageDispatches = (input:string):number => {
+  const text=stripImageCommand(input.trim()).slice(0,16000)
+  // Do not count instructions quoted or presented as examples/plans.
+  if (/[「」『』“”"\x60]|(?:例如|比如|如果|假如|除非|提示[词詞]|教程|方案|不要|不用|不必|无需|無需)|\b(?:for example|if|unless|prompt|do not|don't|guide|plan)\b/iu.test(text)) return 1
+  const steps=text.split(/(?:[，,。；;\n]\s*(?:(?:然后|然後|接着|接著|随后|隨後|再)(?:再)?\s*)?|(?:然后|然後|接着|接著|随后|隨後)(?:再)?|\s+(?:and\s+)?then\s+)(?=\S)/iu)
+  let count=0
+  for (const step of steps) {
+    const clause=stripImagePoliteness(step.trim()).replace(/^(?:先(?:先)?|再|最后|最後|first[,:]?\s+|next[,:]?\s+|finally[,:]?\s+)/iu,'').trim()
+    // A textual artifact can mention a poster without requesting an image.
+    if (/^(?:生成|制作|製作|创作|創作|写|寫|撰写|撰寫|编写|編寫|输出|輸出)(?:[一二两兩三四五六七八九十0-9]+[份篇段条條个個组組])?(?:[\s\S]{0,36})?(?:文案|代码|代碼|文本|表格|数据|數據|说明|說明)(?:样例|樣例|示例)?[。.!！]?$/u.test(clause)) continue
+    const action=classifyImageIntent(clause)
+    if (action==='generate'||action==='edit') count++
+  }
+  return Math.max(1,count)
+}
 export const validImageSize = (s:string) =>
   /^(?:auto|[124]K)$/i.test(s) || /^(?:[1-9]\d{0,2}:[1-9]\d{0,2}|[1-9]\d{1,3}x[1-9]\d{1,3})$/i.test(s)
 const dimensions = (input:string) => [...input.matchAll(/(\d{2,4})\s*[x×*]\s*(\d{2,4})/giu)].at(-1)

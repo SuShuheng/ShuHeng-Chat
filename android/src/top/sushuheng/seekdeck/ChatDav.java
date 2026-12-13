@@ -344,6 +344,9 @@ final class ChatDav {
             Listing l=inspect(e,pass);List<String> ids=markers(l);
             if(ids.size()>1)throw err("journal-multiple");
             if(!ids.equals(Collections.singletonList(id)))throw err("journal-no-library");
+            ResponseData raw=read(e,pass,id);
+            if(raw.code!=200)throw err("read");
+            if(!Arrays.equals(open(m,id,raw.data),utf(id)))throw err("format");
             JSONArray out=new JSONArray();for(String n:l.names)if(n.startsWith("evt-"))out.put(n);return out;
         }
         if(op.equals("chatSyncJournalTag")||op.equals("chatSyncObjectName")){
@@ -356,7 +359,13 @@ final class ChatDav {
             ResponseData r=read(e,pass,name);
             if(r.code==404)return obj("code",404);
             if(r.code!=200)throw err("read");
-            return obj("code",200,"body",Base64.getEncoder().encodeToString(open(m,name,r.data)));
+            byte[] plain;
+            try{plain=open(m,name,r.data);}
+            catch(Failure failure){
+                if(name.startsWith("evt-")&&"dav-recovery-key".equals(failure.getMessage()))return obj("code",200,"eventCorrupt",true);
+                throw failure;
+            }
+            return obj("code",200,"body",Base64.getEncoder().encodeToString(plain));
         }
         if(!op.equals("chatSyncPut"))throw err("format");
         byte[] plain=payload(q);boolean tag=name.startsWith("evt-");

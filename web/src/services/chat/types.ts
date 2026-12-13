@@ -119,6 +119,8 @@ export type AssistantMessage = MessageBranch & {
   responseSummary?: string
   /** Device-local phase; omitted from the portable archive. */
   responseStatusActive?: boolean
+  /** Wall-clock wait until usable prose or a tool-only completion; includes tools. */
+  processElapsedSeconds?: number
   performance?: ReplyPerformance
   imageJob?: ImageJob
   earlierImageJobs?: ImageJob[]

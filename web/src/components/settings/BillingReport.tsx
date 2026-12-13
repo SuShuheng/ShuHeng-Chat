@@ -128,7 +128,7 @@ export function BillingReport({c,locale,period,page,dateFilter,busy,homeError,on
               {!ownSummary&&tokens.count<calls&&<small>{c.tokenCoverage.replace('{n}',number.format(tokens.count)).replace('{total}',number.format(rows.length))}</small>}</div>
             <div><span className="bill-card-label"><BillingGlyph name="activity"/>{c.apiCalls}</span><strong>{number.format(calls)}</strong></div>
           </div>
-          <p>{ownSummary?c.keySummary:<>{model||day?c.filteredCount.replace('{n}',number.format(rows.length))+' · ':''}{c.count.replace('{n}',number.format(page.rows.length))}{page.total!==undefined && hasPartial?' / '+number.format(page.total):''}{hasPartial?' · '+c.partial:''}</>}</p>
+          <p>{ownSummary?c.keySummary:<>{model||day?c.filteredCount.replace('{n}',number.format(rows.length))+' · ':''}{c.count.replace('{n}',number.format(page.rows.length))}{page.total!==undefined && hasPartial?' / '+number.format(page.total):''}{hasPartial?' · '+c.partial:''}{page.hasMore?' '+c.narrowRange:''}</>}</p>
           <p>{c.onDevice}</p>
         </section>
         {ownSummary?<section className="bill-panel" aria-label={c.keySummary}>

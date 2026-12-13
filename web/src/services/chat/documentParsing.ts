@@ -2,7 +2,7 @@ import { diagnosticFeature } from '../diagnosticActions.js'
 import { create } from 'zustand'
 import type { TranslationKey } from '../../i18n/index.js'
 import { throwIfAborted } from '../../utils/abort.js'
-import { createNativeWorkID, sendNativeMessage } from '../api/nativeBridge.js'
+import { createNativeWorkID, isAndroid, sendNativeMessage } from '../api/nativeBridge.js'
 
 import { attachmentWorkQueue } from './attachmentWork.js'
 
@@ -75,7 +75,8 @@ export const parseMinerUDocument = async (file: File, signal: AbortSignal, mode:
   const id = createNativeWorkID()
   const cancel = () => { void sendNativeMessage({op:'cancelMinerUDocument', id}).catch(()=>{}) }
   signal.addEventListener('abort', cancel, {once:true})
-  const staged = mode==='precise' || file.size>1_048_576
+  // Android's native parser always reads a staged file, even for small light-mode uploads.
+  const staged = isAndroid || mode==='precise' || file.size>1_048_576
   let done=false
   const call = async <T,>(obj:object) => {
     throwIfAborted(signal)

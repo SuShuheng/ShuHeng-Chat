@@ -70,7 +70,7 @@ enum DeckProviderBudget {
             quotas = Billing.quotas(limit, model: model)
             guard let endpoint = connection.endpoint("magpie/usage/requests"),
                   let identityURL = connection.endpoint("magpie/me"),
-                  var page = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+                  let page = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
                 return Billing.unavailable("unavailable", quotas: quotas)
             }
             let proof = try await fetch(identityURL, key: key, timeout: 8, operation: .magpieBillingRead, using: session)
@@ -81,10 +81,21 @@ enum DeckProviderBudget {
                 return offset == 0 ? Billing.summary(identity, period: period, quotas: quotas) : Billing.unavailable("unscoped")
             }
             let wirePeriod = Billing.gatewayPeriod(period, identity: identity)
-            page.queryItems = [URLQueryItem(name: "period", value: wirePeriod), URLQueryItem(name: "offset", value: String(offset)),
-                               URLQueryItem(name: "limit", value: String(Billing.limit))]
-            guard let url = page.url else { return Billing.unavailable("unavailable", quotas: quotas) }
-            let read = try await fetch(url, key: key, timeout: 12, operation: .magpieBillingRead, using: session)
+            func readLedger(_ count: Int) async throws -> Result {
+                var query = page
+                query.queryItems = [URLQueryItem(name: "period", value: wirePeriod), URLQueryItem(name: "offset", value: "0"),
+                                    URLQueryItem(name: "limit", value: String(count))]
+                guard let url = query.url else { throw URLError(.badURL) }
+                return try await fetch(url, key: key, timeout: 12, operation: .magpieBillingRead, using: session, responseLimit: 4_000_000)
+            }
+            var count = Billing.limit
+            let read: Result
+            do { read = try await readLedger(count) }
+            catch let error as URLError where error.code == .dataLengthExceedsMaximum {
+                // Retry a smaller first page, not a continuation of the oversized response.
+                count = Billing.fallbackLimit
+                read = try await readLedger(count)
+            }
             guard read.code == 200, let body = read.content as? JSON else { return Billing.unavailable(billingReason(read.code), quotas: quotas) }
             // In addition to the server-side hold, verify that policy did not
             // change while this request was in flight. Never show an unheld page.
@@ -92,7 +103,7 @@ enum DeckProviderBudget {
             guard checked.code == 200, let checkedLimit = checked.content as? JSON, Billing.scoped(checkedLimit) else {
                 return Billing.unavailable("unscoped", quotas: quotas)
             }
-            return Billing.page(body, period: period, offset: offset, quotas: Billing.quotas(checkedLimit, model: model), wirePeriod: wirePeriod)
+            return Billing.page(body, period: period, offset: offset, quotas: Billing.quotas(checkedLimit, model: model), wirePeriod: wirePeriod, requestedLimit: count)
         } catch let error as URLError where [.timedOut, .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost].contains(error.code) {
             return Billing.unavailable("transient", quotas: quotas)
         } catch { return Billing.unavailable("unavailable", quotas: quotas) }
@@ -104,7 +115,7 @@ enum DeckProviderBudget {
         return "unavailable"
     }
 
-    private static func fetch(_ url: URL, key: String, timeout: TimeInterval, operation:DeckDiagnostics.Operation, using session: URLSession) async throws -> Result {
+    private static func fetch(_ url: URL, key: String, timeout: TimeInterval, operation:DeckDiagnostics.Operation, using session: URLSession, responseLimit: Int = 750_000) async throws -> Result {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "GET"
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
@@ -112,13 +123,16 @@ enum DeckProviderBudget {
         request.setValue("ShuHengChat", forHTTPHeaderField: "User-Agent")
         let (stream, response) = try await DeckDiagnostics.network(operation,method:.GET) { try await session.bytes(for:request) }
         // DeckBridge's shared URLSession refuses all redirects. Check exact URL as additional defense.
-        guard let http = response as? HTTPURLResponse, http.url == url,
-              [200, 401, 403].contains(http.statusCode) else {
-            return Result(code: (response as? HTTPURLResponse)?.statusCode ?? 0, content: NSNull())
+        guard let http = response as? HTTPURLResponse, http.url == url else {
+            return Result(code: 0, content: NSNull())
+        }
+        // Never treat an oversized error body as an oversized ledger page.
+        guard http.statusCode == 200 else {
+            return Result(code: http.statusCode, content: NSNull())
         }
         var bytes = Data()
         for try await byte in stream {
-            guard bytes.count < (http.statusCode == 200 ? 750_000 : 16_384) else {
+            guard bytes.count < responseLimit else {
                 throw URLError(.dataLengthExceedsMaximum)
             }
             bytes.append(byte)

@@ -45,9 +45,14 @@ function setFromBody(id:string,bytes:Uint8Array):JournalChange{
   reduceJournal([full])
   return full
 }
+export class JournalEventFault extends Error {
+  constructor(){super('dav-journal-event')}
+}
 async function verify(wire:JournalWire,id:string,data:Uint8Array){
-  if(data.length>eventLimit||await named(wire,data)!==id)throw Error('dav-format')
-  return setFromBody(id,data)
+  // Key/tag bridge failures are not record-local and must propagate.
+  if(data.length>eventLimit||await named(wire,data)!==id)throw new JournalEventFault()
+  try{return setFromBody(id,data)}
+  catch{throw new JournalEventFault()}
 }
 
 // Outbox persists Prepared before calling publish. It must not regenerate an
@@ -69,28 +74,54 @@ export async function publishJournalChange(wire:JournalWire,record:PreparedJourn
   if(confirmation===undefined)throw Error('dav-publish-unconfirmed')
   return verify(wire,id,confirmation)
 }
-export async function pullJournal(wire:JournalWire,cache:JournalCache,maxFetch=256){
+export async function pullJournal(wire:JournalWire,cache:JournalCache,maxFetch=256,retry=new Set<string>()){
   if(!Number.isSafeInteger(maxFetch)||maxFetch<1||maxFetch>1024)throw Error('dav-size')
   const retained=await cache.load()
   const known=new Map(retained.map(x=>[x.id,x]))
+  // The native listing authenticates the library marker, not only its name.
   const names=await wire.list()
   if(names.length>50_000||retained.length>100_000)throw Error('dav-size')
-  const queue=new Set<string>()
-  for(const row of retained)for(const parent of row.parents)if(!known.has(parent))queue.add(parent)
-  for(const id of names)if(validEvent(id)&&!known.has(id))queue.add(id)
-  const received:JournalChange[]=[]
-  let fetched=0
+  const candidates=new Set<string>()
+  for(const id of names)if(validEvent(id)&&!known.has(id))candidates.add(id)
+  for(const row of retained)for(const parent of row.parents)if(!known.has(parent))candidates.add(parent)
+  // Prefer unseen events over failed attempts. Rotate retries as well, so a
+  // persistent backlog of damaged events cannot consume every batch.
+  if(retry.size>50_000)throw Error('dav-size')
+  const queue=new Set([...candidates].filter(id=>!retry.has(id)))
+  for(const id of retry)if(!known.has(id))queue.add(id)
+  const received:JournalChange[]=[], faults=new Set<string>()
+  const attempted=new Set<string>()
+  let more=false
   for(const id of queue){
     if(known.has(id))continue
-    if(fetched++>=maxFetch)break
-    const data=await wire.read(id)
-    if(data===undefined)continue
-    const change=await verify(wire,id,data)
-    known.set(id,change)
-    received.push(change)
-    for(const parent of change.parents)if(!known.has(parent))queue.add(parent)
+    if(attempted.size>=maxFetch){more=true;break}
+    attempted.add(id)
+    try{
+      const data=await wire.read(id)
+      if(data===undefined){
+        // A previously damaged orphan may have been removed. Still fault
+        // current listing entries and any authenticated ancestry reference.
+        if(candidates.has(id))faults.add(id)
+        continue
+      }
+      const change=await verify(wire,id,data)
+      known.set(id,change)
+      received.push(change)
+      for(const parent of change.parents)if(!known.has(parent)){candidates.add(parent);queue.add(parent)}
+    }catch(error){
+      if(!(error instanceof JournalEventFault))throw error
+      faults.add(id)
+    }
   }
-  const merge=reduceJournal([...known.values()])
+  const merge=reduceJournal([...known.values()],true)
+  const blockedChats=new Set(merge.pending.map(id=>known.get(id)!.chat))
+  const missingParents=new Set<string>()
+  for(const row of known.values())for(const id of row.parents)if(!known.has(id))missingParents.add(id)
+  // Never infer ownership of a bad object from its unverified contents.
+  const uncertain=more||[...faults].some(id=>!missingParents.has(id))
   if(received.length)await cache.add(received)
-  return {...merge,received:received.length,more:fetched>maxFetch}
+  for(const id of retry)if(known.has(id)||attempted.has(id))retry.delete(id)
+  for(const id of faults)retry.add(id)
+  return {...merge,received:received.length,more,blockedChats,uncertain,
+    partial:uncertain||blockedChats.size>0||faults.size>0}
 }

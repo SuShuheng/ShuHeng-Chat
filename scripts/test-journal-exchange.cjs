@@ -1,16 +1,18 @@
 const assert=require('node:assert/strict')
 const {createHmac}=require('node:crypto')
-const {pullJournal,prepareJournalChange,publishJournalChange}=require(process.argv[2])
+const {pullJournal,prepareJournalChange,publishJournalChange,JournalEventFault}=require(process.argv[2])
 const map=new Map(),makeCache=()=>{
  const persisted=new Map()
  return {load:async()=>[...persisted.values()], add:async rows=>{for(const r of rows)persisted.set(r.id,r)}}
 }
 let visible,loseAck=false,hides=new Set(),writes=0
+const readErrors=new Map()
+let listError,tagError
 const wire={
- list:async()=>visible??[...map.keys()],
- read:async s=>hides.has(s)?undefined:map.get(s),
+ list:async()=>{if(listError)throw listError;return visible??[...map.keys()]},
+ read:async s=>{if(readErrors.has(s))throw readErrors.get(s);return hides.has(s)?undefined:map.get(s)},
  write:async(s,bytes)=>{writes++;map.set(s,Uint8Array.from(bytes));if(loseAck)throw Error('disconnected')},
- tag:async bytes=>createHmac('sha256','fixture-library-key').update(bytes).digest('hex'),
+ tag:async bytes=>{if(tagError)throw tagError;return createHmac('sha256','fixture-library-key').update(bytes).digest('hex')},
 }
 const ref=n=>'obj-'+String(n).padStart(64,'0')
 ;(async()=>{
@@ -43,7 +45,55 @@ const ref=n=>'obj-'+String(n).padStart(64,'0')
  const tampered='evt-'+'f'.repeat(64)
  map.set(tampered,x.bytes)
  visible=[tampered]
- await assert.rejects(pullJournal(wire,b),/dav-format/)
+ const spoofed=await pullJournal(wire,b)
+ assert.equal(spoofed.partial,true);assert.equal(spoofed.uncertain,true)
  assert.equal((await b.load()).some(x=>x.id===tampered),false)
- console.log('PASS: immutable transfer, lost ACK, durable cache, missing ancestors, replay resistance')
+ const unrelated=await prepareJournalChange(wire,{chat:'healthy',parents:[],ref:ref(4)})
+ const adverse=await prepareJournalChange(wire,{chat:'demo',parents:[staged.id],ref:'deleted'})
+ map.set(unrelated.id,unrelated.bytes);map.set(adverse.id,adverse.bytes)
+ const c=makeCache(), retry=new Set()
+ // Faults fill the first bounded batch but do not monopolize the next.
+ visible=[tampered,staged.id,unrelated.id,adverse.id]
+ readErrors.set(staged.id,new JournalEventFault())
+ const first=await pullJournal(wire,c,2,retry)
+ assert.equal(first.partial,true);assert.equal(first.more,true)
+ const second=await pullJournal(wire,c,2,retry)
+ assert.equal(second.views.get('healthy').main.ref,ref(4))
+ assert.deepEqual([...second.blockedChats],['demo'])
+ assert(!second.views.has('demo'))
+ assert.equal((await c.load()).some(row=>row.id===tampered||row.id===staged.id),false)
+ const safelyPartial=await pullJournal(wire,makeCache())
+ assert.equal(safelyPartial.uncertain,true)
+ visible=[adverse.id,unrelated.id,staged.id]
+ const attributable=await pullJournal(wire,makeCache())
+ assert.equal(attributable.uncertain,false)
+ assert.deepEqual([...attributable.blockedChats],['demo'])
+ readErrors.delete(staged.id)
+ const repaired=await pullJournal(wire,makeCache())
+ assert.equal(repaired.partial,false)
+ assert.equal(repaired.views.get('demo').main.ref,'deleted')
+ // A vanished unreferenced orphan no longer suppresses writes, but an
+ // inconsistent listing alone is not enough while corrupt bytes still exist.
+ const orphanCache=makeCache(), orphanRetry=new Set()
+ visible=[tampered]
+ assert.equal((await pullJournal(wire,orphanCache,256,orphanRetry)).uncertain,true)
+ visible=[]
+ assert.equal((await pullJournal(wire,orphanCache,256,orphanRetry)).uncertain,true)
+ map.delete(tampered)
+ assert.equal((await pullJournal(wire,orphanCache,256,orphanRetry)).partial,false)
+ assert.equal(orphanRetry.size,0)
+ // Even a healthy event earlier in the list must not be persisted on a
+ // library-wide failure (bad marker/key, authentication or bridge error).
+ const closed=makeCache()
+ listError=Error('dav-recovery-key')
+ await assert.rejects(pullJournal(wire,closed),/dav-recovery-key/)
+ listError=undefined
+ visible=[unrelated.id,adverse.id]
+ readErrors.set(adverse.id,Error('dav-auth'))
+ await assert.rejects(pullJournal(wire,closed),/dav-auth/)
+ readErrors.clear()
+ tagError=Error('dav-not-configured')
+ await assert.rejects(pullJournal(wire,closed),/dav-not-configured/)
+ assert.deepEqual(await closed.load(),[])
+ console.log('PASS: immutable transfer, lost ACK, durable cache, replay resistance, fault isolation, fair polling and fail-closed authentication')
 })().catch(e=>{console.error(e);process.exitCode=1})

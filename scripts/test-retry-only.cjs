@@ -1,3 +1,4 @@
+const { waitForChatDatabase } = require('./mock-chat-db.cjs')
 const { chromium } = require('playwright-core')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -56,9 +57,10 @@ const server = http.createServer((req,res) => {
         }}}}
       })
       await page.goto(origin)
+      await waitForChatDatabase(page)
       await page.evaluate(async({status,error})=>{
         const db=await new Promise((resolve,reject)=>{
-          const r=indexedDB.open('chat-demo',11);r.onsuccess=()=>resolve(r.result);r.onerror=reject
+          const r=indexedDB.open('chat-demo');r.onupgradeneeded=()=>r.transaction.abort();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)
         })
         const tx=db.transaction(['sessions','sessionSummaries'],'readwrite')
         const now=Date.now()

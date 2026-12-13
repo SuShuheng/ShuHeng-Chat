@@ -1,4 +1,5 @@
 import { cleanResponseSummary } from './responseSummary.js'
+import { MAX_APP_TOOL_CALLS } from './appToolLimits.js'
 import { normalizeBillingUsage } from "../chat/billingUsage.js"
 import { readServerSentEvents } from './sse.js'
 import type { CreateMessageRequest, InlineImageParam, TextBlockParam, MessageStreamEvent, StopReason, WebSearchResult } from './types.js'
@@ -105,7 +106,9 @@ export async function* compatibleEvents(
 ): AsyncGenerator<MessageStreamEvent> {
   const calls = new Map<number,{id:string;name:string;args:string}>()
   const appendCall = (index:number, id:string|undefined, name:string|undefined, args:string|undefined, replace = false) => {
-    if (!Number.isSafeInteger(index) || index < 0 || index > 16) return
+    if (!Number.isSafeInteger(index) || index < 0 ||
+        (format==='completions' && index>=MAX_APP_TOOL_CALLS) ||
+        (!calls.has(index) && calls.size>=MAX_APP_TOOL_CALLS)) return
     const old = calls.get(index) ?? {id:'',name:'',args:''}
     calls.set(index,{id:id || old.id, name:replace ? name || old.name : old.name+(name ?? ''),
       args:((replace && typeof args === 'string') ? args : old.args+(args ?? '')).slice(0,16001)})

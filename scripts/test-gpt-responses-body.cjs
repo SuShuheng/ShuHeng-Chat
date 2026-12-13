@@ -100,6 +100,7 @@ const server=http.createServer((req,res)=>{
                 {type:'response.output_item.added',output_index:0,item:{id:'reason',type:'reasoning'}},
                 {type:'response.reasoning_text.delta',output_index:0,item_id:'reason',delta:privateThought},
                 {type:'response.reasoning_summary_text.delta',output_index:0,item_id:'reason',delta:'正在准备贴纸版式。'})
+              window.appendSummaryFixture=()=>send({type:'response.reasoning_summary_text.delta',output_index:0,item_id:'reason',delta:' 已排好布局。'})
               window.releaseFixture=()=>{
                 const call={type:'function_call',id:'img-call',call_id:'call-image',name:'shuheng_image',
                   arguments:JSON.stringify({action:'generate',prompt:'Single simple sticker',n:1,size:'1:1'})}
@@ -134,6 +135,15 @@ const server=http.createServer((req,res)=>{
       await status.filter({hasText:'正在准备贴纸版式。'}).waitFor()
       assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
       await page.waitForFunction(()=>Boolean(window.releaseFixture))
+      const heading=reply.locator('[data-turn-process] > button')
+      assert.equal(await heading.getAttribute('aria-expanded'),'false')
+      await heading.click()
+      assert.equal(await heading.getAttribute('aria-expanded'),'true')
+      await heading.locator('[data-response-public-status]').filter({hasText:'正在准备贴纸版式。'}).waitFor()
+      await page.evaluate(()=>window.appendSummaryFixture())
+      await heading.locator('[data-response-public-status]').filter({hasText:'已排好布局。'}).waitFor()
+      await heading.click()
+      await heading.locator('[data-response-public-status]').filter({hasText:'已排好布局。'}).waitFor()
       await page.evaluate(()=>window.releaseFixture())
       const body=reply.locator('.ds-assistant-message-main-content')
       await page.waitForFunction(()=>Boolean(window.resolveFinalFixture))

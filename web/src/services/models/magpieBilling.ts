@@ -19,7 +19,6 @@ export type BillingPage = {
   rows: BillingRow[]
   quotas: ProviderQuota[]
   hasMore: boolean
-  nextOffset?: number
   summary?: BillingSummary
   received: number
   dropped: boolean
@@ -42,9 +41,8 @@ const quota = (raw: unknown): ProviderQuota[] => {
   }
   return [data]
 }
-export const billingPageSize = 25
-export const maxBillingOffset = 1000
-export function parseMagpieBilling(raw: unknown, offset = 0): BillingPage {
+const billingPageSize = 500
+export function parseMagpieBilling(raw: unknown): BillingPage {
   const value = object(raw)
   const status = statuses.find(status => status === value?.status)
   if (!value || !status) return offline()
@@ -54,7 +52,7 @@ export function parseMagpieBilling(raw: unknown, offset = 0): BillingPage {
   if(value.summary!==undefined) {
     const raw=object(value.summary)
     const calls=billingNumber(raw?.calls,true)
-    if(!raw||calls===undefined||offset!==0||value.hasMore===true||!Array.isArray(value.rows)||value.rows.length!==0)return offline()
+    if(!raw||calls===undefined||value.hasMore===true||!Array.isArray(value.rows)||value.rows.length!==0)return offline()
     const unpriced=billingNumber(raw.unpriced,true)
     const summary:BillingSummary={calls,...readBillingMetrics(raw)}
     if(unpriced!==undefined&&unpriced<=calls)summary.unpriced=unpriced
@@ -71,20 +69,17 @@ export function parseMagpieBilling(raw: unknown, offset = 0): BillingPage {
     const status = code ?? rowStatuses.find(status => status === row.status)
     return [{day, model: billingModel(row.model) ?? '[unknown]', status, ...readBillingMetrics(row)}]
   }) : []
-  const expectedOffset = offset + billingPageSize
-  const nextOffset = value.hasMore === true && expectedOffset < maxBillingOffset &&
-    (value.nextOffset === undefined || value.nextOffset === expectedOffset) ? expectedOffset : undefined
-  return {status, reason, rows, quotas, received, hasMore: value.hasMore === true, nextOffset,
-    total: billingNumber(value.total, true), dropped: value.partial === true || rows.length < received}
+  const total = billingNumber(value.total, true)
+  return {status, reason, rows, quotas, received, hasMore: value.hasMore === true, total,
+    dropped: value.partial === true || rows.length < received || (total !== undefined && total !== received)}
 }
 
-export async function getMagpieBilling(period: BillingPeriod, offset: number): Promise<BillingPage> {
+async function getMagpieBilling(period: BillingPeriod): Promise<BillingPage> {
   if (!isNative) return {...offline('not-supported'), status: 'unsupported'}
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= maxBillingOffset || offset % billingPageSize !== 0) return offline()
   const epoch = useNativeProvider.getState().status?.epoch
   try {
-    const page = await sendNativeMessage({op: 'magpieBillingRead', period, ...(offset ? {offset} : {})})
-    return epoch === useNativeProvider.getState().status?.epoch ? parseMagpieBilling(page, offset) : offline()
+    const page = await sendNativeMessage({op: 'magpieBillingRead', period})
+    return epoch === useNativeProvider.getState().status?.epoch ? parseMagpieBilling(page) : offline()
   } catch { return offline('transient') }
 }
 
@@ -111,8 +106,8 @@ export const groupBillingRows = (rows: BillingRow[], identity: (row: BillingRow)
 }
 
 // Only native-confirmed, complete, first-page emptiness represents zero usage.
-export const emptyBillingPeriod = (page: BillingPage | null, offset = 0) =>
-  offset === 0 && page?.status === 'available' && !page.summary &&
+export const emptyBillingPeriod = (page: BillingPage | null) =>
+  page?.status === 'available' && !page.summary &&
   page.received === 0 && !page.rows.length && !page.hasMore && !page.dropped
 
 export const knownCost = (rows: BillingRow[]) => {
@@ -120,30 +115,9 @@ export const knownCost = (rows: BillingRow[]) => {
   return {value: priced.length ? billingNumber(priced.reduce((sum,row)=>sum + row.costUsd!,0)) : undefined, count: priced.length}
 }
 
-// Read one logical result set, without fetching in parallel or retaining any
-// raw ledger response. Never mix a new credential or changed totals into it.
-export async function getMagpieBillingHistory(period:BillingPeriod, isCurrent:()=>boolean,
-  onPage:(page:BillingPage)=>void):Promise<BillingPage|null> {
-  let page=await getMagpieBilling(period,0)
-  if(!isCurrent())return null
-  if(page.status!=='available'||page.summary)return page
-  const rows=page.rows.slice()
-  let received=page.received, dropped=page.dropped
-  const total=page.total
-  while(page.nextOffset!==undefined){
-    onPage({...page,rows:rows.slice(),received,dropped,nextOffset:undefined})
-    const next=await getMagpieBilling(period,page.nextOffset)
-    if(!isCurrent())return null
-    // A privilege error discards the whole dataset, not just the current page.
-    if(next.status!=='available'){
-      if(next.reason!=='transient')return next
-      return {...page,rows,received,dropped:true,nextOffset:undefined}
-    }
-    if(next.summary||next.total!==total)return {...page,rows,received,dropped:true,nextOffset:undefined}
-    rows.push(...next.rows)
-    received+=next.received
-    dropped ||= next.dropped
-    page=next
-  }
-  return {...page,rows,received,dropped}
+// The ledger has no shared snapshot across offset reads. One bounded response
+// is authoritative for its rows; never stitch a live continuation into it.
+export async function getMagpieBillingHistory(period:BillingPeriod, isCurrent:()=>boolean):Promise<BillingPage|null> {
+  const page=await getMagpieBilling(period)
+  return isCurrent()?page:null
 }

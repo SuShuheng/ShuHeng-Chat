@@ -17,7 +17,7 @@ const initial=():Preferences=>{
       interval:intervalSeconds.includes(x.interval as Interval)?x.interval as Interval:15,scope:x.scope,journal:x.journal===true}
   }catch{return {enabled:false,show:true,interval:15,journal:false}}
 }
-export type SyncPhase='idle'|'checking'|'upload'|'download'|'committing'|'synced'|'offline'|'failed'
+export type SyncPhase='idle'|'checking'|'upload'|'download'|'committing'|'synced'|'partial'|'offline'|'failed'
 type State=Preferences&{phase:SyncPhase;connected:boolean;busy:boolean;bytes?:number;total?:number;last?:number;error?:string}
 export const useChatSync=create<State>(()=>({...initial(),phase:'idle',connected:false,busy:false}))
 let installed=false,running=false,queued=false,locked=false
@@ -61,8 +61,15 @@ export const requestChatSync=()=>{
   void (async()=>{
     let succeeded=false
     try {
-      await getEngine(scope,journal).run()
-      if(enabled(scope,journal,epoch)) {update({phase:'synced',connected:true,last:Date.now()});succeeded=true}
+      const result=await getEngine(scope,journal).run()
+      if(enabled(scope,journal,epoch)){
+        const partial=Boolean(result?.partial)
+        update(partial
+          ? {phase:'partial',connected:true,error:'dav-journal-pending'}
+          : {phase:'synced',connected:true,last:Date.now()})
+        // Partial batches retry on the normal cadence to avoid spinning.
+        succeeded=!partial
+      }
     }catch(e){
       if(enabled(scope,journal,epoch)){
         const error=errorCode(e)
@@ -104,8 +111,8 @@ export const validateSyncConnection=async (input:{base:string;directory:string;u
     const result=await sendNativeMessage({op:'chatSyncConnect',...input}) as {scope:string;remote:boolean;journal?:boolean}
     if(!result.scope||!result.journal)throw Error('dav-not-configured')
     engine=undefined
-    const [{value},summaries]=await Promise.all([getEngine(result.scope,result.journal===true).manifest(),db.loadSessionSummaries()])
-    return {...result,remoteCount:Object.values(value.records).filter(v=>v!==tombstone).length,localCount:summaries.length}
+    const [manifest,summaries]=await Promise.all([getEngine(result.scope,result.journal===true).manifest(),db.loadSessionSummaries()])
+    return {...result,partial:'partial' in manifest&&manifest.partial,remoteCount:Object.values(manifest.value.records).filter(v=>v!==tombstone).length,localCount:summaries.length}
   }catch(e){throw Error(errorCode(e))}
   finally{locked=false}
 }

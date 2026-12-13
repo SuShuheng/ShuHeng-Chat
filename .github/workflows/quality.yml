@@ -1,0 +1,66 @@
+name: App quality gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 12.6.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build the actual app web assets
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web run type
+          pnpm --dir web run build
+      - name: Run journal invariants
+        run: bash scripts/test-journal-regressions.sh
+      - name: Install pinned browser test tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/seekdeck-playwright" --no-save --package-lock=false --ignore-scripts playwright-core@1.57.0
+          node "$RUNNER_TEMP/seekdeck-playwright/node_modules/playwright-core/cli.js" install --with-deps chromium
+      - name: Run release-blocking browser fixtures
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/seekdeck-playwright/node_modules"
+          node scripts/regression-gate.cjs web/dist
+
+  ios-native-contracts:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: bash scripts/test-ios-regression-gate.sh
+
+  android-native-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Test native contracts without installing or signing an APK
+        run: |
+          export JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}"
+          bash android/qa/test-magpie-billing.sh
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK path required}}"
+          if [[ ! -r "$sdk/platforms/android-35/android.jar" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-35'
+          fi
+          bash android/qa/test-mineru-transport.sh

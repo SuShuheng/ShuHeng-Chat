@@ -264,6 +264,8 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
       ...(message.role === 'assistant' && message.imageSelectionByModel && {shuheng_image_selection_by_model:true}),
       ...(message.role === 'assistant' && message.billing?.length && {shuheng_billing:message.billing.slice(-128),
         shuheng_billing_earlier_unknown:message.billingEarlierUnknown||message.billing.length>128?true as const:undefined}),
+      ...(message.role === 'assistant' && message.processElapsedSeconds!==undefined &&
+        {shuheng_process_elapsed_seconds:message.processElapsedSeconds}),
       ...(message.role === 'assistant' && message.performance && {shuheng_performance:message.performance}),
       role: message.role === 'user' ? 'USER' : 'ASSISTANT',
       status: message.role === 'user' ? 'FINISHED' : replyStatus(message),

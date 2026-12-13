@@ -13,8 +13,8 @@ export function ConversationAdvancedSettings() {
   const limit=useToolLimit(state=>state.limit)
   const locale=useSettings(state=>state.locale)
   const toolLabel=locale==='en-US'?'Tool calls per turn':locale==='zh-TW'?'單次對話工具呼叫次數上限':'单次对话工具调用次数上限'
-  const toolHint=locale==='en-US'?'Shared by web search and image tools for each sent message.':
-    locale==='zh-TW'?'每次傳送訊息重新計算，網路搜尋與圖片工具共用上限。':'每次发送消息重新计算，网络搜索与图片工具共用上限。'
+  const toolHint=locale==='en-US'?'All built-in tools share this limit. It resets for each message you send.':
+    locale==='zh-TW'?'內建工具共用此上限；每次傳送訊息重新計算。':'内置工具共用此上限；每次发送消息重新计算。'
   const display = useSettings(state => state.thinkingDisplay)
   return (
     <SettingsDisclosure heading={t('conversationAdvancedHeading')} data-testid="conversation-advanced">

@@ -37,6 +37,7 @@ const server = http.createServer((req,res) => {
    let hidden=false
    Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>hidden?'hidden':'visible'})
    window.leaseAvailable=true
+   window.holdFixtureReply=false
    window.rejectOnce=false
    window.hideFixture=()=>{hidden=true;document.dispatchEvent(new Event('visibilitychange'))}
    window.showFixture=()=>{hidden=false;document.dispatchEvent(new Event('visibilitychange'))}
@@ -107,7 +108,7 @@ const server = http.createServer((req,res) => {
      const interim=[{type:'response',id,status:200,contentType:'text/event-stream'},
       sse(id,{type:'message_start',message:{id,model:'deepseek-flash'}},{type:'content_block_start',index:0,content_block:{type:'text',text:''}},
         {type:'content_block_delta',index:0,delta:{type:'text_delta',text:'后台回复开始。'}})]
-     const complete=Date.now()-job.started>3200
+     const complete=!window.holdFixtureReply&&Date.now()-job.started>3200
      const all=complete?[...interim,
       sse(id,{type:'content_block_delta',index:0,delta:{type:'text_delta',text:'后台回复已完成。'}},{type:'content_block_stop',index:0},
        {type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{input_tokens:44,output_tokens:12,cache_creation_input_tokens:0,cache_read_input_tokens:0}},{type:'message_stop'}),
@@ -145,13 +146,46 @@ const server = http.createServer((req,res) => {
   await page.goto(origin)
   await page.waitForFunction(()=>window.seekDeckUIReady===true && document.querySelector('#root').childElementCount>0)
   const input=page.getByPlaceholder('请输入消息')
+  const openSidebar=()=>page.getByRole('button',{name:'打开边栏'}).click()
+  const rings=page.getByRole('img',{name:'正在运行',exact:true})
+  await page.evaluate(()=>{window.holdFixtureReply=true})
   await input.fill('测试恢复对话')
   await input.press('Enter')
   await page.getByText('后台回复开始。',{exact:true}).waitFor()
+  await openSidebar()
+  await rings.waitFor()
+  const runningRow=rings.locator('xpath=..')
+  const runningId=await runningRow.getAttribute('data-session-id')
+  assert(runningId)
+  assert.equal(await runningRow.locator('button[aria-current=page]').count(),1)
+  assert.notEqual(await rings.evaluate(r=>getComputedStyle(r).animationName),'none')
+  await page.locator('[data-mobile-drawer="left"]').getByRole('button',{name:'开启新对话',exact:true}).click()
+  await openSidebar()
+  await rings.waitFor()
+  assert.equal(await runningRow.getAttribute('data-session-id'),runningId)
+  assert.equal(await runningRow.locator('button[aria-current=page]').count(),0)
+  if(out){
+    fs.mkdirSync(out,{recursive:true})
+    await page.screenshot({path:path.join(out,'iphone-running-sidebar.png'),animations:'allow'})
+    await page.setViewportSize({width:1024,height:1366})
+    await rings.waitFor()
+    await page.screenshot({path:path.join(out,'ipad-running-sidebar.png'),animations:'allow'})
+    await page.setViewportSize({width:390,height:844})
+    const drawer=page.locator('[data-mobile-drawer="left"]')
+    if(!await drawer.isVisible())await openSidebar()
+    await rings.waitFor()
+  }
+  await page.emulateMedia({reducedMotion:'reduce'})
+  assert.equal(await rings.evaluate(r=>getComputedStyle(r).animationName),'none')
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  await runningRow.getByRole('button').first().click()
   await page.reload()
   await page.getByText('后台回复开始。后台回复已完成。',{exact:true}).waitFor()
   await page.waitForFunction(()=>window.mockJournal().acks.includes('chatContinuityAck'))
   assert.equal(await page.evaluate(()=>window.mockJournal().chatPosts),1)
+  await openSidebar()
+  await rings.waitFor({state:'detached'})
+  await page.locator('[data-mobile-drawer-mask="left"]').click({position:{x:385,y:100}})
   await input.fill('留在输入框的草稿')
   await page.reload()
   assert.equal(await input.inputValue(),'留在输入框的草稿')
@@ -235,11 +269,47 @@ const server = http.createServer((req,res) => {
   await input.fill('/图像生成 验证明示停止')
   await input.press('Enter')
   await page.waitForFunction(()=>window.mockJournal().imagePosts===4)
+  await openSidebar()
+  await rings.waitFor()
+  await page.locator('[data-mobile-drawer-mask="left"]').click({position:{x:385,y:100}})
   await page.getByRole('button',{name:'停止生成',exact:true}).click()
+  await openSidebar()
+  await rings.waitFor({state:'detached'})
+  await page.locator('[data-mobile-drawer-mask="left"]').click({position:{x:385,y:100}})
   await page.waitForFunction(()=>window.mockJournal().cancellations.some(c=>c.op==='magpieImageCancel'))
   const cancelled=await page.evaluate(()=>window.mockJournal())
   assert.equal(cancelled.cancellations.filter(c=>c.op==='magpieImageCancel').length,1)
   assert.equal(cancelled.imagePosts,4)
+  const previousAckCount=await page.evaluate(()=>window.mockJournal().acks.filter(a=>a==='chatContinuityAck').length)
+  await page.evaluate(async()=>{
+    const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('chat-demo',12);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})
+    const tx=db.transaction(['sessions','sessionSummaries'],'readwrite')
+    const now=Date.now()
+    const row={id:'missing-narration',title:'图片总结中断诊断',createdAt:now,updatedAt:now,modelBinding:{connectionId:'magpie',modelId:'audit-model'}}
+    tx.objectStore('sessionSummaries').put({...row,fileIds:[]})
+    tx.objectStore('sessions').put({...row,rootMessageId:'q',messages:[
+      {id:'q',role:'user',content:'生成一张测试图。',parentId:null,selectedChildId:'a',createdAt:now,files:[]},
+      {id:'a',role:'assistant',parentId:'q',createdAt:now,status:'streaming',responses:true,imageSummary:'pending',model:'audit-model',
+       imageJob:{request:{model:'fixture-image',prompt:'synthetic shape',n:1},images:[{dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jIEkAAAAASUVORK5CYII=',width:1,height:1}],state:'complete'},
+       chatRecovery:{id:'9427c762-ab20-4ee0-a8af-2e8751d8c001',format:'responses',model:'audit-model',baseBlocks:1},
+       blocks:[{type:'text',text:'准备生成图片。'}]},
+    ]})
+    await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});db.close()
+  })
+  await page.reload()
+  await page.getByRole('button',{name:'打开边栏'}).click()
+  await page.getByText('图片总结中断诊断',{exact:true}).first().click()
+  await page.waitForFunction(n=>window.mockJournal().acks.filter(a=>a==='chatContinuityAck').length>n,previousAckCount)
+  const msg=await page.evaluate(async()=>{
+    const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('chat-demo',12);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})
+    const row=await new Promise((resolve,reject)=>{const r=db.transaction('sessions').objectStore('sessions').get('missing-narration');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})
+    db.close();return row.messages.find(m=>m.id==='a')
+  })
+  assert.equal(msg.status,'stopped')
+  assert.equal(msg.error.kind,'interrupted')
+  assert.equal(msg.imageSummary,'unavailable')
+  assert.equal(msg.imageJob.state,'complete')
+  assert.equal(await page.evaluate(()=>window.mockJournal().imagePosts),4)
   assert.deepEqual(errors,[])
   console.log('PASS background: hidden tool turn, paused lease, live stream replay without duplicate POST, durable recovery and draft restore')
  }finally{await browser.close();server.close()}

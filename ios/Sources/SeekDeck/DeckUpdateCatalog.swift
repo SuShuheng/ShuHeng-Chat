@@ -40,10 +40,22 @@ enum DeckUpdateCatalog {
     static let maxIPABytes = 64 * 1024 * 1024
     private static let pathPrefix = "/sushuheng.top/pan/-/releases/download/ipa-app/"
 
-    // Each version is decoded independently; malformed rows or other apps cannot
-    // interfere with matching an otherwise valid ShuHeng Chat release.
+    // Decode each app independently. Keep the identifier even when its versions
+    // are invalid so a malformed duplicate target still makes the feed ambiguous.
     private struct Source: Decodable { let apps: [App] }
-    private struct App: Decodable { let bundleIdentifier: String?; let versions: [Row]? }
+    private struct App: Decodable {
+        private enum CodingKeys: String, CodingKey { case bundleIdentifier, versions }
+        let bundleIdentifier: String?
+        let versions: [Row]?
+
+        init(from decoder: Decoder) throws {
+            let fields = try? decoder.container(keyedBy: CodingKeys.self)
+            bundleIdentifier = try? fields?.decode(String.self, forKey: .bundleIdentifier)
+            versions = bundleIdentifier == DeckUpdateCatalog.appID
+                ? (try? fields?.decode([Row].self, forKey: .versions))
+                : nil
+        }
+    }
     private struct Row: Decodable {
         let release: DeckUpdateRelease?
         init(from decoder: Decoder) throws { release = try? DeckUpdateRelease(from: decoder) }

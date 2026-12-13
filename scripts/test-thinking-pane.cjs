@@ -86,6 +86,9 @@ const server=http.createServer((req,res)=>{
       const thinking=page.locator('[data-narrow-thinking] > button')
       const steps=page.getByTestId('narrow-thinking-steps')
       await steps.getByText('当前最新一句').waitFor()
+      const headerPreview=whole.getByTestId('turn-thought-preview')
+      await headerPreview.getByText('当前最新一句',{exact:true}).waitFor()
+      assert.equal(await whole.getAttribute('aria-expanded'),'true')
       assert.equal(await thinking.getAttribute('aria-expanded'),'true')
       assert(await steps.evaluate(el=>el.scrollHeight > el.clientHeight))
       assert(await steps.evaluate(el => {
@@ -143,6 +146,7 @@ const server=http.createServer((req,res)=>{
       assert((await state()).gap>12,'manual pause is retained before five seconds')
       await page.evaluate(()=>window.extendThought('用户阅读时的新增思考'))
       await steps.getByText('用户阅读时的新增思考').waitFor()
+      await headerPreview.getByText('用户阅读时的新增思考',{exact:true}).waitFor()
       assert((await state()).gap>12,'live data does not force the pane down during manual pause')
       await page.waitForFunction(()=> {
         const el=document.querySelector('[data-testid=narrow-thinking-steps]')
@@ -177,8 +181,24 @@ const server=http.createServer((req,res)=>{
       assert.equal(await steps.isVisible(),false)
       assert.equal(await page.getByText('正式回答',{exact:true}).count(),0)
       await page.evaluate(()=>window.startSearch())
+      const seconds = async () => {
+        const match = (await whole.innerText()).match(/(\d+)\s*秒/)
+        assert(match,'the broad timer is visible')
+        return Number(match[1])
+      }
+      const awaitNextSecond = n => page.waitForFunction(before => {
+        const text = document.querySelector('[data-turn-process] > button')?.textContent
+        return Number(text?.match(/(\d+)\s*秒/)?.[1]) > before
+      }, n, {timeout:2600})
+      await awaitNextSecond(await seconds()) // expanded and idle awaiting the tool
       await whole.click()
       await whole.locator('[data-turn-live-state]').getByText('正在搜索网页',{exact:true}).waitFor()
+      await awaitNextSecond(await seconds()) // no tool result between these ticks
+      const waitedSeconds = await seconds()
+      if(out && [390,1024].includes(size.width)) await page.screenshot({
+        path:path.join(out,(size.mobile?'iPhone':'iPad')+'-Thinking-Tool-Wait.png')})
+      await headerPreview.getByText('实时追加的最后一句',{exact:true}).waitFor()
+      assert(await headerPreview.evaluate(el=>el.clientWidth>0&&el.parentElement.scrollWidth<=el.parentElement.clientWidth+1))
       assert.match(await whole.innerText(),/已思考 \d+ 秒/)
       await page.evaluate(()=>window.finishSearch())
       await whole.locator('[data-turn-live-state]').waitFor({state:'hidden'})
@@ -188,11 +208,19 @@ const server=http.createServer((req,res)=>{
       await page.waitForFunction(()=>document.querySelector('[data-turn-process] > button')?.getAttribute('aria-expanded')==='false')
       assert.equal(await completed.getAttribute('aria-expanded'),'false','fold on first token while response is still streaming')
       await page.getByText('正式回答',{exact:true}).waitFor()
+      const finalSeconds=await seconds()
+      assert(finalSeconds>=waitedSeconds,'final duration includes the whole tool wait')
+      if(size.width===390) {
+        await page.waitForTimeout(1200)
+        assert.equal(await seconds(),finalSeconds,'the timer freezes while the answer is still streaming')
+      }
+      await headerPreview.getByText('实时追加的最后一句',{exact:true}).waitFor()
       assert.equal(await steps.isVisible(),false)
       if(out && [390,1024].includes(size.width)) await page.screenshot({
         path:path.join(out,(size.mobile?'iPhone':'iPad')+'-Thinking-Collapsed.png')})
       await page.evaluate(()=>window.finishReply())
       await completed.click()
+      await headerPreview.getByText('实时追加的最后一句',{exact:true}).waitFor()
       assert.equal(await steps.isVisible(),false)
       await thinking.click()
       await steps.getByText('实时追加的最后一句').waitFor()
@@ -215,7 +243,7 @@ const server=http.createServer((req,res)=>{
         await page.reload()
         await input.fill('测试按设置默认收起')
         await input.press('Enter')
-        await page.getByTestId('thinking-preview').getByText('当前最新一句…',{exact:true}).waitFor()
+        await whole.last().getByTestId('turn-thought-preview').getByText('当前最新一句',{exact:true}).waitFor()
         assert.equal(await whole.last().getAttribute('aria-expanded'),'false')
         await whole.last().click()
         await page.getByTestId('narrow-thinking-steps').last().getByText('当前最新一句').waitFor()

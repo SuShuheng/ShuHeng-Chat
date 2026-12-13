@@ -234,6 +234,7 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
     ...(message.shuheng_responses && {responses:true as const,responseSummary:cleanResponseSummary(message.shuheng_response_summary)}),
     ...(message.shuheng_billing_review && {billingReview:true as const}),
     ...(message.shuheng_image_selection_by_model && {imageSelectionByModel:true}),
+    ...(message.shuheng_process_elapsed_seconds!==undefined && {processElapsedSeconds:message.shuheng_process_elapsed_seconds}),
     ...(message.shuheng_performance && {performance:message.shuheng_performance}),
     thinking: message.thinking_enabled,
     search: message.search_enabled,

@@ -9,7 +9,7 @@ import styles from './ChatSyncSettings.module.css'
 import {SettingsSecret,SettingsSwitch} from './SettingsControls.js'
 
 const phases={idle:'davIdle',checking:'davChecking',upload:'davUpload',download:'davDownload',committing:'davCommit',
-  synced:'davSynced',offline:'davOffline',failed:'davFailed'} as const
+  synced:'davSynced',partial:'davPartial',offline:'davOffline',failed:'davFailed'} as const
 const problems:Partial<Record<string,TranslationKey>>={
   'dav-recovery-key':'davKeyProblem','dav-recovery-length':'davPasswordLength','dav-recovery-mismatch':'davPasswordMismatch','dav-recovery-legacy':'davLegacyPassword','dav-conditional':'davConditional','dav-invalid-address':'davInvalid','dav-auth':'davAuth',
   'dav-invalid-directory':'davDirectoryInvalid','dav-directory-not-found':'davDirectoryMissing',
@@ -30,12 +30,12 @@ const Ring=()=>{
     <span>{t(phases[phase])}{busy&&percent!==undefined?' '+percent+'%':''}</span>
   </span>
 }
-const signals={offline:'davLampOffline',syncing:'davLampSyncing',online:'davLampOnline'} as const
+const signals={offline:'davLampOffline',syncing:'davLampSyncing',partial:'davPartial',online:'davLampOnline'} as const
 export const SidebarChatSync=()=>{
   const t=useTranslate()
   const visible=useChatSync(s=>s.enabled&&s.show)
   const signal=useChatSync(s=>s.phase==='upload'||s.phase==='download'||s.phase==='committing'
-    ? 'syncing' : s.connected ? 'online' : 'offline')
+    ? 'syncing' : s.phase==='partial' ? 'partial' : s.connected ? 'online' : 'offline')
   return hasChatSync&&visible?<button className={styles.sidebar} data-dav-sidebar data-sync-status={signal}
     type="button" aria-label={t('davTitle')+' · '+t(signals[signal])} onClick={()=>openSettings('data')}>
     <span className={styles.signal} role="status">
@@ -194,6 +194,7 @@ export const ChatSyncSettings=()=>{
         </fieldset>
         {preview&&!s.enabled&&<div className={styles.preview} role="status">
           <p>{t('davMergePreview',{local:preview.localCount,remote:preview.remoteCount})}</p>
+          {preview.partial&&<p>{t('davJournalPending')}</p>}
           {!preview.remote&&<p>{t('davKeyWarning')}</p>}
           <button type="button" onClick={()=>{
             saveSyncPrefs({scope:preview.scope,journal:true,enabled:true});setPreview(undefined)

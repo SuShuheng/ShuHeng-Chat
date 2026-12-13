@@ -99,14 +99,13 @@ import Foundation
         precondition(rows[0]["costUsd"] as? Double == 0.012)
         var conflict = row; conflict["callerKeyId"] = "other"
         precondition(B.page(["period":"today","offset":0,"total":2,"rows":[row,conflict]], period:"today", offset:0, quotas:quotas)["reason"] as? String == "unscoped")
-        precondition(B.page(["period":"today","offset":2,"total":2,"rows":[]],period:"today",offset:25,quotas:quotas)["status"] as? String == "available")
-        for (offset, more) in [(0,true),(975,false)] {
-            let input: B.JSON = ["period":"today","offset":offset,"total":1025,"rows":Array(repeating:row,count:25)]
-            let result = B.page(input,period:"today",offset:offset,quotas:quotas)
-            precondition(result["hasMore"] as? Bool == more)
-            precondition(result["nextOffset"] as? Int == (more ? offset + 25 : nil))
-            precondition(result["partial"] as? Bool == !more)
+        precondition(B.page(["period":"today","offset":2,"total":2,"rows":[]],period:"today",offset:25,quotas:[])["status"] as? String == "unavailable")
+        for (requested,count) in [(500,500),(100,100)] {
+            let input: B.JSON = ["period":"today","offset":0,"total":1025,"rows":Array(repeating:row,count:count)]
+            let result = B.page(input,period:"today",offset:0,quotas:[],requestedLimit:requested)
+            precondition(result["hasMore"] as? Bool == true && result["nextOffset"] == nil)
+            precondition(result["partial"] as? Bool == true)
         }
-        print("PASS iOS Magpie billing payload: scope, issuer exclusion, redaction, ownership, cache/cost, pagination")
+        print("PASS iOS Magpie billing payload: scope, issuer exclusion, redaction, ownership, cache/cost, bounded snapshots")
     }
 }

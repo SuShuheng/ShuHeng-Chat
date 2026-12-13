@@ -1,3 +1,4 @@
+const { waitForChatDatabase } = require('./mock-chat-db.cjs')
 const { chromium } = require('playwright-core')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -35,17 +36,11 @@ const server = http.createServer((req,res) => {
         }}}}
       })
       await page.goto(url)
+      await waitForChatDatabase(page)
       await page.evaluate(async () => {
         const db = await new Promise((resolve,reject) => {
-          const request = indexedDB.open('chat-demo',12)
-          request.onupgradeneeded = () => {
-            for (const store of ['sessions','files','sessionsStaging','filesStaging','sessionSummaries']) {
-              if (!request.result.objectStoreNames.contains(store)) {
-                const value = request.result.createObjectStore(store,{keyPath:'id'})
-                if (store==='sessionSummaries') value.createIndex('fileIds','fileIds',{multiEntry:true})
-              }
-            }
-          }
+          const request = indexedDB.open('chat-demo')
+          request.onupgradeneeded = () => request.transaction.abort()
           request.onsuccess = () => resolve(request.result)
           request.onerror = () => reject(request.error)
         })

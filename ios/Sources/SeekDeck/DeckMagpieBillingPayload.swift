@@ -4,8 +4,10 @@ import CoreFoundation
 /// Do not return or persist raw gateway ledger data. The bridge is UI-only.
 enum DeckMagpieBillingPayload {
     typealias JSON = [String: Any]
-    static let limit = 25
-    static let maxOffset = 975
+    // One bounded ledger read; offset reads are not a consistent snapshot.
+    static let limit = 500
+    static let fallbackLimit = 100
+    static let maxOffset = 0
     static func integer(_ value: Any?, min: Int, max: Int) -> Int? {
         guard let n = numeric(value), n.rounded() == n,
               n >= Double(min), n <= Double(max) else { return nil }
@@ -115,19 +117,19 @@ enum DeckMagpieBillingPayload {
         return ["status":"available","rows":[JSON](),"quotas":quotas,"hasMore":false,"summary":result]
     }
 
-    static func page(_ body: JSON, period: String, offset: Int, quotas: [JSON], wirePeriod: String? = nil) -> JSON {
+    static func page(_ body: JSON, period: String, offset: Int, quotas: [JSON], wirePeriod: String? = nil, requestedLimit: Int = limit) -> JSON {
         let expected = wirePeriod ?? period
         guard expected == period || expected == alias(period),
               body["period"] as? String == expected,
               let total = integer(body["total"], min: 0, max: 1_000_000_000),
-              integer(body["offset"], min: 0, max: maxOffset) == min(offset, total) else {
+              offset == 0, integer(body["offset"], min: 0, max: maxOffset) == 0 else {
             return unavailable("unavailable", quotas: quotas)
         }
         let raw: [Any]
         if body["rows"] is NSNull, total <= offset { raw = [] }
         else if let list = body["rows"] as? [Any] { raw = list }
         else { return unavailable("unavailable", quotas: quotas) }
-        guard raw.count <= limit, raw.count == min(limit, max(0, total - offset)) else {
+        guard raw.count == min(requestedLimit, total) else {
             return unavailable("unavailable", quotas: quotas)
         }
         // Official held responses prune callerKeys too. A multi-key scope is never surfaced.
@@ -148,12 +150,8 @@ enum DeckMagpieBillingPayload {
             owner = id
             if let row = row(object) { rows.append(row) }
         }
-        let hasFurtherRows = offset + raw.count < total
-        let hasMore = hasFurtherRows && offset < maxOffset
-        var result: JSON = ["status": "available", "rows": rows, "quotas": quotas, "hasMore": hasMore,
-                            "total": total, "partial": rows.count < raw.count || (hasFurtherRows && !hasMore)]
-        if hasMore { result["nextOffset"] = offset + limit }
-        return result
+        return ["status": "available", "rows": rows, "quotas": quotas, "hasMore": raw.count < total,
+                "total": total, "partial": rows.count < total]
     }
     private static func ownerID(_ value: Any?) -> String? {
         guard let id = value as? String, id != "none",

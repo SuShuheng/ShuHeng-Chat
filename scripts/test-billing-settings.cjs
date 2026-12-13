@@ -72,21 +72,23 @@ const devices = [
             ],quotas,hasMore:false,total:2}
             if(msg.period==='2026-09-01..2026-09-30') return {status:'available',rows:[],quotas,hasMore:false,total:0}
             if(msg.period!=='all') return {status:'unavailable',reason:'unscoped',rows:[],quotas,hasMore:false}
-            if(window.overviewFail && !msg.offset) return {status:'unavailable',reason:'transient',rows:[],quotas:[],hasMore:false}
-            if(msg.offset===25) {
-              if(window.billingRetryable===false)return {status:'unavailable',reason:'forbidden',rows:[],quotas:[],hasMore:false}
-              if(window.billingLaterFail)return {status:'unavailable',reason:'transient',rows:[],quotas:[],hasMore:false}
-              if(window.billingHistory) return {status:'available',rows:[
-                {model:'oldest-model',day:'2026-08-01',input:8,output:5,cacheRead:0,cacheWrite:0,costUsd:0.01,status:200},
-              ],quotas,hasMore:false,total:5}
-              return {status:'available',rows:[],quotas,hasMore:false,total:4}
+            if(window.overviewFail) return {status:'unavailable',reason:'transient',rows:[],quotas:[],hasMore:false}
+            if(window.billingRetryable===false)return {status:'unavailable',reason:'forbidden',rows:[],quotas:[],hasMore:false}
+            if(window.rotation) {
+              const row=(i)=>({model:'rotating-model',day:'2026-12-11',input:1,output:1,cacheRead:0,cacheWrite:0,costUsd:i===24?5:1,status:200})
+              // A head insert and tail delete leave total=26, but duplicate the
+              // boundary record if an unsafe legacy offset is queried.
+              if(msg.offset===25) return {status:'available',rows:[row(24)],quotas,hasMore:false,total:26}
+              return {status:'available',rows:Array.from({length:window.rotation==='legacy'?25:26},(_,i)=>row(i)),
+                quotas,hasMore:window.rotation==='legacy',nextOffset:25,total:26}
             }
             return {status:'available',rows:[
               {model:'qwen/astral',day:'2026-12-11',input:100,output:50,cacheRead:25,costUsd:0.0025,status:200,headers:'leaked-headers'},
               {model:'deepseek/deepseek-flash',day:'2026-12-10',input:250,output:100,cacheRead:0,cacheWrite:3,costUsd:0.0035,status:200},
               {model:'hidden.example/SECRET',day:'2026-12-10',status:499,input:25,output:5,cacheRead:10,cacheWrite:0,costUsd:0},
               {model:'must-not-render',day:'2026-02-31',input:999999},
-            ],quotas,hasMore:true,nextOffset:25,total:window.billingHistory?5:4}
+              ...(window.billingHistory?[{model:'oldest-model',day:'2026-08-01',input:8,output:5,cacheRead:0,cacheWrite:0,costUsd:0.01,status:200}]:[]),
+            ],quotas,hasMore:false,total:window.billingHistory?5:4}
           }
           return true
         }}}}
@@ -177,7 +179,18 @@ const devices = [
       if(process.env.BILLING_HISTORY_ONLY==='1'){
         const historyReport = page.locator('dialog.bill-report[open]')
         assert.equal(await ui.getByRole('button',{name:/最近 7 天|最近 30 天|^今天$/}).count(),0)
-        assert.deepEqual(await page.evaluate(()=>window.billingOps.filter(m=>m.op==='magpieBillingRead').map(m=>[m.period,m.offset||0])),[['all',0],['all',25]])
+        assert.deepEqual(await page.evaluate(()=>window.billingOps.filter(m=>m.op==='magpieBillingRead').map(m=>[m.period,m.offset||0])),[['all',0]])
+        await page.evaluate(()=>{window.rotation='legacy';window.billingOps=[]})
+        await ui.getByRole('button',{name:'刷新',exact:true}).click()
+        await ui.getByText(/^(?:US)?\$29$/).waitFor()
+        assert.match(await ui.innerText(),/部分记录|仅含已读取/)
+        assert.deepEqual(await page.evaluate(()=>window.billingOps.filter(m=>m.op==='magpieBillingRead').map(m=>m.offset||0)),[0])
+        await page.evaluate(()=>{window.rotation='bounded';window.billingOps=[]})
+        await ui.getByRole('button',{name:'刷新',exact:true}).click()
+        await ui.getByText(/^(?:US)?\$30$/).waitFor()
+        assert.doesNotMatch(await ui.innerText(),/部分记录|仅含已读取/)
+        assert.deepEqual(await page.evaluate(()=>window.billingOps.filter(m=>m.op==='magpieBillingRead').map(m=>m.offset||0)),[0])
+        await page.evaluate(()=>{window.rotation=null})
         await page.evaluate(()=>{window.billingHistory=true})
         await ui.getByRole('button',{name:'刷新',exact:true}).click()
         await ui.getByText(/^(?:US)?\$0\.016$/).waitFor()
@@ -210,7 +223,7 @@ const devices = [
         await ui.getByText(/当前 Magpie 密钥无权读取/).waitFor()
         assert.doesNotMatch(await ui.innerText(),/0\.016|oldest-model/)
         assert.deepEqual(errors,[])
-        console.log('PASS all-history pagination, custom date ranges, empty and permission loss: '+label)
+        console.log('PASS no unsafe offset continuation, all-history and custom date ranges, empty and permission loss: '+label)
         await page.close()
         continue
       }

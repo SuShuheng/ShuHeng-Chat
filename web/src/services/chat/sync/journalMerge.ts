@@ -1,4 +1,4 @@
-// Pure format-v2 reducer. Not wired to the production WebDAV transport yet.
+// Pure format-v2 reducer.
 // Incoming rows must first be authenticated and matched to their object names.
 export type JournalChange={id:string; chat:string; parents:string[]; ref:string}
 export type JournalHead={id:string; ref:string; depth:number}
@@ -10,7 +10,7 @@ const recordRef=(ref:unknown):ref is string=>ref==='deleted'||typeof ref==='stri
 const maxParents=64
 const maxEvents=100_000
 
-export function reduceJournal(changes:ReadonlyArray<JournalChange>){
+export function reduceJournal(changes:ReadonlyArray<JournalChange>,isolateAncestry=false){
   if(changes.length>maxEvents)throw Error('dav-size')
   const rows=new Map<string,JournalChange>()
   for(const change of changes){
@@ -36,7 +36,10 @@ export function reduceJournal(changes:ReadonlyArray<JournalChange>){
     for(const parent of change.parents){
       const source=rows.get(parent)
       if(!source)continue
-      if(source.chat!==change.chat)throw Error('dav-format')
+      if(source.chat!==change.chat){
+        if(!isolateAncestry)throw Error('dav-format')
+        continue // never satisfy this invalid ancestry edge
+      }
       const list=children.get(parent)??[]
       list.push(change.id);children.set(parent,list)
     }

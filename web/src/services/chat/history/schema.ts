@@ -1,8 +1,10 @@
+import { MAX_APP_TOOL_CALLS, MAX_TURN_IMAGE_CANDIDATES } from '../../api/appToolLimits.js'
 import { cleanResponseSummary } from '../../api/responseSummary.js'
 import { validateBillingHistory } from '../billingHistory.js'
 import { titleText } from '../turnTitleText.js'
 import { validateImageJob } from '../imageJobs.js'
 import { validateReplyPerformance } from '../performance.js'
+import { readProcessSeconds } from '../processDuration.js'
 import { BackupError, fail } from './errors.js'
 import {
   EXPORT_FORMAT_VERSION,
@@ -253,15 +255,16 @@ const message: Read<ChatMessage> = (value) => {
     )(item.status),
     ...(item.role === 'ASSISTANT' && {shuheng_billing:validateBillingHistory(item.shuheng_billing),
       shuheng_billing_earlier_unknown:item.shuheng_billing_earlier_unknown===true ? true : undefined,
+      shuheng_process_elapsed_seconds:readProcessSeconds(item.shuheng_process_elapsed_seconds),
       shuheng_performance:validateReplyPerformance(item.shuheng_performance),shuheng_image_job:validateImageJob(item.shuheng_image_job),
-      shuheng_earlier_image_jobs:Array.isArray(item.shuheng_earlier_image_jobs)?item.shuheng_earlier_image_jobs.slice(0,7)
+      shuheng_earlier_image_jobs:Array.isArray(item.shuheng_earlier_image_jobs)?item.shuheng_earlier_image_jobs.slice(0,MAX_APP_TOOL_CALLS-1)
         .flatMap(job=>{const checked=validateImageJob(job);return checked?[checked]:[]}):undefined,
       shuheng_billing_review:item.shuheng_billing_review===true ? true : undefined,
       shuheng_responses:item.shuheng_responses===true ? true : undefined,
       shuheng_response_summary:item.shuheng_responses===true ? cleanResponseSummary(item.shuheng_response_summary) : undefined,
       shuheng_image_selection_by_model:item.shuheng_image_selection_by_model===true || undefined,
       shuheng_selected_image_indices:Array.isArray(item.shuheng_selected_image_indices)
-        ? [...new Set(item.shuheng_selected_image_indices.filter((i):i is number=>typeof i==='number'&&Number.isSafeInteger(i)&&i>=0&&i<32))].slice(0,32)
+        ? [...new Set(item.shuheng_selected_image_indices.filter((i):i is number=>typeof i==='number'&&Number.isSafeInteger(i)&&i>=0&&i<MAX_TURN_IMAGE_CANDIDATES))].slice(0,MAX_TURN_IMAGE_CANDIDATES)
         : undefined}),
     thinking_enabled: boolean(item.thinking_enabled),
     search_enabled: boolean(item.search_enabled),

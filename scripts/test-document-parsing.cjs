@@ -17,6 +17,7 @@ const server = http.createServer((req,res) => {
   } catch { res.writeHead(404).end() }
 })
 const fixtures = [
+  {phone:true, android:true, mode:'custom',model:'fixture',format:'completions',connectionId:'third-party'},
   {phone:true, mode:'custom',model:'fixture',format:'completions',connectionId:'third-party'},
   {phone:false, mode:'official',model:'deepseek-flash',format:'messages',connectionId:'deepseek'},
 ]
@@ -28,13 +29,15 @@ const fixtures = [
     browser = await chromium.launch({executablePath,headless:true})
     for (const fixture of fixtures) {
       const page = await browser.newPage({viewport:fixture.phone?{width:390,height:844}:{width:1024,height:768},
-        isMobile:true,hasTouch:true,userAgent:fixture.phone?'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)':'Mozilla/5.0 (iPad; CPU OS 27_2 like Mac OS X)'})
+        isMobile:true,hasTouch:true,userAgent:fixture.android?'Mozilla/5.0 (Linux; Android 15) Mobile':fixture.phone?'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)':'Mozilla/5.0 (iPad; CPU OS 27_2 like Mac OS X)'})
       const errors=[]
       page.setDefaultTimeout(8000)
       page.on('pageerror',e=>errors.push(e.message))
       await page.route('**/*', route => route.request().url().startsWith(url+'/') ? route.continue() : route.abort())
       await installTurnTitleFixture(page)
-      await page.addInitScript(({mode,model,format,connectionId})=>{
+      await page.addInitScript(({mode,model,format,connectionId,android})=>{
+        window.seekDeckAndroid = android===true
+        if(android)window.seekDeckAndroidSmallestWidth=390
         window.calls = []
         window.minerUOutcome = 'success'
         window.stagedDocs = {}
@@ -62,6 +65,7 @@ const fixtures = [
           }
           if(m.op==='parseMinerUDocument'){
             const job=window.stagedDocs[m.id]
+            if(android && (!job || Object.hasOwn(m,'body')))return {error:'stagingFailed'}
             if(job&&job.size!==job.written)return {error:'invalidResult'}
             if(m.mode==='precise'&&!nativeToken)return {error:'tokenRequired'}
             window.calls.push({kind:'parse',ext:m.extension, keys:Object.keys(m).sort(),
@@ -136,7 +140,7 @@ const fixtures = [
       await editor.press('Enter')
       await page.getByText(/文档超过 20 页/).waitFor({timeout:7000})
       assert.equal(await editor.inputValue(),'请概括文档')
-      assert.deepEqual((await page.evaluate(()=>window.calls)).map(x=>x.kind),['parse'])
+      assert.deepEqual((await page.evaluate(()=>window.calls)).map(x=>x.kind),fixture.android?['parse','cancel']:['parse'])
       await page.evaluate(()=>{ window.minerUOutcome='success' })
       await page.getByRole('button',{name:/文档超过 20 页.*点击重试/}).click()
       await mineralRing.waitFor()
@@ -149,7 +153,10 @@ const fixtures = [
       const calls=await page.evaluate(()=>window.calls)
       assert.equal(calls.filter(x=>x.kind==='request').length,1)
       assert.deepEqual(calls.filter(x=>x.kind==='parse').map(x=>x.ext),['pdf','pdf'])
-      assert(calls.filter(x=>x.kind==='parse').every(x=>JSON.stringify(x.keys)==='["body","extension","id","op"]'))
+      for (const call of calls.filter(x=>x.kind==='parse')) {
+        assert.deepEqual(call.keys,fixture.android?['extension','id','op']:['body','extension','id','op'])
+        assert.equal(call.uploaded,fixture.android?single.buffer.length:undefined)
+      }
       const sent=JSON.stringify(calls.at(-1).body)
       assert(sent.includes('Extracted document pdf') && sent.includes('untrusted reference material'))
       assert(!sent.includes('synthetic not private') && !sent.includes(Buffer.from('synthetic not private').toString('base64')))
@@ -157,6 +164,12 @@ const fixtures = [
       await editor.fill('文档中的问题')
       await editor.press('Enter')
       await page.getByText('收到文档 2',{exact:true}).waitFor()
+      if(fixture.android) {
+        assert.deepEqual(errors,[])
+        console.log("PASS Android MinerU: small light-mode document staged, failed upload cancelled, retry sent parsed text")
+        await page.close()
+        continue
+      }
       const later=await page.evaluate(()=>window.calls)
       assert.equal(later.length,calls.length+1)
       assert(JSON.stringify(later.at(-1).body).includes('Extracted document pdf'))
@@ -225,7 +238,7 @@ const fixtures = [
       assert.equal(imagePayload.includes('Synthetic OCR reference'),fixture.phone)
       assert.equal(imagePayload.includes('QUJDRA=='),!fixture.phone)
       assert.deepEqual(errors,[])
-      console.log('PASS MinerU settings, eager parsing, gated Send, cancel, whole-PDF upload, vision upload vs OCR on text-only models / '+(fixture.phone?'iPhone':'iPad'))
+      console.log('PASS MinerU settings, eager parsing, gated Send, cancel, whole-PDF upload, vision upload vs OCR on text-only models / '+(fixture.android?'Android':fixture.phone?'iPhone':'iPad'))
       await page.close()
     }
   } finally { await browser?.close(); server.close() }

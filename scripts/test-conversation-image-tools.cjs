@@ -65,16 +65,25 @@ const server = http.createServer((req,res) => {
       if(req.op!=='request')return true
       const body=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(req.body),c=>c.charCodeAt(0))))
       const narration=JSON.stringify(body.messages??body.input).includes('[App image tool result:')
-      if(narration && body.tools?.some(t=>(t.name??t.function?.name)!=='shuheng_select_images')) throw Error('narration may only use final image selection')
+      const toolNames=(body.tools??[]).map(t=>t.name??t.function?.name)
+      if(narration && toolNames.includes('shuheng_image')&&!window.allowOrdinaryImageLoop) throw Error('ordinary narration may not regenerate images')
+      const denial='目前无法生成第二组图片：本轮没有可用的图片生成工具。等图片生成工具可用时，我可以继续制作。'
+      if(narration && window.denialFixture) {
+        const context=JSON.stringify(body)
+        if(!context.includes('Trusted application image receipt')||context.includes('Interpret the latest request as a new image task'))
+          throw Error('post-image phase lost receipt or retained the new-call instruction')
+      }
       if(narration && window.failNarration) throw Error('offline narration fixture')
       const recovery=JSON.stringify(body).includes('Application tool results')
-      const responseText=narration?'对话模型已为你完成图像任务。':
+      const responseText=narration?(window.denialFixture==='guard'&&JSON.stringify(body).includes('No additional image call was executed')?
+        denial+'\n\n保留这段正文。\n\n```html\n<p>例：没有可用的图片生成工具</p>\n```':window.denialFixture==='simple'?denial:'对话模型已为你完成图像任务。'):
         recovery && JSON.stringify(body).includes('limit of four')?'Magpie 单次最多请求 4 张图片，请调整数量。':
         recovery?'工具没有返回图片，请先确认结果。':'这是普通回复。'
       const hasTool=Boolean(body.tools?.find(t=>(t.name??t.function?.name)==='shuheng_image'))
       const msg=JSON.stringify((body.messages??body.input).filter(t=>t.role==='user').at(-1)?.content)
-      const tool=hasTool&&(/生成 [27] 张|第 2 张|第 2 轮|User explicitly requests|中下的位置|修正测试/.test(msg))
-      window.chat.push({body,available:hasTool,tool,narration,recovery})
+      const blockedDuplicate=narration&&window.denialFixture==='guard'&&toolNames.includes('shuheng_web_search')&&!JSON.stringify(body).includes('No additional image call was executed')
+      const tool=blockedDuplicate||hasTool&&(/生成 [27] 张|第 2 张|第 2 轮|User explicitly requests|中下的位置|修正测试/.test(msg))
+      window.chat.push({body,available:hasTool,tool,narration,recovery,toolNames,blockedDuplicate})
       const id=req.id
       const reply=(type,add={})=>window.seekDeckReceive({type,id,...add})
       const data=(frames)=>reply('data',{data:btoa(String.fromCharCode(...new TextEncoder().encode(frames.map(f=>'data: '+(f==='[DONE]'?f:JSON.stringify(f))+'\n\n').join(''))))})
@@ -247,6 +256,41 @@ const server = http.createServer((req,res) => {
    await send('再生成一套灯笼贴纸。')
    await page.getByText('对话模型已为你完成图像任务。',{exact:true}).nth(8).waitFor()
    assert.equal(await page.evaluate(()=>window.images.length),11,'a fresh message with identical wording is eligible again')
+   const search=page.getByRole('button',{name:'智能搜索',exact:true})
+   if(await search.getAttribute('aria-pressed')!=='true')await search.click()
+   assert.equal(await search.getAttribute('aria-pressed'),'true','reproduce the reported search-enabled image loop')
+   const from=await page.evaluate(()=>{window.denialFixture='simple';return window.chat.length})
+   await send('再生成一组')
+   let final=page.locator('[data-model-reply]').last()
+   await final.getByText('已生成 1 张图片。',{exact:true}).waitFor()
+   await final.locator('[data-image-job-state=complete]').waitFor()
+   assert.equal(await final.getByText(/目前无法生成第二组图片/).count(),0)
+   const stages=await page.evaluate(i=>window.chat.slice(i),from)
+   assert.equal(stages.length,2,'short repeat uses one planning request and one narration; no extra loop')
+   assert.ok(stages[0].available&&stages[0].toolNames.includes('shuheng_web_search'))
+   assert.deepEqual(stages[1].toolNames,[])
+   assert.equal(await page.evaluate(()=>window.images.length),12)
+   if(out&&(format==='responses'||format==='messages')){
+     fs.mkdirSync(out,{recursive:true})
+     await final.scrollIntoViewIfNeeded()
+     await page.screenshot({path:path.join(out,'image-loop-'+(android?'android-'+format:format==='messages'?'iphone':'ipad')+'.png')})
+   }
+   const secondFrom=await page.evaluate(()=>{window.denialFixture='guard';return window.chat.length})
+   await send('再生成一套灯笼贴纸，加入彩色背景。')
+   final=page.locator('[data-model-reply]').last()
+   await final.getByText('已生成 1 张图片。',{exact:true}).waitFor()
+   await final.getByText('保留这段正文。',{exact:true}).waitFor()
+   await final.locator('[data-testid="code-artifact"][data-kind="html"]').waitFor()
+   assert.equal(await final.getByText(/目前无法生成第二组图片/).count(),0)
+   assert.equal(await page.evaluate(()=>window.images.length),13,'duplicate proposal did not generate or charge again')
+   const guarded=await page.evaluate(i=>window.chat.slice(i),secondFrom)
+   assert.equal(guarded.filter(x=>x.blockedDuplicate).length,1)
+   assert.equal(guarded.filter(x=>x.available).length,1)
+   await page.evaluate(()=>{window.denialFixture=false})
+   await send('复述代码结构，不要生成。')
+   await page.locator('[data-model-reply]').last().getByText('这是普通回复。',{exact:true}).waitFor()
+   assert.match(await page.evaluate(()=>JSON.stringify(window.chat.at(-1).body)),/<p>例：没有可用的图片生成工具<\/p>/u,
+     'fenced HTML remained in the saved discussion context')
    assert.deepEqual(errors,[])
    console.log('PASS '+(android?'Android':'iOS')+' '+format+': tool wire/stream, guard, count, image context, usage and edit dimensions; vision gated by model')
    await page.close()

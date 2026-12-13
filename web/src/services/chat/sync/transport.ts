@@ -12,7 +12,7 @@ export const base64=(bytes:Uint8Array):string=>{
   return btoa(value)
 }
 export const unbase64=(data:string):Uint8Array<ArrayBuffer>=>Uint8Array.from(atob(data),c=>c.charCodeAt(0))
-type Result={code:number;etag?:string;body?:string}
+type Result={code:number;etag?:string;body?:string;eventCorrupt?:boolean}
 export interface Dav {
   get(name:string,etag?:string):Promise<Result>
   put(name:string,body:Uint8Array,etag?:string):Promise<Result>

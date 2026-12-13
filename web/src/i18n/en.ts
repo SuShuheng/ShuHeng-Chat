@@ -55,6 +55,7 @@ export const en = {
   davJournalPrepare: "Create library and test",
   davJournalMultiple: "Multiple sync library markers were found. Sync stopped. Do not delete any files; first confirm which device created each library.",
   davJournalMissing: "The new sync library could not be found. Verify the folder or create it on one device first.",
+  davPartial: "Partially synced",
   davJournalPending: "Some journal changes are not fully visible yet. Local chats are kept, and sync will retry.",
   davJournalOriginalMissing: "An original attachment is unavailable, so this chat was not uploaded. Download the original on the source device and retry.",
   davAddressHint: "HTTP addresses are tried over HTTPS. Credentials are never sent over HTTP.",

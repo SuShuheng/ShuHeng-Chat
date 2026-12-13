@@ -43,9 +43,7 @@ function BillingView({epoch, locale}: {epoch?:string; locale:keyof typeof billin
     if(!samePeriod)setHome(null)
     setHomeError('')
     setBusy(true)
-    const next=await getMagpieBillingHistory(range,current,progress=>{
-      if(current()){loadedPeriod.current=range;setHome(progress)}
-    })
+    const next=await getMagpieBillingHistory(range,current)
     if(!next || !current()) return
     setBusy(false)
     if(next.status!=='available'){
@@ -86,7 +84,7 @@ function BillingView({epoch, locale}: {epoch?:string; locale:keyof typeof billin
       <span className="bill-card-label"><BillingGlyph name="wallet"/>{c.known}</span><strong>{cost(ownSummary ? ownSummary.costUsd : isEmpty ? 0 : summary.value)}</strong>
       {ownSummary&&<p className="bill-note">{c.keySummary} · {c.apiCalls} {number.format(ownSummary.calls)}
         {ownSummary.unpriced ? ' · '+c.priced.replace('{n}',number.format(ownSummary.calls-ownSummary.unpriced)) : ''}</p>}
-      {home && !ownSummary && <p className="bill-note">{c.count.replace('{n}',number.format(home.rows.length))}{incomplete&&home.total!==undefined?' / '+number.format(home.total):''}{incomplete?' · '+c.partial:''}
+      {home && !ownSummary && <p className="bill-note">{c.count.replace('{n}',number.format(home.rows.length))}{incomplete&&home.total!==undefined?' / '+number.format(home.total):''}{incomplete?' · '+c.partial:''}{home.hasMore?' '+c.narrowRange:''}
         {summary.count<home.rows.length?' · '+c.priced.replace('{n}',number.format(summary.count)):''}</p>}
       {isEmpty && <p>{c.empty}</p>}
       {quota && <div className="bill-home-quota">
