@@ -1,3 +1,4 @@
+import { recoverLegacyMagpieSummary } from '../publicSummaryReply.js'
 import { cleanResponseSummary } from '../../api/responseSummary.js'
 import { normalizeBillingUsage } from '../billingUsage.js'
 import { isWebUrl } from '../../../utils/url.js'
@@ -268,7 +269,7 @@ const buildTree = (file: SessionFile): Pick<Session, 'messages' | 'rootMessageId
     ) {
       fail('backupInvalidBranches')
     }
-    const local = message.role === 'USER' ? toUser(message) : toAssistant(message)
+    const local = message.role === 'USER' ? toUser(message) : recoverLegacyMagpieSummary(toAssistant(message),file.shuheng_model)
     local.parentId = parent ? parent.id : null
     if (parent) {
       parent.selectedChildId = local.id

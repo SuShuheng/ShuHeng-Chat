@@ -169,22 +169,22 @@ export async function* streamMessage(
     body: JSON.stringify(custom ? compatibleBody(custom.format, body, searchSources, selection?.effort, Boolean(selection) && purpose !== 'turnTitle', selection?.thinkingAdaptive, selection?.offWireEffort, purpose==='turnTitle') : { ...appendSearchEvidence(body, searchSources), stream: true }),
     signal,
   }, purpose, selection?.target, durableId)
-  yield* readStreamEvents(response, signal, custom?.format ?? 'messages', custom?.model ?? body.model, purpose==='turnTitle')
+  yield* readStreamEvents(response, signal, custom?.format ?? 'messages', custom?.model ?? body.model, purpose==='turnTitle',selection?.kind==='magpie')
 }
 
-export async function* recoverChatStream(id:string, signal:AbortSignal, format:NativeTarget['format'], model:string) {
+export async function* recoverChatStream(id:string, signal:AbortSignal, format:NativeTarget['format'], model:string, magpieRelay=false) {
   const response=await recoverNativeResponse(id,signal)
   if(!response.ok)throw await readErrorResponse(response)
-  yield* readStreamEvents(response,signal,format,model)
+  yield* readStreamEvents(response,signal,format,model,false,magpieRelay)
 }
 
-async function* readStreamEvents(response:Response,signal:AbortSignal,format:NativeTarget['format'],model:string,title=false):AsyncGenerator<MessageStreamEvent> {
+async function* readStreamEvents(response:Response,signal:AbortSignal,format:NativeTarget['format'],model:string,title=false,magpieRelay=false):AsyncGenerator<MessageStreamEvent> {
   const contentType = response.headers.get('Content-Type') ?? ''
   if (!response.body || !contentType.includes('text/event-stream')) {
     throw await readErrorResponse(response, 'protocol', '')
   }
   if (format !== 'messages') {
-    for await (const event of compatibleEvents(format, response.body, signal, model)) {
+    for await (const event of compatibleEvents(format, response.body, signal, model, magpieRelay)) {
       if(title&&event.type==='message_stop')markTitleTerminal(response)
       yield event
       if (event.type === 'message_stop') return

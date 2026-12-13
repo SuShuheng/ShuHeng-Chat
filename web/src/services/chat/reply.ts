@@ -93,21 +93,22 @@ export const applyEvent = (
     case 'message_start':
       // A tool continuation starts a new output phase, not a new turn.
       return { ...finishThinking(next,now), processElapsedSeconds:undefined, usage: event.message.usage ?? next.usage,
-        ...(event.message.wire === 'responses' && {responses:true as const,responseStatusActive:true}) }
+        ...((event.message.wire === 'responses' || event.message.wire === 'public-summary') && {responses:true as const,responseStatusActive:true}) }
     case 'tool_stream_progress':
       return {...finishThinking(next,now),processElapsedSeconds:undefined}
     case 'response_summary': {
       const summary=cleanResponseSummary(event.summary)
-      // Retain the last nonempty public summary across tool hops and late
-      // snapshots. A late summary must not reopen a finished prose phase.
-      return next.responses && summary ? {...next,responseSummary:summary} : next
+      // Actual streamed summaries can follow early prose. Terminal snapshots
+      // update the status without reopening a finished working phase.
+      return next.responses && summary ? {...next,responseSummary:summary,
+        ...(event.active&&{responseStatusActive:true,processElapsedSeconds:undefined})} : next
     }
     case 'content_block_start': {
       const type = event.content_block.type
-      let phase = next.responses && type==='text' ? {...next,responseStatusActive:false} : next
+      let phase = next.responses && type==='text' && !event.responseProgress ? {...next,responseStatusActive:false} : next
       if(type==='thinking' || type==='tool_use' || type==='server_tool_use') {
         phase={...phase,processElapsedSeconds:undefined}
-      } else if(event.content_block.type==='text' && event.content_block.text.trim() && phase.processElapsedSeconds===undefined) {
+      } else if(event.content_block.type==='text' && !event.responseProgress && event.content_block.text.trim() && phase.processElapsedSeconds===undefined) {
         phase={...phase,processElapsedSeconds:processSeconds(phase.createdAt,now)}
       }
       blockIndexes.delete(event.index)
@@ -132,8 +133,8 @@ export const applyEvent = (
       }
       const { delta } = event
       const textEvent = delta.type==='text_delta'||delta.type==='text_replace'
-      let phase=next.responses&&textEvent ? {...next,responseStatusActive:false}:next
-      if(textEvent && phase.blocks[index]?.type==='text' && delta.text.trim() && phase.processElapsedSeconds===undefined) {
+      let phase=next.responses&&textEvent&&!event.responseProgress ? {...next,responseStatusActive:false}:next
+      if(textEvent && !event.responseProgress && phase.blocks[index]?.type==='text' && delta.text.trim() && phase.processElapsedSeconds===undefined) {
         phase={...phase,processElapsedSeconds:processSeconds(phase.createdAt,now)}
       }
       return updateBlock(phase, index, (block) => {

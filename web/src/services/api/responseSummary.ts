@@ -97,3 +97,21 @@ export class ResponseSummaryStream {
 export function cleanResponseSummary(input:unknown): string | undefined {
   return typeof input === 'string' ? new ResponseSummaryStream().append(input) : undefined
 }
+
+
+export const isPublicGPTReasoningModel = (model:string) =>
+  /(?:^|[/:])(?:gpt[-_](?:5|6)(?:[._:@-]|$)|o3(?:[-.:@]|$)|o4-mini(?:[-.:@]|$))/i.test(model)
+
+/** Magpie Chat Completions can relay adjacent bold status items without
+ * inserting a separator between the closing and opening delimiters. */
+export function latestRelaySummary(input:string):string|undefined {
+  const clean=cleanResponseSummary(input)
+  if(!clean) return
+  const parts=clean.startsWith('**')||clean.startsWith('…') ? clean.split(/\*{4}(?!\*)/g) : [clean]
+  if(parts.length===1) return clean
+  for(let i=parts.length-1;i>=0;i--){
+    const item=parts[i]?.trim().replace(/^\*{1,2}|\*{1,2}$/g,'').trim()
+    if(item) return '**'+item+'**'
+  }
+  return undefined
+}

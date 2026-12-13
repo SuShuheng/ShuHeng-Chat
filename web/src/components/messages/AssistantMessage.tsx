@@ -2,12 +2,13 @@ import { useSettings } from '../../services/settings.js'
 import { useModelCatalog } from '../../services/models/catalog.js'
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, type CSSProperties } from 'react'
+import { memo, useMemo, type CSSProperties } from 'react'
 import { IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
 import { describeReply } from '../../services/chat/describe.js'
-import { allowedReplyAction, regenerateReply } from '../../services/chat/store.js'
+import { allowedReplyAction, regenerateReply, useChatStore } from '../../services/chat/store.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
+import { recoverLegacyMagpieSummary } from '../../services/chat/publicSummaryReply.js'
 import { isNative } from '../../services/api/nativeBridge.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { IconButton } from '../base/IconButton.js'
@@ -29,7 +30,7 @@ const TOP_UP_URL = 'https://platform.deepseek.com/top_up'
 
 export const AssistantMessage = memo(function AssistantMessage({
   sessionId,
-  message,
+  message: storedMessage,
   streaming,
   busy,
   versions,
@@ -46,6 +47,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   const t = useTranslate()
   const replyTextSize = useSettings(s=>s.textSize)
   const locale = useSettings(s=>s.locale)
+  const binding = useChatStore(state=>state.sessionCache[sessionId]?.modelBinding)
+  const message=useMemo(()=>recoverLegacyMagpieSummary(storedMessage,binding),[storedMessage,binding])
   const view = useReplyView(message, streaming)
   const panelEntry = useSearchPanel((state) => state.entry)
   const imageJob = message.imageJob

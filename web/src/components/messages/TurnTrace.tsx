@@ -5,7 +5,6 @@ import { imageBatches, type ImageJob } from '../../services/chat/imageJobs.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
 import type { ReplyView, ThinkingStep } from '../../services/chat/view.js'
 import { IconBrowseOutline16, IconCheckOutline16, IconChevronRightOutline14, IconEditOutline16, IconLinkOutline16, IconSearchOutline16 } from '../base/icons.js'
-import { Markdown } from '../markdown/Markdown.js'
 import { ReplyArea } from './ReplyArea.js'
 import { ImageReply } from './imageGeneration/ImageReply.js'
 import './turnTrace.css'
@@ -13,7 +12,6 @@ import './turnTrace.css'
 type ToolOutput=WebFetchToolResultBlock|WebSearchToolResultBlock
 type Line =
   | {key:string;kind:'think';step:ThinkingStep}
-  | {key:string;kind:'text';markdown:string}
   | {key:string;kind:'web';call:ServerToolUseBlock;answer?:ToolOutput}
   | {key:string;kind:'image';job:ImageJob;ids:number[]}
 const labels = {
@@ -25,10 +23,9 @@ const labels = {
     selection:'Select final images',group:'Tools used',runningGroup:'Calling tools',times:'calls',input:'Input',output:'Output',busy:'Running',done:'Completed',failed:'Failed',unknown:'Unconfirmed',empty:'No output yet',images:'images'},
 } as const
 
-function timeline(message:AssistantMessage,view:ReplyView,waiting:boolean):Line[] {
+function timeline(message:AssistantMessage,waiting:boolean):Line[] {
   const entries:Line[]=[]
   const output=new Map<string,ToolOutput>()
-  const intro=new Map(view.steps.flatMap(step=>step.type==='text'?[[step.key,step.markdown] as const]:[]))
   let imageCount=0
   const jobs=imageBatches(message).map(job=> {
     const ids=job.images.map(()=>++imageCount)
@@ -50,9 +47,6 @@ function timeline(message:AssistantMessage,view:ReplyView,waiting:boolean):Line[
       entries.push({key:'thought-'+i,kind:'think',step:{type:'thinking',key:'thought-'+i,blocks:[block]}})
     }else if(block.type==='server_tool_use'){
       entries.push({key:block.id,kind:'web',call:block,answer:output.get(block.id)})
-    }else if(block.type==='text'){
-      const markdown=intro.get('text-'+i)
-      if(markdown)entries.push({key:'intro-'+i,kind:'text',markdown})
     }
   })
   putImages(order)
@@ -113,12 +107,16 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   message:AssistantMessage;view:ReplyView;sessionId:string;streaming:boolean;hasResponse:boolean;busy:boolean
 }) {
   const t=labels[useSettings(s=>s.locale)]
-  const entries=timeline(message,view,streaming && !hasResponse)
+  const entries=timeline(message,streaming)
+  const latestWork=entries.at(-1)
+  const workingThought=streaming && latestWork?.kind==='think' && latestWork.step.blocks.some(
+    block=>block.startedAt!==undefined && block.endedAt===undefined && block.elapsedSeconds===undefined
+  )
   const fakeView={...view,steps:[]}
   const chosenIds=message.imageSelectionByModel ? message.selectedImageIndices?.map(i=>i+1) : undefined
   // Public status and measured prose can show a header, but only actual
   // reasoning phases or tool records provide a disclosure body.
-  if(!entries.some(entry=>entry.kind!=='text') && !chosenIds?.length) {
+  if(entries.length===0 && !chosenIds?.length) {
     const finalProse = hasResponse && !(streaming && message.responseStatusActive)
     const hasPublicStatus = message.responses && !!message.responseSummary?.trim()
     if(!hasPublicStatus && !(finalProse && message.processElapsedSeconds!==undefined)) return null
@@ -126,12 +124,10 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   }
   const rows:ReactNode[]=entries.map((entry,i)=>{
     if(entry.kind==='think') {
-      const phaseActive=streaming&&i===entries.length-1&&!hasResponse
+      const phaseActive=workingThought&&i===entries.length-1
       return <ReplyArea nested key={entry.key} message={message} view={{...fakeView,steps:[entry.step]}}
-        streaming={phaseActive} hasResponse={!phaseActive||hasResponse}/>
+        streaming={phaseActive} hasResponse={!phaseActive}/>
     }
-    if(entry.kind==='text')return <Markdown key={entry.key} content={entry.markdown} loading={false}
-      cacheKey={message.id+'-'+entry.key} disableLink={false} sources={view.sources}/>
     if(entry.kind==='image'){
       const job=entry.job
       const {prompt,model,size,n,source,mask}=job.request
@@ -178,13 +174,12 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   }
   const imageInFlight = entries.findLast(entry=>entry.kind==='image' && entry.job.state==='pending')
   const pendingImage = imageInFlight?.kind==='image'
-  const latestWork = entries.findLast(entry=>entry.kind!=='text')
   const liveStatus = pendingImage ? imageInFlight.job.request.source ? t.liveEdit : t.liveGenerate :
     streaming && latestWork?.kind==='web' && !latestWork.answer
       ? latestWork.call.input.action==='search' ? t.liveSearch : t.liveBrowse
       : undefined
   return <ReplyArea unified message={message} view={view}
-    streaming={streaming || pendingImage} hasResponse={hasResponse && !liveStatus &&
+    streaming={streaming || pendingImage} hasResponse={hasResponse && !liveStatus && !workingThought &&
       !(message.responses && streaming && message.responseStatusActive)}
     liveStatus={liveStatus}>
     <div className="turn-trace turn-trace-inner" data-turn-trace>{assembled}</div>

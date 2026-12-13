@@ -26,7 +26,7 @@ const server=http.createServer((req,res)=>{
       {name:'iPhone',width:390,height:844,phone:true},
       {name:'iPad',width:1024,height:768},
       {name:'Android',width:412,height:915,phone:true},
-    ])for(const format of ['completions','responses']){
+    ])for(const format of ['completions','responses','magpie-gpt','responses-interleaved','completions-interleaved','messages']){
       const config={...device,format,display:device.name==='Android'?'collapsed':'expanded'}
       const page=await browser.newPage({viewport:{width:device.width,height:device.height},locale:'zh-CN',colorScheme:device.phone?'dark':'light',hasTouch:true,isMobile:!!device.phone,
         userAgent:'Mozilla/5.0 ('+device.name+') AppleWebKit/605.1.15'})
@@ -36,17 +36,19 @@ const server=http.createServer((req,res)=>{
       await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
       await page.addInitScript(({name,format,display})=>{
         if(name==='Android'){window.seekDeckAndroid=true;window.seekDeckAndroidSmallestWidth=412}
-        const model=format==='responses'?'codex/gpt-5.4':'deepseek-v4-pro'
-        const ref={connectionId:'other',modelId:model}
+        const magpie=format==='magpie-gpt'
+        const wire=magpie?'completions':format.replace('-interleaved','')
+        const model=magpie?'codex/gpt-6.3-astra':wire==='responses'?'codex/gpt-5.4':wire==='messages'?'claude-sonnet-4-6':'deepseek-v4-pro'
+        const ref={connectionId:magpie?'magpie':'other',modelId:model}
         localStorage.setItem('chat-demo:locale','zh-CN')
         localStorage.setItem('chat-demo:thinking-display',display)
         localStorage.setItem('chat-demo:thinking','true')
-        localStorage.setItem('chat-demo:model-catalog-v1',JSON.stringify({defaultRef:ref,favorites:[ref],manual:{},efforts:{},directory:{other:[{id:model,efforts:['high']}]}}))
+        localStorage.setItem('chat-demo:model-catalog-v1',JSON.stringify({defaultRef:ref,favorites:[ref],manual:{},efforts:{},directory:{[ref.connectionId]:[{id:model,efforts:['high']}]}}))
         window.webkit={messageHandlers:{seekDeck:{postMessage:async req=>{
           if(req.op==='status')return{ready:true,epoch:'fixture',registry:true,officialKeyReady:true,mode:'official',model:'deepseek-flash',format:'messages'}
           if(req.op==='modelConnections')return{connections:[
             {id:'deepseek',kind:'official',label:'DeepSeek',base:'https://api.deepseek.com',format:'messages',hasKey:true},
-            {id:'other',kind:'custom',label:'Offline fixture',base:'https://fixture.invalid/v1',format,hasKey:true}
+            {id:ref.connectionId,kind:magpie?'magpie':'custom',label:'Offline fixture',base:'https://fixture.invalid/v1',format:wire,hasKey:true}
           ],legacy:ref}
           if(req.op==='location')return{status:'denied'}
           if(req.op==='publicPricing')throw Error('offline fixture')
@@ -57,22 +59,58 @@ const server=http.createServer((req,res)=>{
             const bytes=new TextEncoder().encode(frames.map(frame=>'data: '+(frame==='[DONE]'?frame:JSON.stringify(frame))+'\n\n').join(''))
             reply('data',{data:btoa(String.fromCharCode(...bytes))})
           }
-          const responses=format==='responses'
-          const delta=(reasoning,part=0)=>send(responses?
+          if(req.format!==wire)throw Error('Unexpected requested protocol: '+req.format)
+          const responses=wire==='responses'
+          const messages=wire==='messages'
+          let early=''
+          let block=-1
+          let thinking=false
+          const stopBlock=()=>{if(block>=0)send({type:'content_block_stop',index:block});thinking=false}
+          const startBlock=(type,text='')=>send({type:'content_block_start',index:++block,
+            content_block:type==='thinking'?{type,thinking:''}:{type,text}})
+          const delta=(reasoning,part=0)=>{
+            if(messages){
+              if(!thinking){stopBlock();startBlock('thinking');thinking=true}
+              send({type:'content_block_delta',index:block,delta:{type:'thinking_delta',thinking:reasoning}})
+              return
+            }
+            send(responses?
             {type:'response.reasoning_summary_text.delta',output_index:0,item_id:'summary-1',summary_index:part,delta:reasoning}:
             {id,model,choices:[{delta:{reasoning_content:reasoning}}]})
+          }
           const finish=text=>{
             if(responses)send({type:'response.completed',response:{id,model,output:[{type:'message',role:'assistant',phase:'final_answer',id:'message',
-              content:[{type:'output_text',text}]}]}})
+              content:[{type:'output_text',text:early+text}]}]}})
+            else if(messages){
+              stopBlock()
+              startBlock('text',text)
+              stopBlock()
+              send({type:'message_delta',delta:{stop_reason:'end_turn'},usage:{output_tokens:24}},{type:'message_stop'})
+            }
             else send({id,model,choices:[{delta:{content:text}}]},{id,model,choices:[{delta:{},finish_reason:'stop'}]},'[DONE]')
             reply('end')
           }
           setTimeout(()=>{
             reply('response',{status:200,contentType:'text/event-stream'})
-            send(responses?{type:'response.created',response:{id,model}}:{id,model,choices:[{delta:{role:'assistant'}}]})
+            send(responses?{type:'response.created',response:{id,model}}:messages?{type:'message_start',message:{id,model,role:'assistant',content:[]}}:{id,model,choices:[{delta:{role:'assistant'}}]})
             if(req.purpose==='turnTitle'){finish('动画设计');return}
             if(responses)send({type:'response.reasoning_text.delta',item_id:'summary-1',delta:'PRIVATE_MARKER'})
             window.pushThinking=delta
+            window.emitPreamble=value=>{
+              early=value
+              if(responses)send(
+                {type:'response.output_item.added',output_index:1,item:{id:'message',type:'message',role:'assistant',phase:'final_answer',content:[]}},
+                {type:'response.output_text.delta',item_id:'message',output_index:1,content_index:0,delta:value})
+              else if(messages){
+                stopBlock()
+                startBlock('text')
+                send({type:'content_block_delta',index:block,delta:{type:'text_delta',text:value}})
+                stopBlock()
+                // Opaque Anthropic thinking is never decoded or displayed.
+                send({type:'content_block_start',index:++block,content_block:{type:'redacted_thinking',data:'PRIVATE_MARKER'}},
+                  {type:'content_block_stop',index:block})
+              }else send({id,model,choices:[{delta:{content:value}}]})
+            }
             window.endFixture=()=>finish('动画设计已完成。')
           },30)
           return true
@@ -87,7 +125,7 @@ const server=http.createServer((req,res)=>{
         const area=page.locator('[data-turn-process]').last()
         const heading=area.locator(':scope > button')
         const pane=area.getByTestId('thinking-steps')
-        const header=heading.locator(format==='responses'?'[data-response-public-status]':'[data-testid=turn-thought-preview]')
+        const header=heading.locator(/responses|magpie/.test(format)?'[data-response-public-status]':'[data-testid=turn-thought-preview]')
         const screenshot=async label=>{
           if(!out)return
           fs.mkdirSync(out,{recursive:true})
@@ -115,6 +153,110 @@ const server=http.createServer((req,res)=>{
         const phase=area.locator('[data-narrow-thinking] > button')
         const summary=format==='responses'
         assert.equal(await phase.count(),0)
+        if(format.endsWith('-interleaved')||format==='messages'){
+          const publicSummary=format==='responses-interleaved'
+          const prose=page.locator('[data-model-reply]').last().locator('.ds-assistant-message-main-content')
+          const first='第一阶段：先整理。'
+          const second='第二阶段：正在复查。'
+          const early='我先说明处理方式。'
+          await page.evaluate(v=>window.pushThinking(v,0),first)
+          await header.filter({hasText:first}).waitFor()
+          await page.evaluate(v=>window.emitPreamble(v),early)
+          await prose.getByText(early,{exact:true}).waitFor()
+          if(publicSummary)assert.equal(await heading.locator('[data-work-orb=working]:not([data-work-paused])').count(),1)
+          await page.evaluate(v=>window.pushThinking(v,1),second)
+          await header.filter({hasText:second}).waitFor()
+          assert.equal(await header.getAttribute('aria-label'),second)
+          assert.equal(await area.getByText(early,{exact:true}).count(),0,'early prose must not move into the work panel')
+          await prose.getByText(early,{exact:true}).waitFor()
+          assert.equal(await heading.locator('[data-work-orb=working]:not([data-work-paused])').count(),1)
+          assert.equal(await heading.isDisabled(),publicSummary)
+          if(!publicSummary){
+            if(await heading.getAttribute('aria-expanded')==='false')await heading.tap()
+            assert.equal(await phase.count(),2)
+            assert.equal(await phase.first().getAttribute('aria-expanded'),'false')
+            // If the outer panel just opened, the narrow panel keeps the user's default.
+            if(await phase.last().getAttribute('aria-expanded')==='false')await phase.last().tap()
+            await pane.getByText(second,{exact:true}).waitFor()
+          }else{
+            assert.equal(await phase.count(),0)
+            assert.equal(await pane.count(),0)
+          }
+          assert.doesNotMatch(await prose.innerText(),/第一阶段|第二阶段|PRIVATE_MARKER/)
+          assert.doesNotMatch(await area.innerText(),/PRIVATE_MARKER/)
+          await screenshot('interleaved')
+          await page.evaluate(()=>window.endFixture())
+          await prose.getByText(early+'动画设计已完成。',{exact:true}).waitFor()
+          assert.equal(await area.getByText(/我先说明/).count(),0)
+          assert.equal(await heading.locator('[data-work-paused]').count(),1)
+          assert.deepEqual(errors,[])
+          console.log('PASS '+device.name+' '+format+' early prose, resumed thinking, and final body')
+          continue
+        }
+        if(format==='magpie-gpt'){
+          const prose=page.locator('[data-model-reply]').last().locator('.ds-assistant-message-main-content')
+          const early='我会把场景和交互代码放在同一个页面。'
+          await page.evaluate(()=>window.pushThinking('**旧状态**'))
+          await header.getByText('旧状态',{exact:true}).waitFor()
+          await page.evaluate(early=>window.emitPreamble(early),early)
+          await prose.getByText(early,{exact:true}).waitFor()
+          await page.evaluate(()=>{
+            window.pushThinking('**检查视角**')
+            window.pushThinking('**校对轮组**')
+            window.pushThinking('**准备最终代码**')
+          })
+          await header.getByText('准备最终代码',{exact:true}).waitFor()
+          assert.equal(await header.getAttribute('aria-label'),'准备最终代码')
+          assert.equal(await phase.count(),0)
+          assert.equal(await pane.count(),0)
+          assert.equal(await heading.isDisabled(),true)
+          assert.equal(await heading.getAttribute('aria-expanded'),null)
+          assert.equal(await heading.locator('[data-work-orb=working]:not([data-work-paused])').count(),1)
+          assert.equal(await area.getByText(early,{exact:true}).count(),0)
+          await screenshot('magpie-early-prose')
+          await page.evaluate(()=>window.endFixture())
+          await prose.getByText(/动画设计已完成/).waitFor()
+          assert.match(await prose.innerText(),/我会把场景和交互代码放在同一个页面。动画设计已完成。/)
+          assert.equal(await header.count(),0)
+          assert.equal(await heading.isDisabled(),true)
+          // Recreate the structure of the attached legacy export without
+          // storing the user's actual conversation in the test repository.
+          await page.waitForFunction(async()=>{
+            return await new Promise(resolve=>{
+              const o=indexedDB.open('chat-demo')
+              o.onsuccess=()=>{
+                const db=o.result,t=db.transaction('sessions','readwrite'),s=t.objectStore('sessions'),q=s.getAll()
+                let found=false
+                q.onsuccess=()=>{
+                  const session=q.result.find(it=>it.modelBinding?.modelId==='codex/gpt-6.3-astra')
+                  const a=session?.messages.find(it=>it.role==='assistant'&&it.responses&&it.status==='done')
+                  if(!a)return
+                  found=true
+                  delete a.responses
+                  delete a.responseSummary
+                  a.blocks=[
+                    {type:'thinking',thinking:'**旧阶段****中间阶段**',elapsedSeconds:20},
+                    {type:'text',text:'旧记录里提前输出的正文。',citations:[]},
+                    {type:'thinking',thinking:'**另一阶段****最后阶段**',elapsedSeconds:85},
+                    {type:'text',text:'最后正文仍然保留。',citations:[]}]
+                  s.put(session)
+                }
+                t.oncomplete=()=>{db.close();resolve(found)}
+                t.onerror=()=>{db.close();resolve(false)}
+              }
+              o.onerror=()=>resolve(false)
+            })
+          })
+          await page.reload()
+          await prose.getByText(/旧记录里提前输出的正文/).waitFor()
+          assert.match(await prose.innerText(),/最后正文仍然保留/)
+          assert.equal(await phase.count(),0)
+          assert.equal(await pane.count(),0)
+          assert.equal(await heading.isDisabled(),true)
+          assert.deepEqual(errors,[])
+          console.log('PASS '+device.name+' Magpie GPT: early prose, latest status, no disclosure, and legacy history')
+          continue
+        }
         await page.evaluate(()=>{
           const selector='[data-turn-process] > button bdi'
           window.framesSeen=[]

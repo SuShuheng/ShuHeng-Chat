@@ -347,7 +347,7 @@ const installThinkingAutoFollow = (scroller: HTMLDivElement) => {
 }
 
 const stepKey = (step: Step, index: number) =>
-  step.type === 'thinking' || step.type === 'text' || step.type === 'search'
+  step.type === 'thinking' || step.type === 'search'
     ? step.key
     : `${step.type}-${index}`
 
@@ -380,18 +380,6 @@ const StepItem = ({
         </ContentItem>
       )
     }
-    case 'text':
-      return (
-        <ContentItem isLast={isLast} active={false}>
-          <Markdown
-            content={step.markdown}
-            loading={streaming && isLast}
-            cacheKey={`${message.id}-${step.key}`}
-            disableLink={false}
-            sources={sources}
-          />
-        </ContentItem>
-      )
     case 'search':
       return <SearchRow step={step} message={message} streaming={streaming} isLast={isLast} />
     case 'open':

@@ -1185,7 +1185,7 @@ const restorePendingWork = (session:Session) => {
       const recoveredSelection=new Map<number,CapturedTool>()
       let received=false
       try{
-        for await (const event of recoverChatStream(recovery.id,controller.signal,recovery.format,recovery.model)){
+        for await (const event of recoverChatStream(recovery.id,controller.signal,recovery.format,recovery.model,session.modelBinding?.connectionId==='magpie')){
           captureAppTool(recoveredSelection,event)
           replay=applyEvent(replay,event,Date.now(),indexes)
           if(event.type==='content_block_start'||event.type==='content_block_delta')received=true

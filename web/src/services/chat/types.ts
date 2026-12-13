@@ -113,7 +113,7 @@ export type AssistantMessage = MessageBranch & {
   billingEarlierUnknown?: boolean
   /** Render model output from the protected billing tool as inert text from the first token. */
   billingReview?: true
-  /** This turn's visible body was received as Responses output_text. */
+  /** This turn separates visible prose from provider-published reasoning status. */
   responses?: true
   /** Public, abbreviated status only; never fed back to the model. */
   responseSummary?: string

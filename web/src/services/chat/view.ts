@@ -65,9 +65,7 @@ export type ReadLinkStep = { type: 'read_link'; links: PageItem[] }
 export type ThinkingStep = { type: 'thinking'; key: string; blocks: ThinkingPart[] }
 
 /** 工具调用前输出的说明文字 */
-export type PreambleStep = { type: 'text'; key: string; markdown: string }
-
-export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | PreambleStep
+export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep
 
 export type ReplyView = {
   steps: Step[]
@@ -193,7 +191,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   const steps: Step[] = []
   const mergedSearch = new Map<ServerToolKind, SearchStep>()
   let mergedThinking: ThinkingStep | null = null
-  let pendingText: { index: number; text: string; citations?: TextCitation[] }[] = []
+  const bodyText: { text: string; citations?: TextCitation[] }[] = []
 
   // 来源编号按搜索结果、打开的网页在回复中出现的顺序，与正文引用无关
   for (const block of reply.blocks) {
@@ -219,17 +217,6 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     }
   }
 
-  const flushPreamble = () => {
-    if (reply.responses || pendingText.length === 0) {
-      return
-    }
-    const { markdown } = joinTextBlocks(pendingText, registry)
-    if (markdown.trim()) {
-      steps.push({ type: 'text', key: `text-${pendingText[0].index}`, markdown })
-    }
-    pendingText = []
-  }
-
   reply.blocks.forEach((block, index) => {
     // 模板统一由 describeReply 展示，不能混入模型正文或工具步骤前的说明文字。
     if (block.type === 'text' && block.isTemplate) {
@@ -239,7 +226,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
       mergedThinking = null
     }
     if (block.type === 'text') {
-      pendingText.push({ index, text: block.text, citations: block.citations })
+      bodyText.push({ text: block.text, citations: block.citations })
       return
     }
     if (block.type === 'thinking') {
@@ -247,7 +234,6 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
       if (mergedThinking) {
         mergedThinking.blocks.push(block)
       } else if (block.thinking) {
-        flushPreamble()
         mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [block] }
         steps.push(mergedThinking)
       }
@@ -269,7 +255,6 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     ) {
       return
     }
-    flushPreamble()
     const { kind, input } = block
     const status = getStatus(result, streaming)
     const last = steps.at(-1)
@@ -345,7 +330,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     }
   })
 
-  const answer = pendingText.length > 0 ? joinTextBlocks(pendingText, registry) : null
+  const answer = bodyText.length > 0 ? joinTextBlocks(bodyText, registry) : null
   return {
     steps,
     answer: answer && answer.text ? answer : null,
