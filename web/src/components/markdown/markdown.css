@@ -220,6 +220,20 @@
   }
 }
 
+/* Keep inline math on the text baseline, but let long formulas pan locally. */
+.ds-markdown-inline-math {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.ds-markdown-inline-math > .katex {
+  flex: none;
+}
+
 .ds-markdown-math.katex-display {
   display: block;
   text-align: center;

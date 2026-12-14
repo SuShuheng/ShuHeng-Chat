@@ -194,7 +194,7 @@ export const legacyImageInputKey = (id:string) => 'image-input:'+id
 export const prepareVisionInputs = async (
   current:FileAttachment[], history:FileAttachment[], load:(id:string)=>Promise<Blob|undefined>, signal:AbortSignal,
   // Most recent rounds first; current uploads always have priority.
-  imageRounds: readonly [UserMessage, AssistantMessage][] = [], preferredImage?:string, contextLimit?:number, preparedPDFs?:VisionInputs, textOnlyPDF=false
+  imageRounds: readonly [UserMessage, AssistantMessage?][] = [], preferredImage?:string, contextLimit?:number, preparedPDFs?:VisionInputs, textOnlyPDF=false
 ):Promise<VisionInputs> => {
   const result = new Map<string,VisionPart[]>()
   let count=0, bytes=0, textChars=0
@@ -243,16 +243,16 @@ export const prepareVisionInputs = async (
     for (const [user,reply] of imageRounds) {
       const file=user.files.find(f=>f.id===preferredImage&&f.isImage)
       if(file) { await files([file],false); break }
-      const found=allGeneratedImages(reply).find((_,i)=>imageOutputKey(reply.id,i)===preferredImage)
+      const found=reply && allGeneratedImages(reply).find((_,i)=>imageOutputKey(reply.id,i)===preferredImage)
       if(found) { await generated(preferredImage,found.dataUrl); break }
     }
   }
   for (const [user,reply] of imageRounds) {
     // Include tool outputs even if the model didn't emit any accompanying text.
-    for (const [i,image] of allGeneratedImages(reply).entries())
+    if (reply) for (const [i,image] of allGeneratedImages(reply).entries())
       await generated(imageOutputKey(reply.id,i),image.dataUrl)
     await files(user.files,false)
-    if (reply.imageJob?.request.source && !user.files.some(file=>file.isImage))
+    if (reply?.imageJob?.request.source && !user.files.some(file=>file.isImage))
       await generated(legacyImageInputKey(reply.id),reply.imageJob.request.source)
   }
   await files(history,false)

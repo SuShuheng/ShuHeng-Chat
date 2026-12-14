@@ -228,12 +228,13 @@ export const replyRecoveryAction = (reply:AssistantMessage): 'retry'|'regenerate
 const isUsableReply = (message: Message): message is AssistantMessage =>
   message.role === 'assistant' &&
   (message.status === 'done' || message.status === 'stopped') &&
+  !message.error &&
   message.stopReason !== 'refusal' &&
   !message.blocks.some((block) => block.type === 'text' && block.isTemplate) &&
   (getReplyText(message) !== '' || allGeneratedImages(message).length>0 || message.deliveryRefs?.some(ref=>ref.kind==='render')===true)
 
 /** 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用 */
-const toUserParam = ({ content, files }: UserMessage, images?: VisionInputs, budget = {remaining: 120_000}): MessageParam => {
+const toUserParam = ({ content, files }: UserMessage, images?: VisionInputs, budget = {remaining: 120_000}): Extract<MessageParam, { role: 'user' }> => {
   const docs = files.flatMap(file=>{
     if (!file.documentMarkdown) return []
     const part = file.documentMarkdown.slice(0,budget.remaining)
@@ -323,23 +324,21 @@ const toAssistantParam = (
   }
 }
 
-/** 历史中会进入请求上下文的轮次：提问后紧跟可用回答的才保留 */
-export const getContextRounds = (history: Message[]): [UserMessage, AssistantMessage][] => {
-  const rounds: [UserMessage, AssistantMessage][] = []
-  for (let i = 0; i + 1 < history.length; i++) {
-    const [user, reply] = [history[i], history[i + 1]]
-    if (user.role === 'user' && isUsableReply(reply)) {
-      rounds.push([user, reply])
-      i++
-    }
+/** Sent user messages in visible-branch history remain relevant even if no answer succeeded. */
+export const getContextRounds = (history: Message[]): [UserMessage, AssistantMessage?][] => {
+  const rounds: [UserMessage, AssistantMessage?][] = []
+  for (let i = 0; i < history.length; i++) {
+    const user = history[i]
+    if (user.role !== 'user') continue
+    const reply = history[i + 1]
+    // Preserve the existing exclusion for a whole turn denied by provider safety.
+    if (reply?.role === 'assistant' && reply.stopReason === 'refusal') continue
+    rounds.push([user, reply && isUsableReply(reply) ? reply : undefined])
   }
   return rounds
 }
 
-/**
- * 把会话转成请求的 messages：只保留「提问 + 有回答的回复」成对的轮次，最后接上本轮提问。
- * 失败或没有回答的轮次不进上下文。续写时末尾再带上本轮 assistant。
- */
+/** Serialize visible history, followed by the current user request and optional prefill. */
 export const toRequestMessages = (
   history: Message[],
   question: UserMessage,
@@ -376,16 +375,27 @@ export const toRequestMessages = (
     docBudgets.set(user.id,{remaining:allowance})
   }
   for (const [user, reply] of rounds) {
-    const outputs = allGeneratedImages(reply)
+    const outputs = reply ? allGeneratedImages(reply) : []
     // The API adapters accept image input in user turns, not assistant prefills.
     // Label tool outputs explicitly as history, never as a new user request.
-    const legacyInput = images?.get(legacyImageInputKey(reply.id))
-    const hasInput = user.content || user.files.some(file=>file.documentMarkdown) || Boolean(legacyInput?.length) ||
-      (images?.size ? user.files.some(file=>images.has(file.id)) : false) || toFileBlocks(user.files).length > 0
-    const renderHistory=deliveredRenderHistory(reply,renderIndex)
+    const legacyInput = reply && images?.get(legacyImageInputKey(reply.id))
+    const hasInput = Boolean(user.content.trim() || user.files.some(file=>file.documentMarkdown) || legacyInput?.length ||
+      user.files.some(file=>images?.get(file.id)?.length) || toFileBlocks(user.files).length)
+    const renderHistory = reply && deliveredRenderHistory(reply,renderIndex)
     if (!hasInput && !outputs.length && !renderHistory) continue
-    appendReminder(reply.latestReminder)
+    appendReminder(reply?.latestReminder)
     let input = toUserParam(user, images, docBudgets.get(user.id))
+    if (!reply) {
+      // Compatible adapters may coalesce adjacent user messages. Delimit the
+      // whole earlier input, including attachments, before the current request.
+      const start = '[Earlier unanswered user message; context for the latest request.]'
+      const end = '[End of earlier unanswered user message.]'
+      const content = typeof input.content === 'string'
+        ? [start,input.content,end].join('\n\n')
+        : [{type:'text' as const,text:start},...input.content,{type:'text' as const,text:end}]
+      messages.push({...input,content})
+      continue
+    }
     if (input.role === 'user') {
       if (legacyInput?.length) {
         const parts = typeof input.content === 'string'
