@@ -267,6 +267,7 @@ const message: Read<ChatMessage> = (value) => {
       shuheng_artifact_tools:item.shuheng_artifact_tools===true ? true : undefined,
       shuheng_render_revisions:decodeRevisions(item.shuheng_render_revisions),
       shuheng_render_trace:decodeRenderTrace(item.shuheng_render_trace),
+      shuheng_app_tool_trace:decodeRenderTrace(item.shuheng_app_tool_trace),
       shuheng_delivery_refs:decodeDeliveryRefs(item.shuheng_delivery_refs,MAX_TURN_IMAGE_CANDIDATES),
       shuheng_image_selection_by_model:item.shuheng_image_selection_by_model===true || undefined,
       shuheng_selected_image_indices:Array.isArray(item.shuheng_selected_image_indices)

@@ -70,6 +70,7 @@ export type ChatMessage = {
   shuheng_artifact_tools?: true
   shuheng_render_revisions?: RenderRevision[]
   shuheng_render_trace?: RenderTrace[]
+  shuheng_app_tool_trace?: RenderTrace[]
   shuheng_delivery_refs?: DeliveryRef[]
   shuheng_billing_review?: true
   shuheng_responses?: true

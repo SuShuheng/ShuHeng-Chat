@@ -14,7 +14,7 @@ const problems:Partial<Record<string,TranslationKey>>={
   'dav-recovery-key':'davKeyProblem','dav-recovery-length':'davPasswordLength','dav-recovery-mismatch':'davPasswordMismatch','dav-recovery-legacy':'davLegacyPassword','dav-conditional':'davConditional','dav-invalid-address':'davInvalid','dav-auth':'davAuth',
   'dav-invalid-directory':'davDirectoryInvalid','dav-directory-not-found':'davDirectoryMissing',
   'dav-not-webdav':'davMethodUnsupported','dav-permission':'davPermission','dav-redirect':'davRedirect','dav-tls':'davTLS',
-  'dav-journal-multiple':'davJournalMultiple','dav-journal-nonempty':'davJournalNonempty','dav-confirm-new-host':'davNewHostCancelled','dav-busy':'davChecking','dav-journal-no-library':'davJournalMissing','dav-journal-pending':'davJournalPending',
+  'dav-journal-multiple':'davJournalMultiple','dav-journal-nonempty':'davJournalNonempty','dav-confirm-new-host':'davNewHostCancelled','dav-busy':'davChecking','dav-journal-no-library':'davJournalMissing','dav-journal-pending':'davJournalPending','dav-card-conflict':'davCardConflict',
   'dav-publish-unconfirmed':'davJournalPending','dav-original-unavailable':'davJournalOriginalMissing','dav-size':'davSize','dav-offline':'davOffline','dav-quota':'davQuota',
 }
 const Ring=()=>{

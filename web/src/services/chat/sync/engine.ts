@@ -1,9 +1,11 @@
+import { sameConversationWithDifferentCards } from './protocol.js'
 import type {Session} from '../types.js'
 import * as db from '../db.js'
 import { conflictCopy, initialManifest, objectName, parseManifest, parseRecord, runs, safeSession, sameMessages, tombstone, validAsset,
   type Manifest,type WireRecord } from './protocol.js'
 import {base64,unbase64,deserialize,serialize,downloadAsset,getObject,uploadAsset,putObject,type Dav,type Transfer} from './transport.js'
 
+export type SyncRunResult={partial:boolean;cardConflict:boolean}
 export type Hooks={
   canApply:(id:string)=>boolean
   recover:(session:Session)=>Promise<void>
@@ -127,7 +129,7 @@ export class ChatSyncEngine {
   }
 
 
-  async run():Promise<void>{
+  async run():Promise<SyncRunResult|undefined>{
     const uploaded=new Set<string>()
     for(let attempt=0;attempt<7;attempt++){
       if(!this.hooks.keepGoing())return
@@ -140,6 +142,7 @@ export class ChatSyncEngine {
       const next:Manifest={version:1,revision:remote.revision+1,records:Object.assign(Object.create(null),remote.records)}
       const downloading:Array<{id:string; stamp?:string; ref:string; change?:Parameters<typeof db.applySyncRecord>[4]}>=[]
       const publishing:Array<{id:string; stamp?:string; ref:string}>=[]
+      let cardConflict=false
       for(const id of ids){
         if(!this.hooks.keepGoing())return
         if(!this.hooks.canApply(id))continue
@@ -171,6 +174,11 @@ export class ChatSyncEngine {
               downloading.push({id,stamp,ref,change:{fork:conflictCopy(row),files,retainDirty:true}})
             }else{
               const diverged=local&&localChanged&&!sameMessages(safeSession(local),row)
+              if(diverged&&sameConversationWithDifferentCards(safeSession(local),row)){
+                // Keep both devices' content intact; do not advance the base
+                // or publish a stale replacement without a new decision.
+                cardConflict=true;continue
+              }
               downloading.push({id,stamp,ref,change:{session:row,files,retainDirty:orphan,...(diverged&&{fork:conflictCopy(local,row)})}})
             }
           }
@@ -208,7 +216,7 @@ export class ChatSyncEngine {
       }
       await this.hooks.changed(refresh)
       if(!this.hooks.keepGoing())return
-      if(!publishing.length&&etag)return
+      if(!publishing.length&&etag)return {partial:cardConflict,cardConflict}
       await db.stageSyncCommit(this.scope,publishing)
       if(!this.hooks.keepGoing())return
       this.hooks.commit()
@@ -217,7 +225,7 @@ export class ChatSyncEngine {
       if(![200,201,204].includes(write.code))throw Error('dav-write')
       if(write.etag)this.cache={etag:write.etag,manifest:next}
       for(const p of publishing)await db.noteSyncCommit(this.scope,p.id,p.stamp,p.ref)
-      return
+      return {partial:cardConflict,cardConflict}
     }
     throw Error('dav-busy')
   }

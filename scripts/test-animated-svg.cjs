@@ -59,16 +59,26 @@ const server = http.createServer((req,res) => {
         const end=()=>{emit([{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'end_turn'}},
           {type:'message_stop'}]);window.seekDeckReceive({type:'end',id})}
         if(body.system?.startsWith('Produce a concise chat title')){setTimeout(()=>{start();delta('代码预览验证');end()},15);return true}
-        if(body.system?.includes('"tool":"shuheng_create_render"')){
+        if(body.system?.includes('"tool":"shuheng_check_render"')){
           setTimeout(()=>{start();delta('把三个星球放在平行的轨道上，用不同的颜色区分。');end()},15)
           return true
         }
-        if(!body.tools?.some(tool=>tool.name==='shuheng_create_render'))throw Error('render tool must be offered')
+        if(body.system?.includes('"tool":"shuheng_write_render"')){
+          const hit=body.system.match(/"id":"([^"]+)","kind":"svg","draft":true/)
+          if(!hit)throw Error('missing SVG draft ID in tool receipt')
+          window.seekDeckReceive({type:'response',id,status:200,contentType:'text/event-stream'})
+          emit([{type:'message_start',message:{id,model}},
+            {type:'content_block_start',index:0,content_block:{type:'tool_use',name:'shuheng_check_render',id:'fixture_svg_check',input:{id:hit[1],mode:'offline'}}},
+            {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}])
+          window.seekDeckReceive({type:'end',id})
+          return true
+        }
+        if(!body.tools?.some(tool=>tool.name==='shuheng_write_render'))throw Error('render tool must be offered')
         window.bridgeRequests.push({id})
         window.submitSVG=source=>{
           window.seekDeckReceive({type:'response',id,status:200,contentType:'text/event-stream'})
           emit([{type:'message_start',message:{id,model}},
-            {type:'content_block_start',index:0,content_block:{type:'tool_use',name:'shuheng_create_render',id:'fixture_svg_'+window.started,input:{kind:'svg',source}}},
+            {type:'content_block_start',index:0,content_block:{type:'tool_use',name:'shuheng_write_render',id:'fixture_svg_'+window.started,input:{kind:'svg',source}}},
             {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}])
           window.seekDeckReceive({type:'end',id})
         }

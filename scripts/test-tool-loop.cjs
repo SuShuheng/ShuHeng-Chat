@@ -176,7 +176,7 @@ const server = http.createServer((req,res) => {
      assert(JSON.stringify(counts.models.at(-1)).includes('https://example.com/result-'+searchCount))
    }
    const remaining=counts.models.at(-1).tools??[]
-   const harmless=['shuheng_select_images','shuheng_get_system_prompt','shuheng_create_render','shuheng_update_render','shuheng_check_render','shuheng_read_render']
+   const harmless=['shuheng_select_images','shuheng_get_system_prompt','shuheng_write_render','shuheng_search_render','shuheng_update_render','shuheng_check_render','shuheng_read_render']
    assert(remaining.every(t=>fixture.image&&harmless.includes(t.name??t.function?.name)))
    if(fixture.imageCount===2)assert((counts.models.at(-1).tools??[]).some(t=>(t.name??t.function?.name)==='shuheng_select_images'))
    assert.equal((counts.models[0].tools??[]).length>0,true)

@@ -133,6 +133,7 @@ export type AssistantMessage = MessageBranch & {
   artifactTools?: true
   renderRevisions?: RenderRevision[]
   renderTrace?: RenderTrace[]
+  appToolTrace?: RenderTrace[]
   deliveryRefs?: DeliveryRef[]
   imageSelectionByModel?: boolean
   /** Post-tool text is a separate call to the same conversation model. */

@@ -57,6 +57,7 @@ export const en = {
   davJournalMissing: "The new sync library could not be found. Verify the folder or create it on one device first.",
   davPartial: "Partially synced",
   davJournalPending: "Some journal changes are not fully visible yet. Local chats are kept, and sync will retry.",
+  davCardConflict: "This card was edited differently on another device. Neither copy was overwritten.",
   davJournalOriginalMissing: "An original attachment is unavailable, so this chat was not uploaded. Download the original on the source device and retry.",
   davAddressHint: "HTTP addresses are tried over HTTPS. Credentials are never sent over HTTP.",
   davAddress: "WebDAV address (HTTP / HTTPS)",

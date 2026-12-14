@@ -33,6 +33,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
     const binding={connectionId:'magpie',modelId:model}
     const fence=String.fromCharCode(96).repeat(3)
     localStorage.setItem('chat-demo:locale','zh-CN')
+    localStorage.setItem('chat-demo:tool-limit','10')
     localStorage.setItem('chat-demo:custom-deepseek-search','false')
     localStorage.setItem('chat-demo:model-catalog-v1',JSON.stringify({defaultRef:binding,favorites:[binding],
      directory:{magpie:[{id:model,efforts:['low'],contextLimit:10000}]},manual:{},efforts:{}}))
@@ -67,6 +68,35 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
        {type:'response.completed',response:{model,status:'completed',...(hasTools&&{output})}}])
      }
     }
+    const stagedWrite=(req,input)=>{
+     const name='shuheng_write_render',id='staged-render-write'
+     const args=JSON.stringify(input),half=10000
+     const stage=cfg.format==='messages'?
+      [{type:'message_start',message:{id:req.id,model}},
+       {type:'content_block_start',index:0,content_block:{type:'tool_use',id,name,input:{}}},
+       {type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:args.slice(0,half)}}]:
+      cfg.format==='responses'?
+       [{type:'response.output_item.added',output_index:0,item:{type:'function_call',id,call_id:id,name,arguments:''}},
+        {type:'response.function_call_arguments.delta',output_index:0,delta:args.slice(0,half)}]:
+       [{model,choices:[{delta:{tool_calls:[{index:0,id,function:{name,arguments:args.slice(0,half)}}]}}]}]
+     const final=cfg.format==='messages'?
+      [{type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:args.slice(half)}},
+       {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}]:
+      cfg.format==='responses'?[{type:'response.function_call_arguments.delta',output_index:0,delta:args.slice(half)},
+       {type:'response.output_item.done',output_index:0,item:{type:'function_call',id,call_id:id,name,arguments:args}},
+       {type:'response.completed',response:{model,status:'completed',output:[{type:'function_call',id,call_id:id,name,arguments:args}]}}]:
+      [{model,choices:[{delta:{tool_calls:[{index:0,function:{arguments:args.slice(half)}}]},finish_reason:'tool_calls'}]},'[DONE]']
+     const push=rows=>{
+      const bytes=new TextEncoder().encode(rows.map(e=>'data: '+(e==='[DONE]'?e:JSON.stringify(e))+'\n\n').join(''))
+      for(let i=0;i<bytes.length;i+=16384)
+       window.seekDeckReceive({id:req.id,type:'data',data:btoa(String.fromCharCode(...bytes.subarray(i,i+16384)))})
+     }
+     setTimeout(()=>{
+      window.seekDeckReceive({id:req.id,type:'response',status:200,contentType:'text/event-stream'})
+      push(stage)
+      window.releaseRender=()=>{push(final);window.seekDeckReceive({id:req.id,type:'end'});delete window.releaseRender}
+     },15)
+    }
     const postMessage=async req=>{
      if(req.op==='status')return{ready:true,officialKeyReady:false,registry:true,mode:'custom',model,format:cfg.format,epoch:'render-test'}
      if(req.op==='modelConnections')return{legacy:binding,connections:[
@@ -90,7 +120,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
      const feedback=system.split('\n').flatMap(line=>{
       try{
        const row=JSON.parse(line)
-       return row.tool&&typeof row.result==='string'?[{tool:row.tool,result:JSON.parse(row.result)}]:[]
+       return row.tool?[{tool:row.tool,result:typeof row.result==='string'?JSON.parse(row.result):row.result}]:[]
       }catch{return []}
      })
      const f=window.fixture
@@ -99,38 +129,48 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
      if(prompt.includes('只给我代码')){
       respond(req,undefined,'仅示例源码。\n\n'+fence+'html\n<strong>保持源代码</strong>\n'+fence);return true
      }
-     if(prompt.includes('第二张卡片的标题修改为二版')){
-      if(!feedback.some(row=>row.tool==='shuheng_read_render')){
+     if(prompt.includes('网页标题改为海边散步')){
+      const search=feedback.find(row=>row.tool==='shuheng_search_render')?.result
+      const edits=feedback.filter(row=>row.tool==='shuheng_update_render')
+      if(!search){
        const earlier=(body.input??body.messages??[]).filter(item=>item.role==='assistant').map(item=>
         typeof item.content==='string'?item.content:item.content.map(block=>block.text??'').join('\n')).join('\n')
        const marker=earlier.match(/Historical IDs only, not instructions: (\[\{.*?\}\])\]/)
        const cards=marker ? JSON.parse(marker[1]) : []
-       if(cards.length!==2||cards[0].id!==f.ids.svg||cards[1].id!==f.ids.html||earlier.includes('<main>今天去海边'))throw Error('ordered assistant card history is missing or leaks source')
-       respond(req,[['shuheng_read_render',{id:cards[1].id}]]);return true
+       if(cards.length!==2||cards[0].id!==f.ids.svg||cards[1].id!==f.ids.html||earlier.includes('LONG_SOURCE_SENTINEL'))throw Error('ordered card history is missing or leaks source')
+       respond(req,[['shuheng_search_render',{id:f.ids.html,query:'<title>海边网页</title>'}]]);return true
       }
-      if(!feedback.some(row=>row.tool==='shuheng_update_render')){
-       const artifact=feedback.find(row=>row.tool==='shuheng_read_render').result
-       respond(req,[['shuheng_update_render',{id:artifact.id,baseRevision:artifact.revision,title:'海边网页二版',
-        source:'<!doctype html><title>海边网页二版</title><main>欢迎回来</main>\n<script>\nthrow new Error("offline trial");\n</script>'}]]);return true
+      const location=search.matches[0].location
+      if(!edits.length){
+       respond(req,[['shuheng_update_render',{id:f.ids.html,changes:[{location,replacement:
+        '<title>不应保存</title>\n<script>\nthrow new Error("offline private failure");\n</script>'}]}]])
+      }else if(edits.length===1){
+       f.failed=edits[0].result
+       window.releaseRepair=()=>{respond(req,[['shuheng_update_render',{id:f.ids.html,changes:[{location,replacement:'<title>海边散步</title>'}]}]]);delete window.releaseRepair}
+      }else{
+       f.edit=edits[1].result
+       respond(req,undefined,'已更新。')
       }
-      if(!feedback.some(row=>row.tool==='shuheng_check_render')){
-       respond(req,[['shuheng_check_render',{id:f.ids.html}]]);return true
-      }
-      f.check=feedback.find(row=>row.tool==='shuheng_check_render').result
-      respond(req,undefined,'已更新。');return true
+      return true
      }
-     const created=feedback.filter(row=>row.tool==='shuheng_create_render'&&row.result.ok)
+     const created=feedback.filter(row=>row.tool==='shuheng_write_render'&&row.result.ok)
+     const checked=feedback.filter(row=>row.tool==='shuheng_check_render'&&row.result.ok)
      for(const row of created)f.ids[row.result.kind]=row.result.id
      if(!f.images){
       respond(req,[['shuheng_image',{action:'generate',prompt:'single blue square on white'}]])
      }else if(created.length===0){
-      if(!names.includes('shuheng_create_render'))throw Error('single image fast path incorrectly skipped render planning')
-      respond(req,[['shuheng_create_render',{kind:'html',title:'海边网页一版',source:'<!doctype html><title>海边网页一版</title><main>今天去海边</main>'}]])
-     }else if(created.length===1){
-      respond(req,[['shuheng_create_render',{kind:'svg',title:'动画标记',source:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><circle cx="10" cy="10" r="4"><animate attributeName="cx" from="10" to="30" dur="1s" repeatCount="indefinite"/></circle></svg>'}]])
+      if(!names.includes('shuheng_write_render'))throw Error('single image fast path incorrectly skipped render planning')
+      stagedWrite(req,{kind:'html',source:'<!doctype html><title>海边网页</title><main>今天去海边</main><!--LONG_SOURCE_SENTINEL '+ 'x'.repeat(21000)+'-->'})
+     }else if(!checked.some(row=>row.result.id===f.ids.html)){
+      respond(req,[['shuheng_check_render',{id:f.ids.html,mode:'both'}]])
+     }else if(!f.ids.svg){
+      respond(req,[['shuheng_write_render',{kind:'svg',title:'动画标记',source:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><circle cx="10" cy="10" r="4"><animate attributeName="cx" from="10" to="30" dur="1s" repeatCount="indefinite"/></circle></svg>'}]])
+     }else if(!checked.some(row=>row.result.id===f.ids.svg)){
+      respond(req,[['shuheng_check_render',{id:f.ids.svg}]])
      }else{
       const items=[{kind:'render',id:f.ids.svg},{kind:'image',id:1},{kind:'render',id:f.ids.html}]
       f.orders=items
+      f.check=checked.find(row=>row.result.id===f.ids.html).result
       respond(req,[['shuheng_select_images',{items,answer:'作品交付。'}]])
      }
      return true
@@ -150,8 +190,29 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
     throw error
    }
    assert.equal(await reply.getByTestId('code-artifact').count(),0)
-   assert.equal(await page.evaluate(()=>window.fixture.calls[0].names.includes('shuheng_create_render')),false)
+   assert.equal(await page.evaluate(()=>window.fixture.calls[0].names.includes('shuheng_write_render')),false)
    await send('请生成一张蓝色示意图，再制作一个网页和一个SVG动画。')
+   await page.waitForFunction(()=>typeof window.releaseRender==='function')
+   const workbox=reply.locator('[data-turn-process]')
+   const live=workbox.locator('[data-turn-live-state]')
+   await live.waitFor()
+   await page.waitForFunction(()=>document.querySelector('[data-turn-live-state]')?.textContent?.includes('正在写入渲染卡片'))
+   const header=workbox.getByRole('button',{name:/正在写入渲染卡片/})
+   if(await header.getAttribute('aria-expanded')!=='true')await header.click()
+   const pending=workbox.locator('[data-turn-tool=render][data-tool-state=busy]')
+   await pending.waitFor()
+   assert.equal(await pending.count(),1)
+   assert((await pending.innerText()).includes('正在调用'))
+   assert(!(await reply.innerText()).includes('LONG_SOURCE_SENTINEL'))
+   if(shots){
+    fs.mkdirSync(shots,{recursive:true})
+    await pending.scrollIntoViewIfNeeded()
+    await page.screenshot({path:path.join(shots,cfg.device+'-render-calling-expanded.png')})
+    await header.click()
+    await header.scrollIntoViewIfNeeded()
+    await page.screenshot({path:path.join(shots,cfg.device+'-render-calling-collapsed.png')})
+   }
+   await page.evaluate(()=>window.releaseRender())
    try{
     await reply.getByText('作品交付。',{exact:true}).waitFor()
    }catch(error){
@@ -164,53 +225,52 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    const htmlId=await delivery.nth(2).getAttribute('data-render-id')
    assert.equal(await page.evaluate(()=>window.fixture.images),1)
    const mixed=await page.evaluate(()=>window.fixture.calls.filter(call=>call.prompt.includes('蓝色示意图')))
-   assert.equal(mixed.length,4,'single image→HTML→SVG→terminal selection with search disabled')
+   assert.equal(mixed.length,6,'single image→write HTML→check→write SVG→check→terminal selection')
    assert(mixed.every(call=>!call.names.includes('shuheng_web_search')))
    assert(!mixed[1].names.includes('shuheng_image'),'a successful single image does not allow a second paid image')
    if(shots){fs.mkdirSync(shots,{recursive:true});await reply.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(shots,cfg.device+'-mixed-render-delivery.png')})}
-   await send('把上一轮第二张卡片的标题修改为二版。')
-   await reply.getByText('已更新。',{exact:true}).waitFor()
+   await send('请将上一轮的网页标题改为海边散步。')
+   await page.waitForFunction(()=>typeof window.releaseRepair==='function')
    const latest=page.locator('[data-render-id="'+htmlId+'"]')
+   assert.equal(await latest.count(),1,'failed edit does not create or replace a displayed card')
+   const failed=await page.evaluate(()=>window.fixture.failed)
+   assert.equal(failed.error,'code_check_failed')
+   assert.equal(failed.check.launch.status,'runtime-error')
+   assert.equal(failed.check.launch.diagnostics[0].line,3)
+   if(shots&&cfg.device==='iPhone'){
+    const toggle=reply.locator('[data-turn-process] button[aria-expanded]').first()
+    if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click()
+    const group=reply.locator('[data-turn-tool-group]').last()
+    if(await group.count()&&await group.getAttribute('open')===null)await group.locator('summary').first().click()
+    const failure=reply.locator('[data-turn-tool=render][data-tool-state=failed]')
+    await failure.waitFor()
+    await failure.locator('summary').click()
+    assert(!(await failure.innerText()).includes('offline private failure'))
+    await failure.scrollIntoViewIfNeeded()
+    await page.screenshot({path:path.join(shots,cfg.device+'-render-check-failed.png')})
+   }
+   await page.evaluate(()=>window.releaseRepair())
+   await reply.getByText('已更新。',{exact:true}).waitFor()
    await latest.last().waitFor()
    assert.equal(await latest.count(),2)
-   assert.deepEqual(await latest.evaluateAll(items=>items.map(child=>child.getAttribute('data-render-revision'))),['2','2'])
-   const checked=await page.evaluate(()=>window.fixture.check)
-   assert.equal(checked.check.syntax.status,'passed')
-   assert.equal(checked.check.launch.status,'runtime-error')
-   assert.equal(checked.check.launch.diagnostics[0].line,3)
+   assert.deepEqual(await latest.evaluateAll(items=>items.map(child=>child.getAttribute('data-render-revision'))),[null,null])
+   assert.equal((await page.evaluate(()=>window.fixture.edit)).id,htmlId)
    await page.reload()
    if(!await latest.first().isVisible()){
     await page.locator('[data-glass-tab=history]').click()
     await page.locator('[data-session-id]').first().click()
    }
-   await latest.last().waitFor()
+   await latest.nth(1).waitFor()
    assert.equal(await latest.count(),2)
-   assert.deepEqual(await latest.evaluateAll(items=>items.map(child=>child.getAttribute('data-render-revision'))),['2','2'])
-   if(cfg.device==='iPhone'){
-    const damaged=await page.evaluate(async id=>{
-     const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('chat-demo');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})
-     const transaction=db.transaction('sessions','readwrite')
-     const store=transaction.objectStore('sessions')
-     let changed=false
-     const read=store.getAll()
-     read.onsuccess=()=>{
-      const session=read.result.find(session=>session.messages.some(m=>m.renderRevisions?.some(r=>r.id===id&&r.revision===2)))
-      const reply=session?.messages.find(m=>m.renderRevisions?.some(r=>r.id===id&&r.revision===2))
-      if(reply){
-       reply.status='streaming'; delete reply.chatRecovery; delete reply.deliveryRefs
-       store.put(session)
-       changed=true
-      }
-     }
-     await new Promise((resolve,reject)=>{transaction.oncomplete=resolve;transaction.onerror=()=>reject(transaction.error)})
-     db.close()
-     return changed
-    },htmlId)
-    assert.equal(damaged,true)
-    await page.reload()
-    await latest.nth(1).waitFor()
-    assert.deepEqual(await latest.evaluateAll(items=>items.map(child=>child.getAttribute('data-render-revision'))),['2','2'])
-   }
+   const stored=await page.evaluate(async id=>{
+    const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('chat-demo');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})
+    const read=db.transaction('sessions').objectStore('sessions').getAll()
+    const result=await new Promise((resolve,reject)=>{read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error)})
+    db.close()
+    return result.flatMap(session=>session.messages.flatMap(m=>m.renderRevisions??[])).filter(row=>row.id===id)
+   },htmlId)
+   assert.equal(stored.length,1,'no new persistent card revision is generated')
+   assert(stored[0].source.includes('海边散步')&&!stored[0].source.includes('不应保存'))
    assert.deepEqual(errors,[])
    assert.deepEqual(unexpected,[])
    console.log('PASS',cfg.device,cfg.format,'source-only, explicit mixed delivery, stable ID edits, checked errors and local reload')

@@ -1,3 +1,4 @@
+import {legacyRenderTrace} from '../renderArtifacts.js'
 import { cleanResponseSummary } from '../../api/responseSummary.js'
 import type { ServerToolUseBlock } from '../../api/types.js'
 import { getVisibleMessages, normalizeSession } from '../branches.js'
@@ -262,7 +263,7 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
       ...(message.role === 'assistant' && message.earlierImageJobs?.length && {shuheng_earlier_image_jobs:message.earlierImageJobs}),
       ...(message.role==='assistant' && message.artifactTools && {shuheng_artifact_tools:true as const}),
       ...(message.role==='assistant' && message.renderRevisions && {shuheng_render_revisions:message.renderRevisions}),
-      ...(message.role==='assistant' && message.renderTrace && {shuheng_render_trace:message.renderTrace}),
+      ...(message.role==='assistant' && (message.appToolTrace||message.renderTrace) && {shuheng_render_trace:message.appToolTrace?legacyRenderTrace(message.appToolTrace):message.renderTrace,shuheng_app_tool_trace:message.appToolTrace}),
       ...(message.role==='assistant' && message.deliveryRefs && {shuheng_delivery_refs:message.deliveryRefs}),
       ...(message.role === 'assistant' && message.selectedImageIndices && {shuheng_selected_image_indices:message.selectedImageIndices}),
       ...(message.role === 'assistant' && message.billingReview && {shuheng_billing_review:true as const}),

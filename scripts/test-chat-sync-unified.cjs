@@ -420,6 +420,34 @@ const evolve=(base,suffix)=>{
     assert(!(await read(a,'sessions')).some(row=>row.id==='topic'))
     await newPeer.close()
    }
+   const gallery=initial('card-sync-only')
+   gallery.messages[0].files=[]
+   const id='render_'+('1'.repeat(32))
+   gallery.messages[1].renderRevisions=[{id,revision:1,kind:'html',source:'<main>Original card</main>'}]
+   gallery.messages[1].deliveryRefs=[{kind:'render',id}]
+   gallery.messages[1].artifactTools=true
+   const cardSource=async page=>(await read(page,'sessions')).find(row=>row.id===gallery.id)?.messages[1].renderRevisions[0].source
+   await seed(a,gallery)
+   const baseWrites=journals.get(provider).writes
+   await a.reload()
+   await until(()=>journals.get(provider).writes===baseWrites+1)
+   await b.reload()
+   await until(async()=>await cardSource(b)==='<main>Original card</main>')
+   const localA=structuredClone(gallery),localB=structuredClone(gallery)
+   localA.messages[1].renderRevisions[0].source='<main>Device A</main>'
+   localB.messages[1].renderRevisions[0].source='<main>Device B</main>'
+   await seed(b,localB)
+   await seed(a,localA)
+   await a.reload()
+   await until(()=>journals.get(provider).writes===baseWrites+2)
+   await b.reload()
+   await openForm(b)
+   await b.getByText(/同一张渲染卡片在多台设备上有不同改动/).waitFor()
+   assert.equal(await cardSource(a),'<main>Device A</main>')
+   assert.equal(await cardSource(b),'<main>Device B</main>')
+   assert.equal(journals.get(provider).writes,baseWrites+2)
+   assert.equal((await read(b,'sessions')).filter(x=>x.branch?.parentSessionId===gallery.id).length,0)
+   console.log('Card-only WebDAV conflict kept both devices without another journal event or conversation fork')
    await a.close();await b.close()
    console.log('Journal '+provider+' fixture: create, join, encrypted attachments, concurrent convergence; no state overwrite')
   }

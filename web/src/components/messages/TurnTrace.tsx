@@ -1,8 +1,11 @@
 import { useState, type ReactNode } from 'react'
 import { useSettings } from '../../services/settings.js'
 import type { ServerToolUseBlock, WebFetchToolResultBlock, WebSearchToolResultBlock } from '../../services/api/types.js'
-import { imageBatches, type ImageJob } from '../../services/chat/imageJobs.js'
-import { CHECK_RENDER_TOOL, CREATE_RENDER_TOOL, READ_RENDER_TOOL, UPDATE_RENDER_TOOL, type RenderTrace } from '../../services/chat/renderArtifacts.js'
+import { IMAGE_TOOL_NAME, imageBatches, type ImageJob } from '../../services/chat/imageJobs.js'
+import { CHECK_RENDER_TOOL, CREATE_RENDER_TOOL, READ_RENDER_TOOL, SEARCH_RENDER_TOOL, UPDATE_RENDER_TOOL, WRITE_RENDER_TOOL, type RenderActivity, type RenderTrace } from '../../services/chat/renderArtifacts.js'
+import { PUBLIC_SYSTEM_PROMPT_TOOL_NAME, SEARCH_TOOL_NAME } from '../../services/chat/toolLoop.js'
+import { SELECT_IMAGES_TOOL_NAME } from '../../services/chat/imageSelection.js'
+import { useRenderActivity } from '../../services/chat/renderActivity.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
 import type { ReplyView, ThinkingStep } from '../../services/chat/view.js'
 import { IconBrowseOutline16, IconCheckOutline16, IconChevronRightOutline14, IconEditOutline16, IconLinkOutline16, IconSearchOutline16 } from '../base/icons.js'
@@ -15,17 +18,17 @@ type Line =
   | {key:string;kind:'think';step:ThinkingStep}
   | {key:string;kind:'web';call:ServerToolUseBlock;answer?:ToolOutput}
   | {key:string;kind:'image';job:ImageJob;ids:number[]}
-  | {key:string;kind:'render';trace:RenderTrace}
+  | {key:string;kind:'render';trace:RenderTrace|RenderActivity}
 const labels = {
   'zh-CN': {search:'网络搜索',open:'打开网页',find:'页内查找',read:'读取链接',generation:'生成图片',edit:'编辑图片',liveSearch:'正在搜索网页',liveBrowse:'正在浏览网页',liveGenerate:'正在生成图像',liveEdit:'正在编辑图像',
-    selection:'选择交付图片',group:'已调用工具',runningGroup:'正在调用工具',times:'次',input:'输入',output:'输出',busy:'进行中',done:'完成',failed:'失败',unknown:'未确认',empty:'暂无输出',images:'张图片'},
+    selection:'选择交付图片',group:'已调用工具',runningGroup:'正在调用工具',times:'次',input:'输入',output:'输出',busy:'正在调用',cancelled:'已取消',done:'完成',failed:'失败',unknown:'未确认',empty:'暂无输出',images:'张图片'},
   'zh-TW': {search:'網路搜尋',open:'開啟網頁',find:'頁內查找',read:'讀取連結',generation:'生成圖片',edit:'編輯圖片',liveSearch:'正在搜尋網頁',liveBrowse:'正在瀏覽網頁',liveGenerate:'正在生成圖像',liveEdit:'正在編輯圖像',
-    selection:'選擇交付圖片',group:'已呼叫工具',runningGroup:'正在呼叫工具',times:'次',input:'輸入',output:'輸出',busy:'進行中',done:'完成',failed:'失敗',unknown:'未確認',empty:'暫無輸出',images:'張圖片'},
+    selection:'選擇交付圖片',group:'已呼叫工具',runningGroup:'正在呼叫工具',times:'次',input:'輸入',output:'輸出',busy:'正在呼叫',cancelled:'已取消',done:'完成',failed:'失敗',unknown:'未確認',empty:'暫無輸出',images:'張圖片'},
   'en-US': {search:'Web search',open:'Open webpage',find:'Find in page',read:'Read link',generation:'Generate images',edit:'Edit image',liveSearch:'Searching the web',liveBrowse:'Browsing the web',liveGenerate:'Generating image',liveEdit:'Editing image',
-    selection:'Select final images',group:'Tools used',runningGroup:'Calling tools',times:'calls',input:'Input',output:'Output',busy:'Running',done:'Completed',failed:'Failed',unknown:'Unconfirmed',empty:'No output yet',images:'images'},
+    selection:'Select final images',group:'Tools used',runningGroup:'Calling tools',times:'calls',input:'Input',output:'Output',busy:'Calling',cancelled:'Canceled',done:'Completed',failed:'Failed',unknown:'Unconfirmed',empty:'No output yet',images:'images'},
 } as const
 
-function timeline(message:AssistantMessage,waiting:boolean):Line[] {
+function timeline(message:AssistantMessage,waiting:boolean,activity:readonly RenderActivity[]):Line[] {
   const entries:Line[]=[]
   const output=new Map<string,ToolOutput>()
   let imageCount=0
@@ -36,9 +39,14 @@ function timeline(message:AssistantMessage,waiting:boolean):Line[] {
   for(const b of message.blocks)if(b.type==='web_fetch_tool_result'||b.type==='web_search_tool_result')output.set(b.tool_use_id,b)
   let order=0
   const putImages=(at:number)=>{
-    message.renderTrace?.forEach((trace,i)=>{
-      if(trace.order===at)entries.push({key:'render-'+i,kind:'render',trace})
+    const counts=new Map<string,number>();
+    (message.appToolTrace??message.renderTrace)?.forEach(trace=>{
+      const count=counts.get(trace.name)??0
+      counts.set(trace.name,count+1)
+      if(trace.order===at)entries.push({key:trace.name+'-'+count,kind:'render',trace})
     })
+    for(const trace of activity)if(!trace.hidden&&trace.order===at&&!entries.some(entry=>entry.key===trace.key))
+      entries.push({key:trace.key,kind:'render',trace})
     jobs.forEach(({job,ids},i)=>{
       if(job.traceOrder===at)entries.push({key:'image-'+i,kind:'image',job,ids})
     })
@@ -89,7 +97,7 @@ function OpenTool({kind, icon, type, state, input, output, image, sessionId, bus
   return <div className="turn-tool-row"><details className="turn-tool" data-turn-tool={kind} data-tool-state={state} onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary><span className="turn-tool-summary-content">
       <span className="turn-tool-icon" aria-hidden="true"><ToolIcon name={icon}/></span>
-      <span className="turn-tool-label" title={type}>{type}</span><small>· {t[state as 'done'|'failed'|'busy'|'unknown']}</small>
+      <span className="turn-tool-label" title={type}>{type}</span><small>· {t[state as 'done'|'failed'|'busy'|'unknown'|'cancelled']}</small>
       <span className="turn-tool-chevron" aria-hidden="true"><IconChevronRightOutline14/></span>
     </span></summary>
     {open&&<div className="turn-tool-detail">
@@ -114,9 +122,20 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
 }) {
   const locale=useSettings(s=>s.locale)
   const t=labels[locale]
-  const renderLabels=locale==='en-US' ? ['Create render card','Edit render card','Read render card','Check render card'] :
-    locale==='zh-TW' ? ['建立渲染卡片','編輯渲染卡片','讀取渲染卡片','檢查渲染卡片'] : ['创建渲染卡片','编辑渲染卡片','读取渲染卡片','检查渲染卡片']
-  const entries=timeline(message,streaming)
+  const renderLabels=locale==='en-US' ? ['Write render card','Edit render card','Read render card','Check render card','Search render source'] :
+    locale==='zh-TW' ? ['寫入渲染卡片','編輯渲染卡片','讀取渲染卡片','檢查渲染卡片','搜尋卡片程式碼'] :
+      ['写入渲染卡片','编辑渲染卡片','读取渲染卡片','检查渲染卡片','搜索卡片代码']
+  const renderIndex=(name:string)=>[WRITE_RENDER_TOOL,UPDATE_RENDER_TOOL,READ_RENDER_TOOL,CHECK_RENDER_TOOL,SEARCH_RENDER_TOOL]
+    .indexOf(name===CREATE_RENDER_TOOL?WRITE_RENDER_TOOL:name)
+  const toolName=(name:string)=> name===IMAGE_TOOL_NAME ?
+    (locale==='en-US'?'Image tool':locale==='zh-TW'?'圖像工具':'图像工具') :
+    name===SEARCH_TOOL_NAME ? t.search : name===SELECT_IMAGES_TOOL_NAME ?
+    (locale==='en-US'?'Select final visuals':locale==='zh-TW'?'選擇交付內容':'选择交付内容') :
+    name===PUBLIC_SYSTEM_PROMPT_TOOL_NAME ?
+    (locale==='en-US'?'Get system prompt':locale==='zh-TW'?'取得系統提示詞':'获取系统提示词') :
+    renderLabels[renderIndex(name)]??t.selection
+  const active=useRenderActivity(message.id)
+  const entries=timeline(message,streaming,active)
   const latestWork=entries.at(-1)
   const workingThought=streaming && latestWork?.kind==='think' && latestWork.step.blocks.some(
     block=>block.startedAt!==undefined && block.endedAt===undefined && block.elapsedSeconds===undefined
@@ -149,9 +168,11 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
     }
     if(entry.kind==='render'){
       const trace=entry.trace
-      const index=[CREATE_RENDER_TOOL,UPDATE_RENDER_TOOL,READ_RENDER_TOOL,CHECK_RENDER_TOOL].indexOf(trace.name)
-      return <OpenTool key={entry.key} kind="render" icon={index===1?'edit':index===3?'select':'browse'}
-        type={renderLabels[index]??t.selection} state={trace.state} input={trace.input} output={trace.output} sessionId={sessionId} busy={busy}/>
+      const index=renderIndex(trace.name)
+      const canceled=trace.output==='{"ok":false,"error":"cancelled"}'
+      return <OpenTool key={entry.key} kind="render" icon={index===1?'edit':index===3?'select':index===4?'search':'browse'}
+        type={toolName(trace.name)} state={canceled?'cancelled':trace.state} input={trace.input}
+        output={trace.output||undefined} sessionId={sessionId} busy={busy}/>
     }
     const {call,answer}=entry
     const name=call.input.action==='search'?t.search:call.input.action==='open_page'?t.open:call.input.action==='find_in_page'?t.find:t.read
@@ -171,7 +192,7 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   if(chosenVisuals) rows.push(<OpenTool key="image-selection" kind="selection" icon="select"
     type={message.deliveryRefs ? (locale==='en-US'?'Select final visuals':locale==='zh-TW'?'選擇交付內容':'选择交付内容') : t.selection} state="done"
     input={chosenVisuals} output={chosenVisuals} sessionId={sessionId} busy={busy}/>)
-  const isToolRow=(i:number)=>i===entries.length ? Boolean(chosenVisuals) : entries[i]?.kind==='web'||entries[i]?.kind==='render'||(entries[i]?.kind==='image' && entries[i].job.state!=='pending')
+  const isToolRow=(i:number)=>i===entries.length ? Boolean(chosenVisuals) : entries[i]?.kind==='web'||(entries[i]?.kind==='render' && entries[i].trace.state!=='busy')||(entries[i]?.kind==='image' && entries[i].job.state!=='pending')
   const assembled:ReactNode[]=[]
   for(let i=0;i<rows.length;){
     if(!isToolRow(i)){assembled.push(rows[i]);i++;continue}
@@ -191,14 +212,21 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   }
   const imageInFlight = entries.findLast(entry=>entry.kind==='image' && entry.job.state==='pending')
   const pendingImage = imageInFlight?.kind==='image'
-  const liveStatus = pendingImage ? imageInFlight.job.request.source ? t.liveEdit : t.liveGenerate :
+  const activeRender=active.at(-1)
+  const actions=locale==='en-US' ? ['Writing render card','Editing card code','Reading card code','Checking render card','Searching card code','Getting system prompt','Selecting results'] :
+    locale==='zh-TW' ? ['正在寫入渲染卡片','正在編輯卡片程式碼','正在讀取卡片程式碼','正在檢查渲染卡片','正在搜尋卡片程式碼','正在取得系統提示詞','正在選擇交付內容'] :
+    ['正在写入渲染卡片','正在编辑卡片代码','正在读取卡片代码','正在检查渲染卡片','正在搜索卡片代码','正在获取系统提示词','正在选择交付内容']
+  const action=activeRender && (activeRender.name===IMAGE_TOOL_NAME ? pendingImage&&imageInFlight.job.request.source?t.liveEdit:t.liveGenerate :
+    activeRender.name===SEARCH_TOOL_NAME ? t.liveSearch : activeRender.name===PUBLIC_SYSTEM_PROMPT_TOOL_NAME ? actions[5] :
+    activeRender.name===SELECT_IMAGES_TOOL_NAME ? actions[6] : actions[renderIndex(activeRender.name)])
+  const liveStatus = action || (pendingImage ? imageInFlight.job.request.source ? t.liveEdit : t.liveGenerate :
     streaming && latestWork?.kind==='web' && !latestWork.answer
       ? latestWork.call.input.action==='search' ? t.liveSearch : t.liveBrowse
-      : undefined
+      : undefined)
   return <ReplyArea unified message={message} view={view}
     streaming={streaming || pendingImage} hasResponse={hasResponse && !liveStatus && !workingThought &&
       !(message.responses && streaming && message.responseStatusActive)}
-    liveStatus={liveStatus}>
+    liveStatus={liveStatus} liveStatusTypewriter={Boolean(action)}>
     <div className="turn-trace turn-trace-inner" data-turn-trace>{assembled}</div>
   </ReplyArea>
 }

@@ -14,7 +14,7 @@ export type ArtifactSourceCheckResult = {
 }
 
 const SOURCE_LIMIT = 192 * 1024
-const SCRIPT_LIMIT = 32 * 1024
+const SCRIPT_LIMIT = SOURCE_LIMIT
 const STEP_LIMIT = 250
 const ELEMENT_LIMIT = 4_000
 const SELECTOR = /^(?:[#.][a-z_][a-z0-9_-]{0,79}|[a-z][a-z0-9-]{0,39})$/i
@@ -31,6 +31,8 @@ const location = (source: string, offset: number): Omit<Diagnostic,'message'> =>
 const relativeLocation = (source: string, start: number | undefined, offset: number | undefined) =>
   start === undefined || offset === undefined ? undefined : location(source, start + offset)
 const hasDependency = (value: string | null) => !!value?.trim() && !/^(?:#|data:)/i.test(value.trim())
+
+
 const firstLine = (message: string) => message.split(/[\r\n]/, 1)[0]!.slice(0, 220)
 
 type DomRoot = ParentNode & Node
@@ -361,7 +363,7 @@ export async function checkArtifactSource(kind: Kind, input: string): Promise<Ar
         return done(noLaunch('unsupported', 'Startup was not run because JavaScript could not be parsed safely.'))
       }
       const bad = error as SyntaxError & { pos?: number }
-      return syntaxFailure('Invalid JavaScript: ' + firstLine(bad.message.replace(/\s+\(\d+:\d+\)$/, '')),
+      return syntaxFailure('Invalid JavaScript syntax.',
         relativeLocation(source, script.start, bad.pos))
     }
     const use = staticScriptDependency(script.program)

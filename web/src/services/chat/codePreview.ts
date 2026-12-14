@@ -1,7 +1,7 @@
 import {create} from 'zustand'
 import {diagnosticFeature} from '../diagnosticActions.js'
 
-export type CodeArtifact = {id:string;kind:'html'|'svg';code:string;name:string;renderRef?:{id:string;sessionId:string;revision:number}}
+export type CodeArtifact = {id:string;kind:'html'|'svg';code:string;name:string;renderRef?:{id:string;sessionId:string}}
 type CodePane = 'tree'|'preview'
 type CodeView = 'render'|'source'
 export const useCodePreview = create<{

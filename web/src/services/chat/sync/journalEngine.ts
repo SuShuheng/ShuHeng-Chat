@@ -1,3 +1,4 @@
+import { safeSession, sameConversationWithDifferentCards, sameMessages } from './protocol.js'
 import type {Session} from '../types.js'
 import * as db from '../db.js'
 import {sendNativeMessage} from '../../api/nativeBridge.js'
@@ -80,7 +81,7 @@ export class JournalSyncEngine {
     await this.refresh()
     const pulled=await pullJournal(this.wire,this.cache,256,this.retry)
     const {blockedChats,uncertain}=pulled
-    let partial=pulled.partial
+    let partial=pulled.partial, cardConflict=false
     const local=await db.readSyncIndex(this.scope)
     const base=new Map(local.bases.map(x=>[x.id,x]))
     const marks=new Map(local.marks.map(x=>[x.id,x]))
@@ -94,10 +95,30 @@ export class JournalSyncEngine {
       const parentSession=summaries.get(id)?.branch?.parentSessionId
       return !uncertain&&!blocked(id)&&(!parentSession||!blocked(parentSession))
     }
+    // Do not overwrite an independent card-only remote edit even when the
+    // local immutable outbox row was staged on a previous run (lost response).
+    const compareHeads=async(id:string,session:Session,skip:ReadonlySet<string>)=>{
+      const remote=pulled.views.get(id)
+      if(!remote)return false
+      for(const head of [remote.main,...remote.conflicts]){
+        if(skip.has(head.id)||head.ref===tombstone)continue
+        const incoming=(await readRecord(this.dav,this.hooks.transfer,head.ref,id)).session
+        if(sameConversationWithDifferentCards(safeSession(session),safeSession(incoming))){
+          partial=true;cardConflict=true;blockedChats.add(id);return true
+        }
+      }
+      return false
+    }
     const publishIfSafe=async(row:Awaited<ReturnType<typeof db.journalOutbox>>[number])=>{
       if(!publishable(row.id))return
       const event=JSON.parse(new TextDecoder().decode(row.event.bytes)) as JournalChange
       if(event.chat!==row.id||!Array.isArray(event.parents))throw Error('dav-format')
+      const head=pulled.views.get(row.id)
+      if(!known.has(row.event.id)&&event.ref!==tombstone&&head&&
+        [head.main,...head.conflicts].some(other=>other.ref!==tombstone&&!event.parents.includes(other.id))){
+        const staged=(await readRecord(this.dav,this.hooks.transfer,event.ref,row.id)).session
+        if(await compareHeads(row.id,staged,new Set(event.parents)))return
+      }
       if(event.parents.some(parent=>known.get(parent)?.chat!==row.id)){
         partial=true;blockedChats.add(row.id);return
       }
@@ -128,6 +149,7 @@ export class JournalSyncEngine {
       if(prior?.remote&&(!parent||(parent.chat!==id&&id!=='sync-fork-'+parent.id.slice(4)))){
         partial=true;blockedChats.add(id);continue
       }
+      if(session&&await compareHeads(id,session,new Set(parent?.id?[parent.id]:[])))continue
       const ref=session?await writeRecord(this.scope,this.dav,session,new Set(),this.hooks.transfer,true):tombstone
       const event=await prepareJournalChange(this.wire,{chat:id,parents:parent?.chat===id?[parent.id]:[],ref})
       if(!this.hooks.keepGoing()||!this.hooks.canApply(id))continue
@@ -156,6 +178,12 @@ export class JournalSyncEngine {
         }else{
           const record=await readRecord(this.dav,this.hooks.transfer,main.ref,id)
           parent=record.session
+          if(before?.remote && conflicts.some(other=>other.id===before.remote) && nextPresent.has(id)){
+            const local=await db.loadSession(id)
+            if(local&&sameConversationWithDifferentCards(safeSession(local),safeSession(parent))){
+              partial=true;cardConflict=true;continue
+            }
+          }
           if(parent.branch&&blocked(parent.branch.parentSessionId))continue
           if(!uncertain&&parent.branch&&views.get(parent.branch.parentSessionId)?.main.ref===tombstone)
             parent={...parent,branch:undefined,syncRecovered:true}
@@ -177,10 +205,14 @@ export class JournalSyncEngine {
       for(const fork of conflicts){
         if(blocked(fork.forkId)||!this.hooks.canApply(fork.forkId)||views.has(fork.forkId)||nextPresent.has(fork.forkId)||nextBase.has(fork.forkId)||nextMarks.has(fork.forkId))continue
         const record=await readRecord(this.dav,this.hooks.transfer,fork.ref,id)
+        if(parent&&sameMessages(safeSession(parent),safeSession(record.session)))continue
+        if(parent&&sameConversationWithDifferentCards(safeSession(parent),safeSession(record.session))){
+          partial=true;cardConflict=true;continue
+        }
         const session={...conflictCopy(record.session,parent),id:fork.forkId,updatedAt:record.session.updatedAt}
         if(await db.applySyncRecord(this.scope,fork.forkId,undefined,fork.id,{session,files:record.files},()=>eligible()&&this.hooks.canApply(fork.forkId)))await this.refreshed(fork.forkId)
       }
     }
-    return {partial}
+    return {partial,cardConflict}
   }
 }

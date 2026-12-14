@@ -17,6 +17,7 @@ import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
 import { ReplyActions } from './ReplyActions.js'
 import { artifactTitle } from '../../services/chat/codePreview.js'
+import {useRenderActivity} from '../../services/chat/renderActivity.js'
 import type { RenderRevision } from '../../services/chat/renderArtifacts.js'
 import { CodeBlock } from '../markdown/CodeBlock.js'
 import { deliveredImageSlots, OrderedImageDelivery, TurnTrace } from './TurnTrace.js'
@@ -71,7 +72,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)
     .join('\n\n')
-  const waiting = streaming && !imageJob && !answer && !message.responseSummary && !message.renderTrace?.length &&
+  const toolActivity=useRenderActivity(message.id)
+  const waiting = streaming && !toolActivity.length && !imageJob && !answer && !message.responseSummary && !(message.appToolTrace??message.renderTrace)?.length &&
     !message.blocks.some(block => block.type === 'server_tool_use' ||
       (block.type === 'text' && !!block.text.trim()) ||
       (block.type === 'thinking' && (!message.responses || block.responsePlainThinking) && !!block.thinking.trim()))
@@ -109,11 +111,11 @@ export const AssistantMessage = memo(function AssistantMessage({
         const render=renders?.get(ref.id)
         if(!render)return null
         const fresh=wasStreaming.current && message.status==='done' &&
-          message.renderRevisions?.some(item=>item.id===render.id&&item.revision===render.revision)
+          message.renderRevisions?.some(item=>item.id===render.id)
         return <CodeBlock key={ref.id} code={render.source} infostring={render.kind} sealed artifacts live={Boolean(fresh)}
-          autoOpenKey={fresh ? message.id+':'+ref.id+':'+render.revision : undefined} explicitArtifact={{
+          autoOpenKey={fresh ? message.id+':'+ref.id : undefined} explicitArtifact={{
           id:render.id,kind:render.kind,code:render.source,name:render.title??artifactTitle(render.kind,render.source),
-          renderRef:{id:render.id,sessionId,revision:render.revision},
+          renderRef:{id:render.id,sessionId},
         }}/>
       })}</div> : null}
       {waiting && !billingAnswer && <div className="work-connecting" role="status" data-turn-connecting>

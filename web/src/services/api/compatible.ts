@@ -1,5 +1,5 @@
 import { ResponseSummaryStream, isPublicGPTReasoningModel, latestRelaySummary } from './responseSummary.js'
-import { maxToolArgumentLength } from '../chat/renderArtifacts.js'
+import { trackedAppTool, maxPartialToolArgumentLength, maxToolArgumentLength } from '../chat/renderArtifacts.js'
 import { MAX_APP_TOOL_CALLS } from './appToolLimits.js'
 import { normalizeBillingUsage } from "../chat/billingUsage.js"
 import { readServerSentEvents } from './sse.js'
@@ -122,14 +122,18 @@ export async function* compatibleEvents(
   magpieRelay = false
 ): AsyncGenerator<MessageStreamEvent> {
   const calls = new Map<number,{id:string;name:string;args:string}>()
+  const renderStarted=new Set<number>()
+  // A Responses gateway may repeat one function call under a different
+  // output slot/item ID. Its provider call ID still denotes the same row.
+  const responseToolProgress=new Map<string,number>()
   const appendCall = (index:number, id:string|undefined, name:string|undefined, args:string|undefined, replace = false) => {
     if (!Number.isSafeInteger(index) || index < 0 ||
         (format==='completions' && index>=MAX_APP_TOOL_CALLS) ||
         (!calls.has(index) && calls.size>=MAX_APP_TOOL_CALLS)) return
     const old = calls.get(index) ?? {id:'',name:'',args:''}
-    const toolName=replace ? name || old.name : old.name+(name ?? '')
+    const toolName=(replace || (name && name===old.name) ? name || old.name : old.name+(name ?? '')).slice(0,96)
     calls.set(index,{id:id || old.id, name:toolName,
-      args:((replace && typeof args === 'string') ? args : old.args+(args ?? '')).slice(0,maxToolArgumentLength(toolName)+1)})
+      args:((replace && typeof args === 'string') ? args : old.args+(args ?? '')).slice(0,maxPartialToolArgumentLength(toolName)+1)})
   }
   let toolBegan=false, toolTokenSeen=false
   let appeared = false
@@ -560,7 +564,18 @@ export async function* compatibleEvents(
         thinking=undefined
       }
     }
-    if(newTool||argumentsDelta)yield {type:'tool_stream_progress',hasToken:toolToken,...(argumentsDelta&&{argumentsDelta})}
+    const renderCalls=[...calls].flatMap(([slot,call])=>{
+      if(renderStarted.has(slot)||!trackedAppTool(call.name))return []
+      if(format==='responses'&&call.id){
+        const existing=responseToolProgress.get(call.id)
+        if(existing!==undefined&&existing!==slot)return []
+        responseToolProgress.set(call.id,slot)
+      }
+      renderStarted.add(slot)
+      return [{slot,name:call.name}]
+    })
+    if(newTool||argumentsDelta||renderCalls.length)yield {type:'tool_stream_progress',hasToken:toolToken,
+      ...(argumentsDelta&&{argumentsDelta}),...(renderCalls.length&&{renderCalls})}
     if (typeof answer === 'string' && answer) {
       if (thinking !== undefined) {
         yield {type:'content_block_stop',index:thinking}
@@ -697,13 +712,14 @@ export async function* compatibleEvents(
       }
       terminalTextReady=true
       yield* emitCombinedText(ordered)
-      if(data.type==='response.completed'){
+      const completed=data.type==='response.completed'&&(!data.response?.status||data.response.status==='completed')
+      if(completed){
         // Some compatible gateways omit function items from the terminal output. A genuine
         // completed envelope can finalize calls with a known function item;
         // a transport-only [DONE] cannot finalize pending argument deltas.
         for(const [index,item] of responseItems)if(item.type==='function_call')finishedCalls.add(index)
       }
-      finish = data.response?.incomplete_details?.reason === 'max_output_tokens' ? 'max_tokens' : finishedCalls.size && data.type === 'response.completed' ? 'tool_use' : 'end_turn'
+      finish = data.response?.incomplete_details?.reason === 'max_output_tokens' ? 'max_tokens' : finishedCalls.size && completed ? 'tool_use' : 'end_turn'
       break
     }
     if (format === 'completions' && typeof choice?.finish_reason === 'string') {
@@ -720,15 +736,19 @@ export async function* compatibleEvents(
   const usedCallIds=new Set<string>()
   if (finish === 'tool_use') for (const [position,call] of (format==='responses'?[...calls].sort((a,b)=>a[0]-b[0]):calls)) {
     if(format==='responses'&&!finishedCalls.has(position))continue
-    if (!call.name || call.args.length > maxToolArgumentLength(call.name)) continue
+    if(!call.name)continue
     let input: unknown
-    try { input = JSON.parse(call.args) } catch { continue }
+    if(call.args.length<=maxToolArgumentLength(call.name)){
+      try{input=JSON.parse(call.args)}catch{/* leave invalid input for the tool layer */}
+    }
+    if(input===undefined&&!trackedAppTool(call.name))continue
     if(format==='responses'&&call.id){
       if(usedCallIds.has(call.id))continue
       usedCallIds.add(call.id)
     }
     const index = next++
-    yield {type:'content_block_start',index,content_block:{type:'tool_use',id:call.id || 'call_'+index,name:call.name,input}}
+    const clientToolSlot=(format==='responses'&&call.id ? responseToolProgress.get(call.id) : undefined)??position
+    yield {type:'content_block_start',index,clientToolSlot,content_block:{type:'tool_use',id:call.id || 'call_'+index,name:call.name,input}}
     yield {type:'content_block_stop',index}
   }
   yield {type:'message_delta',delta:{stop_reason:finish,stop_sequence:null}, ...(usage && {usage})}

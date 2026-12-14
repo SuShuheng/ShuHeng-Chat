@@ -92,3 +92,68 @@ export function setPreviewGrant(id:string,hosts?:readonly string[]):boolean{
     return true
   }catch{return false}
 }
+
+/** Offline membership only. Use the actual preview allowlist and exact
+ * classic-script substitutions, never network or permission state. */
+const localClassicURL='https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js'
+const localClassicTag=/<script\s+src\s*=\s*(["'])https:\/\/cdn\.jsdelivr\.net\/npm\/three@0\.158\.0\/build\/three\.min\.js\1\s*>\s*<\/script\s*>/
+export function checkPreviewCDNs(kind:'html'|'svg',input:string) {
+  const source=input.replace(/<!--[\s\S]*?-->|[\t ]xmlns(?::[\w.-]+)?\s*=\s*(["'])[^"']*\1/giu,
+    part=>part.replace(/[^\r\n]/g,' '))
+  const local=kind==='html'?localClassicTag.exec(source):null
+  const pinned=kind==='html'?matchingClassic(source):[]
+  const overMirrorLimit=pinned.length>16
+  const rows:Array<{line:number;host:string;status:'bundled'|'supported'|'mirror'|'unsupported'|'unresolved';mirrors?:string[]}>=[]
+  const seen=new Set<string>()
+  const position=(i:number)=>1+(source.slice(0,i).match(/\n/g)?.length??0)
+  let unresolvedAt:number|undefined
+  const unresolved=(at:number)=>{ unresolvedAt??=position(at) }
+  let truncated=false
+  const rawURLs=/\bhttps?:\/\/[^\s"'<>\\\x60]+|(?:\b(?:src|href|srcset|poster|data)\s*=\s*|url\(\s*|@import\s+)(?:["']?)(\/\/[^\s"'<>\\\x60]+)/giu
+  for(const match of source.matchAll(rawURLs)){
+    const raw=(match[1]??match[0]).replace(/[),;]+$/u,'')
+    const at=match.index+match[0].lastIndexOf(match[1]??match[0])
+    if(at&&/[:\w/]/u.test(source[at-1]!))continue
+    try{
+      const url=new URL(raw.startsWith('//')?'https:'+raw:raw)
+      const host=url.hostname
+      if(!host||host.length>253)continue
+      const allowed=kind==='html'&&!raw.startsWith('//')&&url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&
+        !/^https:\/\/[^/?#]+:\d+(?:[/?#]|$)/iu.test(raw)
+      const slot=allowed?pinned.find(m=>at>=m.at&&at<m.at+m.tag.length):undefined
+      const alternatives=slot&&!overMirrorLimit?[...new Set(slot.sources.filter(u=>u!==raw).map(u=>new URL(u).hostname))]:[]
+      // Native inlines only the first exact synchronous r158 tag, and
+      // injects r160 through its static module import map, not a script src.
+      const localClassic=raw===localClassicURL&&local&&at>=local.index&&at<local.index+local[0].length
+      const localModule=bundled.has(raw)&&raw!==localClassicURL&&
+        /\b(?:from|import)\s*["']$/u.test(source.slice(Math.max(0,at-48),at))
+      const canonicalURL=url.href
+      const status=!allowed?'unsupported':localClassic||localModule?'bundled':
+        bundled.has(canonicalURL)?'unsupported':slot&&overMirrorLimit?'unresolved':
+        alternatives.length?'mirror':previewCDNs.some(h=>h===host)?'supported':'unsupported'
+      const key=raw+'\n'+status
+      if(seen.has(key))continue
+      seen.add(key)
+      if(rows.length>=16){truncated=true;break}
+      rows.push({host,status,line:position(at),...(alternatives.length&&{mirrors:alternatives})})
+    }catch{unresolved(at)}
+  }
+  // Dynamic builders are not guaranteed to be enumerable, even if a
+  // literal for some other resource on the same line was recognized.
+  for(const match of source.matchAll(/\b(?:fetch|importScripts|import|Worker|WebSocket|EventSource)\s*\(\s*([^\r\n)]{0,2048})|\.\s*(?:src|href)\s*=\s*([^\r\n;]{0,2048})/giu)){
+    const arg=(match[1]??match[2]??'').trim()
+    if(!/^(["'])https?:\/\/[^"'\s]+?\1\s*(?:,|$)/iu.test(arg)){
+      unresolved(match.index);break
+    }
+  }
+  if(unresolvedAt===undefined){
+    const compiled=/(?:https?:\/\/["']\s*\+|https?:\/\/[^"\x60\r\n]*\$\{)/iu.exec(source)
+    if(compiled)unresolved(compiled.index)
+  }
+  const status=rows.some(r=>r.status==='unsupported')?'unsupported':
+    unresolvedAt!==undefined||truncated||overMirrorLimit?'unresolved':rows.length?'supported':'none_detected'
+  return {status,resources:rows,...(unresolvedAt!==undefined&&{unresolvedAt}),...(truncated&&{truncated:true}),
+    ...(overMirrorLimit&&{mirrorLimitExceeded:true}),
+    scope:kind==='svg'?'svg_external_access_disabled':'authorized_native_html_preview',
+    authorization:'not_checked',connectivity:'not_checked'}
+}

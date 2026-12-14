@@ -54,10 +54,14 @@ export const latestBatchSelection = (batches:readonly {images:readonly unknown[]
   return last
 }
 
-export type CapturedTool = { name:string; input:unknown; json:string; complete:boolean }
+export type CapturedTool = { name:string; input:unknown; json:string; complete:boolean; slot?:number; id?:string; conflicted?:true }
 export const captureAppTool = (calls:Map<number,CapturedTool>,event:MessageStreamEvent) => {
   if (event.type==='content_block_start' && event.content_block.type==='tool_use' && (calls.has(event.index)||calls.size<MAX_APP_TOOL_CALLS)) {
-    calls.set(event.index,{name:event.content_block.name,input:event.content_block.input,json:'',complete:false})
+    const old=calls.get(event.index)
+    const {name,id,input}=event.content_block
+    if(old){
+      if(name!==old.name||id!==old.id)old.conflicted=true
+    } else calls.set(event.index,{name,id,input,json:'',complete:false,slot:event.clientToolSlot??event.index})
   }
   if (event.type==='content_block_delta' && event.delta.type==='input_json_delta') {
     const call=calls.get(event.index)
@@ -109,7 +113,7 @@ function boundedJSON(input:unknown,limit:number):boolean {
   return true
 }
 export const completeToolInput = (call: CapturedTool|undefined):unknown => {
-  if(!call?.complete)return
+  if(!call?.complete||call.conflicted)return
   const limit=maxToolArgumentLength(call.name)
   if(call.json.length>limit)return
   try {

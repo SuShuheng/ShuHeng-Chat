@@ -75,6 +75,7 @@ export const ReplyArea = memo(function ReplyArea({
   unified = false,
   nested = false,
   liveStatus,
+  liveStatusTypewriter=false,
   children,
 }: {
   message: AssistantMessage
@@ -84,6 +85,7 @@ export const ReplyArea = memo(function ReplyArea({
   unified?: boolean
   nested?: boolean
   liveStatus?: string
+  liveStatusTypewriter?:boolean
   children?: ReactNode
 }) {
   const t = useTranslate()
@@ -160,7 +162,7 @@ export const ReplyArea = memo(function ReplyArea({
       {title ? (
         <button type="button" className={styles.title} disabled={!expandable}
           data-work-active={compactWork || undefined}
-          aria-label={compactWork ? [workLabel, publicStatus || liveStatus || preview].filter(Boolean).join(': ') : undefined}
+          aria-label={compactWork ? [workLabel, (liveStatusTypewriter&&liveStatus) || publicStatus || liveStatus || preview].filter(Boolean).join(': ') : undefined}
           aria-expanded={expandable ? open : undefined} aria-controls={expandable ? sectionId : undefined}
           onClick={() => setExpansion({ running, open: !open })}>
           <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)} aria-hidden="true">
@@ -170,7 +172,9 @@ export const ReplyArea = memo(function ReplyArea({
             <span className={clsx(styles.titleText, running && styles.shimmer)} title={title}>{title}</span>
             {count !== null ? <span className={styles.elapsed}>{t('messageThinkElapsed', { count })}</span> : null}
           </span>}
-          {compactWork && publicStatus ? <ThinkingPreview loop active={running} leading={compactWork} className={styles.publicStatus} text={publicStatus} runs={publicSummary?.runs}/> :
+          {compactWork && liveStatusTypewriter && liveStatus ? <span className={styles.liveStatus} data-turn-live-state>
+            <ThinkingPreview loop={false} active={running} leading={compactWork} className={styles.publicStatus} text={liveStatus}/>
+          </span> : compactWork && publicStatus ? <ThinkingPreview loop active={running} leading={compactWork} className={styles.publicStatus} text={publicStatus} runs={publicSummary?.runs}/> :
             running && liveStatus ? <span className={styles.liveStatus} title={liveStatus} data-turn-live-state>{liveStatus}</span> :
             unified && preview ? <ThinkingPreview loop={false} active={running && thoughtRunning} leading={compactWork}
               className={clsx(styles.preview,styles.thoughtHeaderPreview)} text={preview}/> :

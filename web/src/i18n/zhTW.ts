@@ -57,6 +57,7 @@ export const zhTW = {
   davJournalMissing: "找不到已確認的新版同步庫。請確認目錄，或先在一部裝置建立。",
   davPartial: "部分同步",
   davJournalPending: "有變更尚未完整可見，本機記錄保留。下次同步將再試。",
+  davCardConflict: "同一張渲染卡片在多部裝置上有不同修改。未覆蓋本機或遠端內容。",
   davJournalOriginalMissing: "對話的附件原檔不可用，未上傳這筆對話。請在原裝置下載原檔後再試。",
   davAddressHint: "HTTP 位址會嘗試升級為 HTTPS，不會以明文傳送密碼。",
   davAddress: "WebDAV 位址（HTTP / HTTPS）",

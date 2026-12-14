@@ -86,9 +86,8 @@ export const App = () => {
     const latest=visibleRenders(getVisibleMessages(session)).get(ref.id)
     if(!latest){closeCodePreview();return}
     const name=latest.title??artifactTitle(latest.kind,latest.source)
-    if(latest.revision!==ref.revision || latest.source!==preview.code || name!==preview.name)
-      useCodePreview.setState({preview:{...preview,code:latest.source,name,
-        renderRef:{...ref,revision:latest.revision}}})
+    if(latest.source!==preview.code || name!==preview.name)
+      useCodePreview.setState({preview:{...preview,code:latest.source,name}})
   },[session,preview])
   const [expandedArtifact, setExpandedArtifact] = useState<string | null>(null)
   const tabletHistoryOpen = isTabletDevice && leftDrawerOpen

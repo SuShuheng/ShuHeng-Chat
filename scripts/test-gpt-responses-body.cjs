@@ -153,27 +153,14 @@ const server=http.createServer((req,res)=>{
       const detail=reply.locator('[data-response-summary-detail]')
       await page.evaluate(()=>window.appendSummaryFixture())
       await page.evaluate(()=>window.replaceSummaryFixture('HEAD17 '+ 'Earlier content. '.repeat(25)+' LATEST39'))
-      await page.evaluate(()=>window.releaseFixture())
-      await page.waitForFunction(()=>Boolean(window.completeImage))
-      await reply.locator('[data-turn-tool=image][data-tool-state=busy]').waitFor({state:'attached'})
-      assert.equal(await heading.locator('[data-turn-live-state]').count(),0)
+      // Before the tool starts, a summary-only turn plays the latest text.
+      await page.waitForFunction(()=>document.querySelector('[data-response-public-status]')?.getAttribute('aria-label')?.endsWith('LATEST39'))
       assert.match(await status.getAttribute('aria-label'),/^HEAD17 .*LATEST39$/)
-      assert.equal(await heading.isEnabled(),true,'actual tool records enable disclosure')
-      await heading.click()
-      await reply.locator('[data-turn-image-live]').waitFor()
-      assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
-      assert.equal(await heading.locator('[data-turn-live-state]').count(),0)
-      await status.filter({hasText:'LATEST39'}).waitFor()
-      if(out)await page.screenshot({path:path.join(out,device.name+'-GPT-Tool.png')})
-      assert.equal(await heading.locator('[data-work-orb=working]').count(),1)
-      assert.doesNotMatch(await heading.innerText(),/工作中|\d+ 秒/)
       assert.ok(await heading.evaluate(el=>{
         const orb=el.querySelector('[data-work-orb]').getBoundingClientRect()
         const preview=el.querySelector('[data-response-public-status] bdi').getBoundingClientRect()
         return preview.left>=orb.right && preview.left-orb.right<12
       }),'summary follows immediately after the orb')
-      // Expanded tool content can push the header offscreen on a short iPad viewport.
-      // The preview intentionally pauses its animation offscreen.
       await heading.scrollIntoViewIfNeeded()
       await status.locator('bdi').evaluate(node=>{
         window.publicFrames=[node.textContent]
@@ -185,6 +172,29 @@ const server=http.createServer((req,res)=>{
       const frames=await page.evaluate(()=>{window.stopPublicFrames();return window.publicFrames})
       assert.ok(frames.some((frame,i)=>i>0&&frame.length<frames[i-1].length),'the current status retypes')
       assert.ok(frames.every(frame=>!frame.includes('HEAD17')),'older summary never replays')
+
+      await page.evaluate(()=>window.releaseFixture())
+      await page.waitForFunction(()=>Boolean(window.completeImage))
+      await reply.locator('[data-turn-tool=image][data-tool-state=busy]').waitFor({state:'attached'})
+      const action=heading.locator('[data-turn-live-state]')
+      await heading.scrollIntoViewIfNeeded()
+      await action.getByText('正在生成图像',{exact:true}).waitFor()
+      assert.equal(await status.count(),0,'tool activity takes precedence over the prior summary')
+      assert.equal(await heading.isEnabled(),true,'actual tool records enable disclosure')
+      await heading.click()
+      await reply.locator('[data-turn-image-live]').waitFor()
+      await heading.scrollIntoViewIfNeeded()
+      assert.equal(await reply.locator('[data-narrow-thinking]').count(),0)
+      await action.getByText('正在生成图像',{exact:true}).waitFor()
+      assert.doesNotMatch(await action.innerText(),/调用/)
+      if(out)await page.screenshot({path:path.join(out,device.name+'-GPT-Tool.png')})
+      assert.equal(await heading.locator('[data-work-orb=working]').count(),1)
+      assert.doesNotMatch(await heading.innerText(),/工作中|\d+ 秒/)
+      assert.ok(await heading.evaluate(el=>{
+        const orb=el.querySelector('[data-work-orb]').getBoundingClientRect()
+        const preview=el.querySelector('[data-turn-live-state] bdi').getBoundingClientRect()
+        return preview.left>=orb.right && preview.left-orb.right<12
+      }),'the direct tool action follows the orb')
 
       await page.evaluate(()=>window.completeImage())
       const body=reply.locator('.ds-assistant-message-main-content')

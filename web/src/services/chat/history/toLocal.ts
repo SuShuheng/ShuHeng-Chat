@@ -235,6 +235,7 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
     ...(message.shuheng_artifact_tools && {artifactTools:true as const}),
     ...(message.shuheng_render_revisions && {renderRevisions:message.shuheng_render_revisions}),
     ...(message.shuheng_render_trace && {renderTrace:message.shuheng_render_trace}),
+    ...(message.shuheng_app_tool_trace && {appToolTrace:message.shuheng_app_tool_trace}),
     ...(message.shuheng_delivery_refs && {deliveryRefs:message.shuheng_delivery_refs}),
     ...(message.shuheng_selected_image_indices && {selectedImageIndices:message.shuheng_selected_image_indices}),
     ...(message.shuheng_responses && {responses:true as const,responseSummary:cleanResponseSummary(message.shuheng_response_summary)}),

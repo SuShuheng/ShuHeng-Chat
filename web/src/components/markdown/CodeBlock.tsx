@@ -61,7 +61,7 @@ export const CodeBlock = memo(function CodeBlock({
   if(kind){
     const name=artifact?.name??kind.toUpperCase()
     const imageReady=previewing&&kind==='svg'&&raster?.svg
-    return <div className={artifactStyles.card} data-testid="code-artifact" data-render-id={artifact?.renderRef?.id} data-render-revision={artifact?.renderRef?.revision} data-kind={kind} data-state={
+    return <div className={artifactStyles.card} data-testid="code-artifact" data-render-id={artifact?.renderRef?.id} data-kind={kind} data-state={
       writing?'writing':previewing&&kind==='svg'&&!raster?'rendering':imageReady?'image':
       previewing&&kind==='html'?'ready':'source'}>
       <div className={artifactStyles.head}>

@@ -65,7 +65,7 @@ export const requestChatSync=()=>{
       if(enabled(scope,journal,epoch)){
         const partial=Boolean(result?.partial)
         update(partial
-          ? {phase:'partial',connected:true,error:'dav-journal-pending'}
+          ? {phase:'partial',connected:true,error:result?.cardConflict?'dav-card-conflict':'dav-journal-pending'}
           : {phase:'synced',connected:true,last:Date.now()})
         // Partial batches retry on the normal cadence to avoid spinning.
         succeeded=!partial

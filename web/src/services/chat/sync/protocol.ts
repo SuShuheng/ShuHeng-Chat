@@ -1,4 +1,4 @@
-import { decodeDeliveryRefs, decodeRenderTrace, decodeRevisions } from '../renderArtifacts.js'
+import { decodeDeliveryRefs, decodeRenderTrace, decodeRevisions, legacyRenderTrace } from '../renderArtifacts.js'
 import type {SyncAsset} from '../db.js'
 import type {Message, Session} from '../types.js'
 import {normalizeSession,pathToMessage, getVisibleMessages} from '../branches.js'
@@ -32,6 +32,7 @@ export const safeSession=(s:Session):Session=>({
     const cleanJob=(j:NonNullable<typeof m.imageJob>)=>({...j,jobId:undefined,error:j.error?'image-operation-failed':undefined})
     return {
       ...m,chatRecovery:undefined,latestReminder:undefined,
+      renderTrace:m.appToolTrace?legacyRenderTrace(m.appToolTrace):m.renderTrace,
       error:m.error?{kind:m.error.kind,message:'',status:m.error.status,retryable:m.error.retryable}:undefined,
       imageJob:m.imageJob&&cleanJob(m.imageJob),earlierImageJobs:m.earlierImageJobs?.map(cleanJob),
     }
@@ -66,6 +67,7 @@ export const parseRecord=(value:unknown,id:string):WireRecord=>{
          (m.artifactTools!==undefined && m.artifactTools!==true) ||
          (m.renderRevisions!==undefined && !decodeRevisions(m.renderRevisions)) ||
          (m.renderTrace!==undefined && !decodeRenderTrace(m.renderTrace)) ||
+         (m.appToolTrace!==undefined && !decodeRenderTrace(m.appToolTrace)) ||
          (m.deliveryRefs!==undefined && !decodeDeliveryRefs(m.deliveryRefs))) throw Error('dav-format')
     }
   }
@@ -74,10 +76,33 @@ export const parseRecord=(value:unknown,id:string):WireRecord=>{
 }
 const semantic=(m:Message)=>{
   const {selectedChildId:_,...data}=m
-  return JSON.stringify(data)
+  return JSON.stringify(data.role==='assistant'&&data.appToolTrace?{...data,renderTrace:undefined}:data)
 }
 export const sameMessages=(a:Session,b:Session)=>
   a.messages.length===b.messages.length&&a.messages.every((m,i)=>semantic(m)===semantic(b.messages[i]))
+/** A remote overwrite of the same card in the exact same conversation is
+ * not a second conversation. Ordinary concurrent turns still fork. */
+export function sameConversationWithDifferentCards(a:Session,b:Session):boolean {
+  if(a.messages.length!==b.messages.length)return false
+  let changed=false
+  const stripCard=(m:Message)=>{
+    if(m.role==='user')return m
+    const {renderRevisions:_,...base}=m
+    return base
+  }
+  for(let i=0;i<a.messages.length;i++){
+    const left=a.messages[i]!,right=b.messages[i]!
+    if(semantic(left)===semantic(right))continue
+    if(semantic(stripCard(left))!==semantic(stripCard(right)))return false
+    // A legacy chain may have been collapsed, but card identity and kind
+    // must still exist in both conversations (not a creation/deletion).
+    changed=true
+  }
+  if(!changed)return false
+  const declared=(s:Session)=>[...new Set(s.messages.flatMap(m=>m.role==='assistant'?
+    (m.renderRevisions??[]).filter(row=>row.revision===1).map(row=>m.id+':'+row.kind+':'+row.id):[]))].sort().join()
+  return declared(a)===declared(b)
+}
 export const conflictCopy=(local:Session,remote?:Session):Session=>{
   const shared=new Set((remote?.messages??[]).map(m=>m.id))
   // Pick the common ancestor before the first divergent turn, not a copy of
