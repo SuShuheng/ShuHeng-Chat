@@ -16,7 +16,7 @@ export type NativeStatus = {
 }
 type NativeEvent = {
   id?: string
-  type: 'status' | 'response' | 'data' | 'end' | 'error' | 'updateProgress'
+  type: 'status' | 'response' | 'data' | 'end' | 'error' | 'updateProgress' | 'previewEvicted'
   status?: NativeStatus | number
   contentType?: string
   data?: string
@@ -25,6 +25,7 @@ type NativeEvent = {
   total?: number
   bytesPerSecond?: number
   verifying?: boolean
+  token?: string
 }
 // A parsed terminal title frame is success, not a user cancellation. Let the
 // bounded title socket reach EOF without generating a needless gateway 499.
@@ -46,6 +47,11 @@ export const useNativeProvider = create<{ status: NativeStatus | null }>(() => (
 export type UpdateProgress = {bytes:number;total:number;bytesPerSecond?:number} | {verifying:true}
 const updateDownloads = new Map<string,(sample:UpdateProgress)=>void>()
 const active = new Map<string, (event: NativeEvent) => void>()
+const previewEvicted = new Set<(id:string,token:string)=>void>()
+export const onPreviewEvicted=(listener:(id:string,token:string)=>void)=>{
+  previewEvicted.add(listener)
+  return ()=>previewEvicted.delete(listener)
+}
 const send = (obj: object) => {
   if (!handler) return Promise.reject(new Error('Native bridge unavailable.'))
   return handler.postMessage(obj)
@@ -78,7 +84,10 @@ const update = (value: unknown) => {
 if (win && isNative) {
   win.seekDeckReceive = (event) => {
     if (event.type === 'status') update(event.status)
-    else if (event.type==='updateProgress' && event.id) {
+    else if (event.type==='previewEvicted') {
+      if(typeof event.id==='string'&&typeof event.token==='string'&&/^[a-f0-9]{24}$/.test(event.token))
+        for(const listener of previewEvicted)listener(event.id,event.token)
+    } else if (event.type==='updateProgress' && event.id) {
       const listener=updateDownloads.get(event.id)
       if(!listener) return
       if(event.verifying===true) listener({verifying:true})

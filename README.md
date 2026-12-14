@@ -12,14 +12,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.0/ShuHengChat-0.2.0.ipa"><img alt="下载 iOS / iPadOS IPA" src="https://img.shields.io/badge/iOS_%2F_iPadOS-Download_IPA-4666D9?style=for-the-badge"></a>
-  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.0/ShuHengChat-0.2.0.apk"><img alt="下载 Android APK" src="https://img.shields.io/badge/Android-Download_APK-20845D?style=for-the-badge"></a>
+  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1/ShuHengChat-0.2.1.ipa"><img alt="下载 iOS / iPadOS IPA" src="https://img.shields.io/badge/iOS_%2F_iPadOS-Download_IPA-4666D9?style=for-the-badge"></a>
+  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1/ShuHengChat-0.2.1.apk"><img alt="下载 Android APK" src="https://img.shields.io/badge/Android-Download_APK-20845D?style=for-the-badge"></a>
 </p>
 
 <p align="center">
   <a href="#用-join-连接自己的-magpie">Magpie 快速开始</a> ·
   <a href="#界面预览">界面预览</a> ·
-  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/tag/v0.2.0">v0.2.0 发布说明与校验值</a> ·
+  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/tag/v0.2.1">v0.2.1 发布说明与校验值</a> ·
   <a href="https://blogs-world.sushuheng.top/2026/12/11/shuheng-chat/">产品介绍</a>
 </p>
 
@@ -55,6 +55,14 @@
 
 <sub>截图来自 v0.2.0 的共用界面，使用浏览器模拟屏幕尺寸和演示数据，并非真机实拍。</sub>
 
+## 聊天与智能代理
+
+日常问答默认使用「聊天」。需要分步完成任务时，在「设置 → 对话」开启智能代理支持，新对话中点击麦克风左侧的模式按钮选择「智能代理」。第一条消息发出后，该对话的模式就固定了。
+
+- **查看进度**：复杂任务可以由模型制定计划。点一下顶部进度胶囊，查看待执行、执行中和已完成的步骤。
+- **查看页面**：智能代理使用独立浏览器。通过底部切换页面，观察代理操作，或打开卡片副本自己试用。聊天模式仍在右侧预览 HTML。
+- **找回会话**：历史记录按智能代理、聊天分组，组内按时间排列，各组可单独收起。
+
 ## 不止是问答
 
 | 使用场景 | 书蘅 Chat 能做什么 |
@@ -71,8 +79,8 @@
 
 | 平台 | 安装包 | 说明 |
 | --- | --- | --- |
-| iPhone / iPad | [下载 IPA](https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.0/ShuHengChat-0.2.0.ipa) | 未签名；使用兼容的 [LiveContainer](https://github.com/LiveContainer/LiveContainer) 或其他你信任的侧载方式安装，不是 App Store 安装包。 |
-| Android | [下载 APK](https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.0/ShuHengChat-0.2.0.apk) | 已签名，ARM64，Android 8.0+。不同签名的旧安装无法直接覆盖。 |
+| iPhone / iPad | [下载 IPA](https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1/ShuHengChat-0.2.1.ipa) | 未签名；使用兼容的 [LiveContainer](https://github.com/LiveContainer/LiveContainer) 或其他你信任的侧载方式安装，不是 App Store 安装包。 |
+| Android | [下载 APK](https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1/ShuHengChat-0.2.1.apk) | 已签名，ARM64，Android 8.0+。不同签名的旧安装无法直接覆盖。 |
 
 [查看全部发布](https://github.com/SuShuheng/ShuHeng-Chat/releases) · [SH Market（IPA 更新源）](https://sushuheng.github.io/ipa-apps/) · [Android 更新源](https://cnb.cool/sushuheng.top/pan/-/releases/download/APK/source.json)
 

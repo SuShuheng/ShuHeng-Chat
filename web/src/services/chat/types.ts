@@ -130,6 +130,7 @@ export type AssistantMessage = MessageBranch & {
   /** In order of presentation, zero-based over all returned images. */
   selectedImageIndices?: number[]
   /** New replies use explicit HTML/SVG artifacts; older inline previews remain unchanged. */
+  agentPlan?: import('./agentPlan.js').AgentPlan
   artifactTools?: true
   renderRevisions?: RenderRevision[]
   renderTrace?: RenderTrace[]
@@ -165,6 +166,7 @@ export type SessionBranch = {
 export type Session = {
   /** A local version preserved when a remote delete conflicts with offline work. */
   syncRecovered?: boolean
+  agentMode?: true
   modelBinding?: ModelBinding
   branch?: SessionBranch
   id: string
@@ -179,7 +181,7 @@ export type Session = {
 }
 
 /** 会话列表元数据；消息只在打开会话时加载。 */
-export type SessionSummary = Pick<Session, 'id' | 'title' | 'createdAt' | 'updatedAt' | 'branch' | 'syncRecovered'> & {backgroundPending?:boolean}
+export type SessionSummary = Pick<Session, 'id' | 'title' | 'createdAt' | 'updatedAt' | 'branch' | 'syncRecovered' | 'agentMode'> & {backgroundPending?:boolean}
 
 /** 显式提取字段，避免将完整会话的消息带进列表。 */
 export const toSessionSummary = (session: SessionSummary | Session): SessionSummary => ({
@@ -187,6 +189,7 @@ export const toSessionSummary = (session: SessionSummary | Session): SessionSumm
   title: session.title,
   createdAt: session.createdAt,
   updatedAt: session.updatedAt,
+  ...(session.agentMode === true && {agentMode:true}),
   ...(session.syncRecovered && {syncRecovered:true}),
   ...(session.branch && { branch: session.branch }),
   ...(('messages' in session ? session.messages.some(m=>m.role==='assistant'&&

@@ -5,6 +5,48 @@ import WebKit
 /// storage, shared origin, or scheme handlers. External access is opt-in and limited to vetted CDNs.
 @MainActor
 final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
+    var onRendererEvicted: ((DeckCodePreview) -> Void)?
+    private var observation: UIView?
+    private(set) var observingTicket: String?
+    // A native interception layer, not an HTML overlay: a card cannot remove
+    // this lock, impersonate the real tab strip, or receive touches through it.
+    func observe(_ ticket: String, active: Bool, reduceMotion: Bool) -> Bool {
+        guard let container else { return false }
+        if !active {
+            guard observingTicket == ticket else { return false }
+            observation?.removeFromSuperview()
+            observation = nil
+            observingTicket = nil
+            preview?.accessibilityElementsHidden = false
+            preview?.isUserInteractionEnabled = true
+            return true
+        }
+        guard observingTicket == nil else { return false }
+        let overlay = AgentObservationView(frame: container.bounds)
+        overlay.isOpaque = false
+        overlay.contentMode = .redraw
+        overlay.backgroundColor = .clear
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.isAccessibilityElement = true
+        overlay.accessibilityLabel = "Agent"
+        if !UIAccessibility.isReduceMotionEnabled && !reduceMotion {
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 0.73
+            pulse.toValue = 1.0
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.duration = 1.75
+            overlay.layer.add(pulse, forKey: "agent")
+        }
+        container.endEditing(true)
+        preview?.accessibilityElementsHidden = true
+        preview?.isUserInteractionEnabled = false
+        container.addSubview(overlay)
+        if let gripView { container.bringSubviewToFront(gripView) }
+        self.observation = overlay
+        observingTicket = ticket
+        return true
+    }
     private weak var owner: WKWebView?
     private var container: UIView?
     private var preview: WKWebView?
@@ -86,6 +128,19 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         return true
     }
 
+    // The Agent preview is a sibling below the app controls. Reparenting a
+    // tab does not recreate its WebView, detach its observation or reload HTML.
+    func placeUnderApp(frame: CGRect, owner: WKWebView) -> Bool {
+        guard self.owner === owner, let container, let parent = owner.superview else { return false }
+        if container.superview !== parent {
+            parent.insertSubview(container, belowSubview: owner)
+        }
+        container.frame = owner.convert(frame, to: parent)
+        gripView?.removeFromSuperview()
+        gripView = nil
+        return true
+    }
+
     /// A sibling above the isolated renderer, independent of DOM layout timing,
     /// CSS zoom, and the preview's coordinates. Do not put this inside HTML.
     func placeGrip(label: String) {
@@ -149,8 +204,26 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         let motion = gesture.translation(in: owner)
         if motion.x > 48 && motion.x > abs(motion.y) * 1.55 { activateGrip() }
     }
-    /// Offline previews can retain state. Tear down an online document
-    /// whenever it is no longer actively visible.
+    func command(_ command: [String:Any]?, ticket: String, reply: @escaping (Any?,String?) -> Void) {
+        guard let preview, approvedHosts.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: command ?? [:]),
+              data.count <= 4096, let json = String(data: data, encoding: .utf8) else {
+            reply(false,nil);return
+        }
+        // Use arguments, never splice user data into JavaScript or add a bridge.
+        let args: [String:Any] = ["command": command == nil ? "" : json, "ticket": ticket]
+        Task { @MainActor in
+            do {
+                let value = try await preview.callAsyncJavaScript(
+                    "return window.__shPreview?.(command ? JSON.parse(command) : null,ticket) ?? false",
+                    arguments: args, in: nil, contentWorld: .page
+                )
+                if let string = value as? String, string.utf8.count <= 80_000 { reply(string,nil) }
+                else { reply((value as? Bool) == true,nil) }
+            } catch { reply(false,nil) }
+        }
+    }
+
     func suspend() {
         if !approvedHosts.isEmpty { hide(); return }
         container?.endEditing(true)
@@ -158,6 +231,9 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func hide() {
+        onRendererEvicted = nil
+        observation = nil
+        observingTicket = nil
         container?.endEditing(true)
         container?.isHidden = true
         generation = UUID()
@@ -210,6 +286,8 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         web.navigationDelegate = self
         web.uiDelegate = self
         preview = web
+        web.isUserInteractionEnabled = observation == nil
+        web.accessibilityElementsHidden = observation != nil
         container.insertSubview(web, at: 0)
         initialMainFrame = true
         initialSubframe = true
@@ -248,9 +326,17 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === preview else { return }
-        webView.removeFromSuperview()
-        preview = nil
-        failClosed()
+        let notify = onRendererEvicted
+        if let notify {
+            // Clear request identity, native controller receipts and touch lock
+            // synchronously before signalling JS to wait for a manual reopen.
+            hide()
+            notify(self)
+        } else {
+            webView.removeFromSuperview()
+            preview = nil
+            failClosed()
+        }
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
@@ -312,6 +398,11 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
     """#
 
     // This static, app-bundled layout runs only inside the isolated child frame.
+    private static let pageController: String = {
+        guard let root = Bundle.module.url(forResource: "Web", withExtension: nil) else { return "" }
+        return (try? String(contentsOf: root.appendingPathComponent("preview-controller.txt"), encoding: .utf8)) ?? ""
+    }()
+
     private static let previewLayout: String = {
         guard let root = Bundle.module.url(forResource: "Web", withExtension: nil) else { return "" }
         return (try? String(contentsOf: root.appendingPathComponent("preview-fit.txt"), encoding: .utf8)) ?? ""
@@ -352,7 +443,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         // asset types, but its only markup is fixed and the document is escaped.
         // The injected CSP is the first element parsed, even when the supplied
         // document already contains its own head or attempts to declare a base.
-        let child = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"\(childPolicy)\">" + bootstrap + previewLayout + offlineClassicScript(source)
+        let child = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"\(childPolicy)\">" + pageController + bootstrap + previewLayout + offlineClassicScript(source)
         let escaped = child.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "<", with: "&lt;")
@@ -363,7 +454,38 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         <meta http-equiv="x-dns-prefetch-control" content="off">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src about:; script-src \(localScripts)\(sites); style-src 'unsafe-inline'\(sites); img-src data: blob:\(sites); font-src data:\(sites); connect-src \(connections); base-uri 'none'; form-action 'none'">
         <style>html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}</style>
-        </head><body><iframe title="HTML preview" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="\(escaped)"></iframe></body></html>
+        \(pageController)</head><body><iframe title="HTML preview" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="\(escaped)"></iframe></body></html>
         """
+    }
+}
+
+
+// Thin rounded luminous rim. Independent of the page, with luminosity falling
+// off across eight points rather than an overlay that tints the content.
+private final class AgentObservationView: UIView {
+    override func draw(_ rect: CGRect) {
+        guard let g = UIGraphicsGetCurrentContext() else { return }
+        let space = CGColorSpaceCreateDeviceRGB()
+        let colors = [UIColor(red:0.48,green:0.92,blue:1,alpha:1),
+            UIColor(red:0.47,green:0.64,blue:1,alpha:1),
+            UIColor(red:0.87,green:0.47,blue:1,alpha:1),
+            UIColor(red:1,green:0.48,blue:0.86,alpha:1)].map { $0.cgColor }
+        guard let gradient = CGGradient(colorsSpace:space,colors:colors as CFArray,locations:[0,0.28,0.72,1]) else { return }
+        let falloff: [CGFloat] = [0.99,0.84,0.63,0.44,0.29,0.16,0.09,0.05]
+        let radius = min(32,min(bounds.width,bounds.height)/5)
+        for i in falloff.indices.reversed() {
+            let inset = CGFloat(i)+0.75
+            let frame = bounds.insetBy(dx:inset,dy:inset)
+            guard frame.width > 0, frame.height > 0 else { continue }
+            g.saveGState()
+            g.addPath(UIBezierPath(roundedRect:frame,cornerRadius:max(0,radius-inset)).cgPath)
+            g.setLineWidth(1.5)
+            g.replacePathWithStrokedPath()
+            g.clip()
+            g.setAlpha(falloff[i])
+            g.drawLinearGradient(gradient,start:CGPoint(x:0,y:bounds.height*0.15),
+                end:CGPoint(x:bounds.width,y:bounds.height*0.45),options:[.drawsBeforeStartLocation,.drawsAfterEndLocation])
+            g.restoreGState()
+        }
     }
 }

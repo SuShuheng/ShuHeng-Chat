@@ -52,9 +52,9 @@ const server=http.createServer((req,res)=>{
         }}}}
       },f)
       await page.goto(origin)
-      if(f.compact) await page.getByRole('button',{name:'打开边栏'}).click()
-      await page.getByRole('button',{name:'设置',exact:true}).click()
-      const dlg=page.getByRole('dialog')
+      page.setDefaultTimeout(4500)
+      await page.locator('[data-glass-tab=settings]').click()
+      const dlg=page.locator('[data-layout-pane=settings]')
       await dlg.waitFor()
       assert.equal(await dlg.getByRole('navigation').count(),f.compact?1:0,f.name)
       assert.equal(await dlg.getByRole('tabpanel').count(),f.compact?0:1,f.name)
@@ -64,6 +64,7 @@ const server=http.createServer((req,res)=>{
         assert.equal(await dlg.locator('[data-section]').count(),0)
         assert.equal(await dlg.locator('[data-settings-category-back]').count(),1)
       }
+      assert.equal(await dlg.locator('[data-agent-setting=enabled]').isChecked(),false)
       const sections=['model','effort','interaction','advanced'].map(key=>dlg.getByTestId('conversation-'+key))
       for (const section of sections) assert.equal(await section.getAttribute('open'),null)
       const order=await dlg.locator('details[data-testid^="conversation-"]').evaluateAll(nodes=>nodes.map(n=>n.dataset.testid))
@@ -105,9 +106,8 @@ const server=http.createServer((req,res)=>{
         general:['general-appearance','general-voice-location'],
         data:['data-chat-history','data-cleanup'],
         provider:['model-providers-group'],
-        search:['search-routing-group'],
+        tools:['search-routing-group','image-generation-group','tools-limit'],
         documents:['document-parsing-group'],
-        image:['image-generation-group'],
         about:['app-update'],
         developer:['developer-mode-group'],
       }
@@ -138,7 +138,7 @@ const server=http.createServer((req,res)=>{
       }
       if(f.compact){
         await dlg.locator('[data-settings-category-back]').click()
-        assert.equal(await dlg.locator('[data-section]').count(),10)
+        assert.equal(await dlg.locator('[data-section]').count(),9)
       }
       assert.deepEqual(errors,[],f.name)
       console.log('PASS',f.name)

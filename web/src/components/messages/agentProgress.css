@@ -1,0 +1,28 @@
+ .agent-progress,.agent-locked{font-size:13px;line-height:1.45;color:inherit;overflow-wrap:anywhere}
+.agent-progress{box-sizing:border-box;width:100%;padding:8px 12px;border-radius:14px;margin-bottom:6px;background:color-mix(in srgb,currentColor 4%,transparent)}
+.agent-progress summary{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;cursor:pointer;font-weight:550}
+.agent-progress ol{padding:0;margin:6px 0 0;list-style:none;max-height:min(24dvh,210px);overflow:auto;overscroll-behavior:contain}
+.agent-progress li{display:flex;gap:9px;padding:5px 0}
+.agent-progress li span{min-width:16px;text-align:center}
+.agent-progress small{display:block;color:inherit;opacity:.72;font-size:12px}
+.agent-progress li[data-task-state=active] span{color:#448cff}
+.agent-progress li[data-task-state=blocked] span{color:#da872b}
+.agent-progress li[data-task-state=done] span{color:#189d7b}
+.agent-locked{margin:4px 10px;opacity:.75}
+
+.agent-progress {
+ color:var(--glass-ink);background:linear-gradient(155deg,var(--glass-glint),transparent 45%),var(--glass-pane);
+ border:1px solid var(--glass-edge);box-shadow:inset 0 1px 0 var(--glass-glint),var(--glass-shade);
+ -webkit-backdrop-filter:blur(20px) saturate(135%);backdrop-filter:blur(20px) saturate(135%)
+}
+.agent-progress{border-radius:20px;padding:0 13px}
+.agent-progress summary{display:block;line-height:44px;list-style:none}
+.agent-progress summary::-webkit-details-marker{display:none}
+.agent-progress summary:after{content:"";float:right;margin:16px 5px 0 10px;width:7px;height:7px;
+ border:solid var(--glass-muted);border-width:0 1.6px 1.6px 0;transform:rotate(45deg)}
+.agent-progress[open] summary:after{transform:translateY(4px) rotate(225deg)}
+.agent-progress ol{margin:0 0 9px;border-top:1px solid var(--glass-edge);padding-top:3px}
+.agent-progress li[data-task-state=active] span{color:var(--glass-focus)}
+.agent-progress li[data-task-state=active] div{font-weight:600}
+.agent-progress li small{font-weight:400;color:var(--glass-muted);opacity:1}
+.agent-progress summary:focus-visible{outline:2px solid var(--glass-focus);outline-offset:-2px}

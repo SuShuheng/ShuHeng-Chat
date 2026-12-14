@@ -127,13 +127,17 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
       ['写入渲染卡片','编辑渲染卡片','读取渲染卡片','检查渲染卡片','搜索卡片代码']
   const renderIndex=(name:string)=>[WRITE_RENDER_TOOL,UPDATE_RENDER_TOOL,READ_RENDER_TOOL,CHECK_RENDER_TOOL,SEARCH_RENDER_TOOL]
     .indexOf(name===CREATE_RENDER_TOOL?WRITE_RENDER_TOOL:name)
-  const toolName=(name:string)=> name===IMAGE_TOOL_NAME ?
+  const agentLabels:Record<string,string>=locale==='en-US'?
+    {shuheng_enter_plan:'Plan task',shuheng_submit_plan:'Review plan',shuheng_update_todo:'Update tasks',shuheng_browser:'Use browser'}:
+    locale==='zh-TW'?{shuheng_enter_plan:'制定計畫',shuheng_submit_plan:'審查計畫',shuheng_update_todo:'更新進度',shuheng_browser:'使用瀏覽器'}:
+    {shuheng_enter_plan:'制定计划',shuheng_submit_plan:'审查计划',shuheng_update_todo:'更新进度',shuheng_browser:'使用浏览器'}
+  const toolName=(name:string)=> agentLabels[name]??(name===IMAGE_TOOL_NAME ?
     (locale==='en-US'?'Image tool':locale==='zh-TW'?'圖像工具':'图像工具') :
     name===SEARCH_TOOL_NAME ? t.search : name===SELECT_IMAGES_TOOL_NAME ?
     (locale==='en-US'?'Select final visuals':locale==='zh-TW'?'選擇交付內容':'选择交付内容') :
     name===PUBLIC_SYSTEM_PROMPT_TOOL_NAME ?
     (locale==='en-US'?'Get system prompt':locale==='zh-TW'?'取得系統提示詞':'获取系统提示词') :
-    renderLabels[renderIndex(name)]??t.selection
+    renderLabels[renderIndex(name)]??t.selection)
   const active=useRenderActivity(message.id)
   const entries=timeline(message,streaming,active)
   const latestWork=entries.at(-1)
@@ -216,7 +220,7 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   const actions=locale==='en-US' ? ['Writing render card','Editing card code','Reading card code','Checking render card','Searching card code','Getting system prompt','Selecting results'] :
     locale==='zh-TW' ? ['正在寫入渲染卡片','正在編輯卡片程式碼','正在讀取卡片程式碼','正在檢查渲染卡片','正在搜尋卡片程式碼','正在取得系統提示詞','正在選擇交付內容'] :
     ['正在写入渲染卡片','正在编辑卡片代码','正在读取卡片代码','正在检查渲染卡片','正在搜索卡片代码','正在获取系统提示词','正在选择交付内容']
-  const action=activeRender && (activeRender.name===IMAGE_TOOL_NAME ? pendingImage&&imageInFlight.job.request.source?t.liveEdit:t.liveGenerate :
+  const action=activeRender && (agentLabels[activeRender.name] ? (locale==='en-US'?'':'正在')+agentLabels[activeRender.name] : activeRender.name===IMAGE_TOOL_NAME ? pendingImage&&imageInFlight.job.request.source?t.liveEdit:t.liveGenerate :
     activeRender.name===SEARCH_TOOL_NAME ? t.liveSearch : activeRender.name===PUBLIC_SYSTEM_PROMPT_TOOL_NAME ? actions[5] :
     activeRender.name===SELECT_IMAGES_TOOL_NAME ? actions[6] : actions[renderIndex(activeRender.name)])
   const liveStatus = action || (pendingImage ? imageInFlight.job.request.source ? t.liveEdit : t.liveGenerate :

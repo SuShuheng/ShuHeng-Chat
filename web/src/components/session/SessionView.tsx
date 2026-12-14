@@ -8,6 +8,8 @@ import { OfficialKeyHint } from '../settings/OfficialKeyHint.js'
 import { MessageList } from '../messages/MessageList.js'
 import { AutoReadButton } from './AutoReadButton.js'
 import { CreateBranchButton } from './CreateBranchButton.js'
+import { HeaderMarquee } from './HeaderMarquee.js'
+import { AgentTodoCapsule } from './AgentTodoCapsule.js'
 import { MobileHeader } from './MobileHeader.js'
 import styles from './SessionView.module.css'
 
@@ -28,15 +30,17 @@ export const SessionView = ({
   const title = session.title || t('untitledChat')
   const speech = <AutoReadButton narrow={isMobile} />
   const branch = <CreateBranchButton key={session.id} sessionId={session.id} narrow={isMobile} onViewTree={onViewTree} />
+  const todo = <AgentTodoCapsule session={session} streaming={streaming} />
   return (
     <div className={styles.view}>
       {isMobile ? (
-        <MobileHeader title={title} details={speech} branch={branch} />
+        <MobileHeader title={title} details={speech} branch={branch} todo={todo} />
       ) : (
-        <div className={styles.header}>
-          <div className={clsx(styles.title, siderCollapsed && styles.withCollapsedSider)}>
-            {title}
+        <div className={styles.header} data-chat-header="wide">
+          <div className={clsx(styles.title, siderCollapsed && styles.withCollapsedSider)} data-chat-title>
+            <HeaderMarquee text={title}/>
           </div>
+          {todo}
           <div className={styles.headerActions}>{speech}{branch}</div>
         </div>
       )}

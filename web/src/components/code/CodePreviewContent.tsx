@@ -3,7 +3,12 @@ import Prism from 'prismjs'
 import {getHighlightLang,isHighlightLoaded,loadHighlight} from '../../services/markdown/highlight.js'
 import {useTranslate} from '../../i18n/index.js'
 import {isNative,sendNativeMessage} from '../../services/api/nativeBridge.js'
-import {selectCodeView,useCodePreview} from '../../services/chat/codePreview.js'
+import {useSettings} from '../../services/settings.js'
+import {useAgentPreferences} from '../../services/chat/agentPreferences.js'
+import {createPortal} from 'react-dom'
+import {showBrowser} from '../../services/chat/codePreview.js'
+import {BrowserDock} from '../../app/GlassDock.js'
+import {browserToken,selectCodeView,useCodePreview,pageStatus,dropSurface} from '../../services/chat/codePreview.js'
 import {CodeShare,SVGImage} from './CodeTools.js'
 import {needsPreviewCDNMirror,prepareAuthorizedHTML,previewCDNs,previewFingerprint,previewGrant,previewNetworkHosts,setPreviewGrant} from '../../services/chat/previewNetwork.js'
 import {showToast} from '../base/toastState.js'
@@ -28,6 +33,10 @@ const staticHTML=(source:string)=>{
     template.innerHTML
 }
 
+function BrowserGlow(){
+  return <div className="sh-browser-glow" aria-hidden="true"/>
+}
+
 function PreviewSource({code,language}:{code:string;language:string}){
   const lang=getHighlightLang(language==='svg'?'xml':language)
   const loaded=lang!==null&&isHighlightLoaded(lang)
@@ -45,20 +54,28 @@ function PreviewSource({code,language}:{code:string;language:string}){
     <pre className={css} data-testid="code-preview-source" dangerouslySetInnerHTML={{__html:colored}}/>
 }
 
-export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
-  visible:boolean;expanded:boolean;onExpand:()=>void;expandLabel:string
+export function CodePreviewContent({visible,expanded,onExpand,onExitFullscreen,expandLabel}:{
+  visible:boolean;expanded:boolean;onExpand:()=>void;onExitFullscreen:()=>void;expandLabel:string
 }) {
   const t=useTranslate()
   const preview=useCodePreview(s=>s.preview)
+  const standalone=useCodePreview(s=>s.agentMode)
+  const tabs=useCodePreview(s=>s.tabs)
+  const network=useAgentPreferences(s=>s.enabled&&s.browser&&s.network)
+  const controlled=standalone
+  const observing=useCodePreview(s=>!!s.target&&s.target===s.preview)
   const view=useCodePreview(s=>s.view)
   const openSignal=useCodePreview(s=>s.openSignal)
   const networkText=usePreviewNetworkCopy()
   const anchor=useRef<HTMLDivElement>(null)
+  const [floatingReady,setFloatingReady]=useState<string>()
   const [failure,setFailure]=useState<string|null>(null)
   const [retry,retryPreview]=useReducer((n:number)=>n+1,0)
+  const evicted=useCodePreview(s=>s.preview!=null&&s.states[s.preview.id]==='evicted')
+  const en=useSettings(s=>s.locale)==='en-US'
   const native=Boolean(isNative && preview?.kind==='html')
   const code=preview?.kind==='html'?preview.code:''
-  const hosts=useMemo(()=>native?previewNetworkHosts(code):[],[native,code])
+  const hosts=useMemo(()=>native&&!preview?.reader&&(!standalone||network)?previewNetworkHosts(code):[],[native,code,standalone,network,preview?.reader])
   const [identity,setIdentity]=useState<{code:string; hash:string|null}>()
   const [deferred,setDeferred]=useState<number>()
   const [,refreshGrant]=useReducer((n:number)=>n+1,0)
@@ -69,8 +86,8 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
     return ()=>{active=false}
   },[hosts,code])
   const hash=identity?.code===code?identity.hash:undefined
-  const authorized=!!hash&&deferred!==openSignal&&previewGrant(hash,hosts)
-  const needsConsent=!!hash&&!authorized&&deferred!==openSignal
+  const authorized=hosts.length>0&&!!hash&&deferred!==openSignal&&previewGrant(hash,hosts)
+  const needsConsent=hosts.length>0&&!!hash&&!authorized&&deferred!==openSignal
   const networkWaiting=hosts.length>0&&(hash===undefined||needsConsent)
   const allowNetwork=()=>{
     if(!hash)return
@@ -86,22 +103,13 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
     if(!setPreviewGrant(hash))showToast(networkText.revokeError)
     refreshGrant()
   }
-  const lastNative=useRef<string|null>(null)
-  useEffect(()=>{
-    const id=native ? preview?.id??null : null
-    if(lastNative.current&&lastNative.current!==id)
-      void sendNativeMessage({op:'codePreviewReset'}).catch(()=>{})
-    lastNative.current=id
-  },[native,preview?.id])
-  useEffect(()=>()=>{if(lastNative.current)void sendNativeMessage({op:'codePreviewReset'}).catch(()=>{})},[])
-  const source=useMemo(()=>preview?.kind==='html'&&!native ? staticHTML(preview.code) : '',[native,preview])
   useEffect(()=>{
     const element=anchor.current
-    if(!native || !visible || view!=='render' || !preview || !element || networkWaiting)return
+    if(!native || evicted || !visible || view!=='render' || !preview || !element || networkWaiting)return
     let disposed=false
     let shown=false
     const useMirror=authorized&&needsPreviewCDNMirror(preview.code)
-    const browserHosts=hosts.filter(host=>previewCDNs.some(cdn=>cdn===host))
+    const browserHosts=standalone?[]:hosts.filter(host=>previewCDNs.some(cdn=>cdn===host))
     let preparedHtml=useMirror?undefined:preview.code
     let preparing=false
     let preparationFailed=false
@@ -112,19 +120,27 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
       if(!shown)return
       shown=false
       last=''
-      void sendNativeMessage({op:'codePreviewHide'}).catch(()=>{})
+      setFloatingReady(undefined)
+      void sendNativeMessage({op:'codePreviewHide',id:preview.id}).catch(()=>{})
     }
     const inspect=()=>{
       frame=0
-      if(disposed)return
+      if(disposed||useCodePreview.getState().states[preview.id]==='evicted')return
       const rect=element.getBoundingClientRect()
       const x=Math.max(0,rect.left)
       const y=Math.max(0,rect.top)
       const width=Math.min(rect.right,window.innerWidth)-x
       const height=Math.min(rect.bottom,window.innerHeight)-y
+      const browser=standalone&&!!element.closest('[data-page=browser]')
+      const chrome=browser?document.getElementById('sh-browser-controls'):null
       const covered=element.closest('[inert]') || Array.from(document.querySelectorAll('dialog[open], [role="dialog"]:not([hidden]), [role="menu"], [role="listbox"]'))
-        .some(other=>!other.contains(element)&&other.getClientRects().length>0)
-      if(covered || width<8 || height<8 || getComputedStyle(element).visibility==='hidden'){hide();return}
+        .some(other=>!other.contains(element)&&!chrome?.contains(other)&&other.getClientRects().length>0)
+      const controls=chrome?Array.from(chrome.querySelectorAll('[data-preview-chrome]')).flatMap(node=>{
+        const r=node.getBoundingClientRect()
+        return r.width>0&&r.height>0?[{x:r.x,y:r.y,width:r.width,height:r.height}]:[]
+      }):undefined
+      const intercept=!!chrome?.querySelector('[data-preview-chrome-modal]')
+      if((browser&&!controls?.length)||document.hidden||width<8||height<8||covered||getComputedStyle(element).visibility==='hidden'){hide();return}
       if(preparedHtml===undefined){
         if(preparing||preparationFailed)return
         preparing=true
@@ -135,6 +151,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
         }).catch(()=>{
           if(disposed)return
           preparationFailed=true
+          pageStatus(preview,'error')
           setFailure(preview.id)
         })
         return
@@ -142,25 +159,29 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
       // Native always draws its own accessible handle at the left of its
       // preview. Only forward the localized action, never CSS grip geometry.
       const gripLabel=element.closest('#conversation-details')?.querySelector('[data-right-pane-grip]')?.getAttribute('aria-label')??'Back'
-      const next=JSON.stringify([x,y,width,height,gripLabel])
+      const next=JSON.stringify([x,y,width,height,gripLabel,controls,intercept])
       if(next===last)return
       last=next
       const show=!shown
       shown=true
-      void sendNativeMessage(show ? {op:'codePreviewShow',id:preview.id,html:preview.code,...(useMirror&&{renderHtml:preparedHtml}),x,y,width,height,gripLabel,...(authorized&&{networkHosts:browserHosts})} :
-        {op:'codePreviewMove',id:preview.id,x,y,width,height,gripLabel}).then(result=>{
-          if(disposed||!shown||last!==next)return
+      const layout={...(browser&&{floating:true,controls,intercept}),x,y,width,height,gripLabel}
+      void sendNativeMessage(show ? {op:'codePreviewShow',id:preview.id,html:preview.code,...(controlled&&{token:browserToken(preview)}),...(useMirror&&{renderHtml:preparedHtml}),...layout,...(authorized&&{networkHosts:browserHosts})} :
+        {op:'codePreviewMove',id:preview.id,...(controlled&&{token:browserToken(preview)}),...layout}).then(result=>{
+          if(disposed||!shown||last!==next||useCodePreview.getState().states[preview.id]==='evicted')return
           if(!show && result===false){
-            // The native surface can be discarded during rotation or a
-            // background transition. Recreate only a still-visible preview.
+            // A rejected geometry may park the native surface. Make the app
+            // opaque again until a fresh, current foreground placement wins.
+            setFloatingReady(undefined)
             shown=false
             last=''
             schedule()
-          }else if(show){
+          }else if(show||result===true){
+            pageStatus(preview,result===true?'running':'error')
             setFailure(result===true ? null : preview.id)
+            if(browser&&result===true){setFloatingReady(preview.id)}
             if(result!==true){shown=false;last=''}
           }
-        }).catch(()=>{if(!disposed&&show&&last===next){shown=false;last='';setFailure(preview.id)}})
+        }).catch(()=>{if(!disposed&&show&&last===next&&useCodePreview.getState().states[preview.id]!=='evicted'){shown=false;last='';pageStatus(preview,'error');setFailure(preview.id)}})
     }
     const schedule=()=>{if(!frame)frame=requestAnimationFrame(inspect)}
     const resize=new ResizeObserver(schedule)
@@ -171,7 +192,9 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
     for(let parent:HTMLElement|null=element;parent;parent=parent.parentElement)
       mutations.observe(parent,{attributes:true,attributeFilter:['class','style','hidden','aria-hidden','data-expanded-preview','inert']})
     const portal=new MutationObserver(schedule)
-    portal.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open','hidden','aria-modal','aria-label','role']})
+    const chrome=document.getElementById('sh-browser-controls')
+    if(chrome)resize.observe(chrome)
+    portal.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open','hidden','aria-modal','aria-label','role','data-browser-fullscreen']})
     const onVisibility=()=>{if(document.hidden)hide();else schedule()}
     document.addEventListener('visibilitychange',onVisibility)
     window.addEventListener('focus',schedule)
@@ -179,6 +202,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
     window.addEventListener('scroll',schedule,true)
     window.visualViewport?.addEventListener('resize',schedule)
     document.addEventListener('transitionend',schedule,true)
+    document.addEventListener('animationend',schedule,true)
     schedule()
     return ()=>{
       disposed=true
@@ -190,14 +214,22 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
       window.removeEventListener('scroll',schedule,true)
       window.visualViewport?.removeEventListener('resize',schedule)
       document.removeEventListener('transitionend',schedule,true)
+      document.removeEventListener('animationend',schedule,true)
       hide()
     }
-  },[native,preview,visible,view,networkWaiting,authorized,hosts,hash,retry])
+  },[native,preview,visible,evicted,view,networkWaiting,authorized,hosts,hash,retry,standalone,controlled])
+  const [mount,setMount]=useState<HTMLElement|null>(null)
+  useEffect(()=>setMount(visible&&standalone?document.getElementById('sh-browser-controls'):null),[visible,standalone])
   if(!preview)return null
-  return <section className={styles.side} data-testid="code-preview-content" aria-label={preview.name}>
-    <div className={styles.sideHeader} hidden={expanded}>
+  return <section className={styles.side} data-testid="code-preview-content" aria-label={preview.name} data-observing={observing||undefined}
+    data-preview-floating-native={visible&&standalone&&native&&view==='render'&&floatingReady===preview.id&&!evicted&&!networkWaiting||undefined}>
+    {visible&&standalone&&observing&&!native&&<BrowserGlow/>}
+    {standalone&&mount&&visible&&createPortal(<BrowserDock fullscreen={expanded} exitFullscreen={onExitFullscreen} back={()=>showBrowser(false)} expand={onExpand}
+      network={!!hash&&hosts.length?{title:authorized?networkText.revoke:networkText.managed,
+        action:()=>{selectCodeView('render');if(authorized)revokeNetwork();else setDeferred(undefined)}}:undefined}/>,mount)}
+    <div className={styles.sideHeader} hidden={expanded||standalone}>
       <strong title={preview.name}>{preview.name}</strong>
-      {preview.kind==='html'&&<div className={styles.actions}>
+      {preview.kind==='html'&&!preview.reader&&<div className={styles.actions}>
         <button type="button" className={styles.action} aria-pressed={view==='render'} onClick={()=>selectCodeView('render')}>{t('codePreview')}</button>
         <button type="button" className={styles.action} aria-pressed={view==='source'} onClick={()=>selectCodeView('source')}>{t('codeSource')}</button>
       </div>}
@@ -220,11 +252,17 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
     {view==='source' ? <PreviewSource code={preview.code} language={preview.kind} /> :
       preview.kind==='svg' ? <SVGImage code={preview.code} /> :
         native ? <div ref={anchor} className={styles.nativeSlot} data-testid="native-code-preview">
-          {failure===preview.id ? <div role="status"><p>{authorized&&needsPreviewCDNMirror(code)?networkText.loadError:t('codePreviewFailed')}</p>
-            <button type="button" className={styles.action} onClick={retryPreview}>{networkText.retry}</button></div> : <span className={styles.placeholder}>{t('codeRendering')}</span>}
+          {evicted ? <div role="status">
+            <p>{en?'Page paused because its renderer stopped.':'网页渲染已暂停。'}</p>
+            <button type="button" className={styles.action} onClick={()=>{dropSurface(preview.id);pageStatus(preview,'loading');retryPreview()}}>{en?'Reopen page':'重新打开'}</button>
+          </div> : failure===preview.id ? <div role="status"><p>{authorized&&needsPreviewCDNMirror(code)?networkText.loadError:t('codePreviewFailed')}</p>
+            <button type="button" className={styles.action} onClick={()=>{dropSurface(preview.id);retryPreview()}}>{networkText.retry}</button></div> : <span className={styles.placeholder}>{t('codeRendering')}</span>}
         </div> :
-        <iframe title={preview.name} className={styles.frame} sandbox="" referrerPolicy="no-referrer" srcDoc={source} />}
-    {native&&visible&&view==='render'&&needsConsent&&<PreviewNetworkDialog hosts={hosts} mirror={needsPreviewCDNMirror(code)} onAllow={allowNetwork}
+        null}
+    {!native&&tabs.filter(t=>t.kind==='html').map(tab=>
+      <iframe key={tab.id} hidden={tab!==preview||view!=='render'} style={tab!==preview||view!=='render'?{display:'none'}:undefined}
+        title={tab.name} tabIndex={observing?-1:undefined} aria-hidden={observing||undefined} className={styles.frame} sandbox="" referrerPolicy="no-referrer" srcDoc={staticHTML(tab.code)} />)}
+    {native&&visible&&!evicted&&view==='render'&&needsConsent&&<PreviewNetworkDialog hosts={hosts} mirror={needsPreviewCDNMirror(code)} onAllow={allowNetwork}
       onDecline={()=>setDeferred(openSignal)}/>}
   </section>
 }

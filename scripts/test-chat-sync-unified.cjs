@@ -284,6 +284,11 @@ const evolve=(base,suffix)=>{
    const a=await device('v2-'+provider+'-phone',390,844,phoneUA)
    const b=await device('v2-'+provider+'-pad',1024,768,tabletUA)
    const shared=initial()
+   if(provider==='123'){
+    shared.agentMode=true
+    shared.messages[1].agentPlan={phase:'done',version:3,items:[
+     {title:'安排行程',state:'done',accept:'提供出发时间',note:'已给出周六清晨的出发时间'}]}
+   }
    await seed(a,shared,false,true)
    await openForm(a)
    await a.getByRole('switch',{name:'WebDAV 实时数据同步',exact:true}).check()
@@ -345,6 +350,10 @@ const evolve=(base,suffix)=>{
    }
    await b.getByRole('button',{name:'启用并合并',exact:true}).click()
    await until(async()=>(await read(b,'sessions')).some(x=>x.id==='topic'))
+   const received=(await read(b,'sessions')).find(x=>x.id==='topic')
+   assert.equal(received.agentMode,shared.agentMode)
+   assert.deepEqual(received.messages[1].agentPlan,shared.messages[1].agentPlan)
+   assert.equal(await b.evaluate(()=>localStorage.getItem('chat-demo:agent-scope-v1')),null)
    assert.equal((await read(b,'files')).length,0)
    await seed(a,evolve(shared,'A'));await seed(b,evolve(shared,'B'))
    await Promise.all([a.reload(),b.reload()])
@@ -352,9 +361,10 @@ const evolve=(base,suffix)=>{
    await Promise.all([a.reload(),b.reload()])
    await until(async()=>(await read(a,'sessions')).some(x=>x.id.startsWith('sync-fork-'))&&
        (await read(b,'sessions')).some(x=>x.id.startsWith('sync-fork-')))
-   const project=rows=>rows.map(x=>[x.id,x.messages.at(-1).id]).sort()
+   const project=rows=>rows.map(x=>[x.id,x.messages.at(-1).id,x.agentMode]).sort()
    const av=project(await read(a,'sessions')), bv=project(await read(b,'sessions'))
    assert.deepEqual(av,bv)
+   assert(av.every(row=>row[2]===shared.agentMode))
    assert.deepEqual(av.map(row=>row[1]).sort(),['answer-A','answer-B'])
    await Promise.all([a.reload(),b.reload()])
    await new Promise(r=>setTimeout(r,250))

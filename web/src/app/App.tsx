@@ -14,7 +14,7 @@ import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
 import { getVisibleMessages } from '../services/chat/branches.js'
 import { visibleRenders } from '../services/chat/renderArtifacts.js'
-import { artifactTitle, closeCodePreview, selectCodePane, useCodePreview } from '../services/chat/codePreview.js'
+import { reconcilePages, showBrowser, selectCodePane, useCodePreview } from '../services/chat/codePreview.js'
 import { ConversationDetails, DETAILS_PANEL_ID } from '../components/details/ConversationDetails.js'
 import { useDetailsLabels } from '../components/details/detailsLabels.js'
 import { useRightEdgeSwipe } from '../components/details/useRightEdgeSwipe.js'
@@ -80,30 +80,28 @@ export const App = () => {
   const preview = useCodePreview(state => state.preview)
   const previewSelected = useCodePreview(state => state.active === 'preview')
   useLayoutEffect(()=>{
-    const ref=preview?.renderRef
-    if(!preview || !ref)return
-    if(!session || session.id!==ref.sessionId){closeCodePreview();return}
-    const latest=visibleRenders(getVisibleMessages(session)).get(ref.id)
-    if(!latest){closeCodePreview();return}
-    const name=latest.title??artifactTitle(latest.kind,latest.source)
-    if(latest.source!==preview.code || name!==preview.name)
-      useCodePreview.setState({preview:{...preview,code:latest.source,name}})
-  },[session,preview])
+    const state=useCodePreview.getState()
+    if(!state.tabs.length&&state.sessionId===(session?.id??null)&&state.agentMode===(session?.agentMode===true))return
+    const messages=session?getVisibleMessages(session):[]
+    reconcilePages(session?.id??null,session?.agentMode===true,visibleRenders(messages),
+      messages.some(m=>m.role==='assistant'&&(m.status==='streaming'||m.status==='pending')))
+  },[session])
   const [expandedArtifact, setExpandedArtifact] = useState<string | null>(null)
   const tabletHistoryOpen = isTabletDevice && leftDrawerOpen
   const pagesRef = useRef<HTMLDivElement>(null)
   const historyRef = useRef<HTMLElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
+  const browserPage=useCodePreview(s=>s.agentMode&&s.browserOpen&&s.sessionId===activeId)
   const page:Page = settingsOpen ? 'settings' : leftDrawerOpen && !isTabletDevice ? 'history' :
-    searchEntry || (session && detailsOpen) || (!activeId && emptyTree) ? 'tree' : 'chat'
-  const showDetails = page==='tree' && !searchEntry && detailsOpen
+    browserPage ? 'browser' : searchEntry || (session && detailsOpen) || (!activeId && emptyTree) ? 'tree' : 'chat'
+  const showDetails = page==='browser'||page==='tree' && !searchEntry && detailsOpen
   const expanded = Boolean(showDetails && previewSelected && preview && expandedArtifact===preview.id)
   useLayoutEffect(() => {
     if (!expanded && expandedArtifact) setExpandedArtifact(null)
   }, [expanded,expandedArtifact])
   const exitPreview = useCallback(() => {
     setExpandedArtifact(null)
-    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-preview-expand]')?.focus({preventScroll:true}))
+    requestAnimationFrame(() => (document.querySelector<HTMLButtonElement>('[data-browser-back]')??document.querySelector<HTMLButtonElement>('[data-preview-expand]'))?.focus({preventScroll:true}))
   }, [])
   useEdgeSwipe()
   useLayoutEffect(() => {
@@ -120,6 +118,7 @@ export const App = () => {
   const keyboardTreeTrigger = useRef(false)
   const closeDetails = useCallback(() => {
     if (!activeId) { setEmptyTree(false); return }
+    showBrowser(false)
     const focusWasInDetails = document.getElementById(DETAILS_PANEL_ID)?.contains(document.activeElement)
     resetMobileDetails()
     if (focusWasInDetails || keyboardTreeTrigger.current) requestAnimationFrame(() => {
@@ -158,7 +157,10 @@ export const App = () => {
       consumedPreview.current = signal
       // A streaming reply can finish rendering in a hidden chat. Keep the
       // artifact ready in its tab, but do not steal focus from another page.
-      if (!useMobileSider.getState().open && !useSettingsDialog.getState().open) openDetails()
+      if (!useMobileSider.getState().open && !useSettingsDialog.getState().open) {
+        if(useCodePreview.getState().agentMode)showBrowser(true)
+        else openDetails()
+      }
     }
     const unsubscribe = useCodePreview.subscribe(next => apply(next.openSignal))
     apply(useCodePreview.getState().openSignal)
@@ -173,14 +175,15 @@ export const App = () => {
     }
     if (next===page) { if (isTabletDevice) closeMobileSider(); return }
     if (settingsOpen) closeSettings()
+    showBrowser(next==='browser')
     closeSearchPanel()
     closeMobileSider()
     resetMobileDetails()
     setEmptyTree(false)
     if (next==='history') openMobileSider()
     if (next==='settings') openSettings()
-    if (next==='tree') openDetails()
-  }, [page,settingsOpen,openDetails])
+    if (next==='tree') openTree()
+  }, [page,settingsOpen,openTree])
 
   const showSelectedChat = useCallback(() => {
     go('chat')
@@ -222,7 +225,7 @@ export const App = () => {
   }, [tabletHistoryOpen])
 
   useEffect(() => {
-    if (page!=='history' && page!=='tree') return
+    if (page!=='history' && page!=='tree' && page!=='browser') return
     const back=(event:Event) => {
       if (event.defaultPrevented || (event instanceof KeyboardEvent && event.key!=='Escape') ||
           document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]')) return
@@ -354,7 +357,7 @@ export const App = () => {
           </aside>
         </div>}
         </div>
-        {!expanded && <GlassDock page={page} go={go} historyExpanded={isTabletDevice ? tabletHistoryOpen : undefined} />}
+        {(!expanded || page==='browser') && <GlassDock page={page} go={go} historyExpanded={isTabletDevice ? tabletHistoryOpen : undefined} />}
       </div>
       <SessionDeletionDialog />
       <AppUpdatePrompt ready={ready && androidChatSettled} />

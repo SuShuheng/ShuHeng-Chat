@@ -34,6 +34,7 @@ export type SessionFile = {
   /** Optional app metadata: external v3 archives can omit these keys. Never contains credentials or endpoints. */
   shuheng_title_manually_set?: true
   shuheng_branch?: { parentSessionId: string; fromMessageId?: string; inheritedCount?: number }
+  shuheng_agent_mode?: true
   shuheng_model?: { connectionId: string; modelId: string; label?: string; providerLabel?: string; contextLimit?: number }
   id: string
   title: string | null
@@ -67,6 +68,7 @@ export type ChatMessage = {
   shuheng_image_job?: ImageJob
   shuheng_earlier_image_jobs?: ImageJob[]
   shuheng_selected_image_indices?: number[]
+  shuheng_plan?: import('../agentPlan.js').AgentPlan
   shuheng_artifact_tools?: true
   shuheng_render_revisions?: RenderRevision[]
   shuheng_render_trace?: RenderTrace[]

@@ -1,3 +1,4 @@
+import {decodePlan} from '../agentPlan.js'
 import { MAX_APP_TOOL_CALLS, MAX_TURN_IMAGE_CANDIDATES } from '../../api/appToolLimits.js'
 import { decodeDeliveryRefs, decodeRenderTrace, decodeRevisions } from '../renderArtifacts.js'
 import { cleanResponseSummary } from '../../api/responseSummary.js'
@@ -228,6 +229,7 @@ const graphExtension = (item: Record<string, unknown>, id: string, messages: Cha
       && (inherited as number) <= messages.length && {
         shuheng_branch:{ parentSessionId:parent, fromMessageId:ancestor, inheritedCount:inherited as number },
       }),
+    ...(item.shuheng_agent_mode===true && {shuheng_agent_mode:true as const}),
     ...(connectionId && modelId && {
       shuheng_model:{ connectionId, modelId, label:label(binding?.label), providerLabel:label(binding?.providerLabel),
        contextLimit:Number.isSafeInteger(binding?.contextLimit) && (binding?.contextLimit as number) > 0
@@ -264,6 +266,7 @@ const message: Read<ChatMessage> = (value) => {
       shuheng_billing_review:item.shuheng_billing_review===true ? true : undefined,
       shuheng_responses:item.shuheng_responses===true ? true : undefined,
       shuheng_response_summary:item.shuheng_responses===true ? cleanResponseSummary(item.shuheng_response_summary) : undefined,
+      shuheng_plan:decodePlan(item.shuheng_plan),
       shuheng_artifact_tools:item.shuheng_artifact_tools===true ? true : undefined,
       shuheng_render_revisions:decodeRevisions(item.shuheng_render_revisions),
       shuheng_render_trace:decodeRenderTrace(item.shuheng_render_trace),

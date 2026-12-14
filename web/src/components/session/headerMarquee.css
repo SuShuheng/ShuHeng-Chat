@@ -1,0 +1,15 @@
+.header-marquee {display:block;min-width:0;overflow:hidden;white-space:nowrap;text-align:start}
+.header-marquee-line {display:inline-block;width:max-content;max-width:none;vertical-align:top}
+@media(prefers-reduced-motion:no-preference){
+ .header-marquee[data-marquee-overflow] .header-marquee-line {
+  animation:sh-header-marquee var(--marquee-time,4s) linear infinite alternate both
+ }
+ @keyframes sh-header-marquee {
+  0%,17% {transform:translateX(0)}
+  83%,100% {transform:translateX(var(--marquee-end))}
+ }
+}
+@media(prefers-reduced-motion:reduce){
+ .header-marquee[data-marquee-overflow] {text-overflow:ellipsis}
+ .header-marquee-line {display:inline}
+}

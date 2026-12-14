@@ -1,3 +1,4 @@
+import {AgentProgress} from './AgentProgress.js'
 import { useSettings } from '../../services/settings.js'
 import { useModelCatalog } from '../../services/models/catalog.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -82,6 +83,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   return (
     <div className={styles.message} data-conversation-message={message.id} data-model-reply
       style={{'--reply-text-scale': replyTextSize / 100} as CSSProperties}>
+      {!streaming&&message.agentPlan&&<AgentProgress plan={message.agentPlan}/>}
       {billingAnswer && streaming && !answer && <p role="status" className={styles.notice}>{locale==='en-US'?'Reviewing the redacted billing summary…':locale==='zh-TW'?'正在分析脫敏帳單…':'正在分析脱敏账单…'}</p>}
       {refused || billingAnswer || waiting ? null : (
         <TurnTrace message={message} view={view} streaming={streaming}

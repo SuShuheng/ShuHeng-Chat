@@ -101,8 +101,15 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     let state: DeckState
     let assets = DeckAssets()
     let attachmentPicker = DeckAttachmentPicker()
-    private let codePreview = DeckCodePreview()
+    private var codePreviews = [String:DeckCodePreview]()
+    private var previewTokens = [String:String]()
     private var activeCodePreviewID: String?
+    private var publicReader: (ticket: String, task: Task<Void, Never>)?
+    private func cancelPublicReader(_ ticket: String? = nil) {
+        guard let reader = publicReader, ticket == nil || reader.ticket == ticket else { return }
+        publicReader = nil
+        reader.task.cancel()
+    }
     lazy var webRecovery = DeckWebRecovery(request: URLRequest(url: deckPage),
         report: { [weak self] in self?.state.webPresentation = $0 },
         dropDocumentJobs: { [weak self] in
@@ -112,8 +119,12 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         })
 
     func hideCodePreview() {
-        codePreview.hide()
+        cancelPublicReader()
+        for tab in codePreviews.values { tab.hide() }
+        codePreviews.removeAll()
+        previewTokens.removeAll()
         activeCodePreviewID = nil
+        (web as? DeckLifecycleWebView)?.layoutFloatingBrowser(frame:nil)
     }
 
     private func codePreviewID(_ value: Any?) -> String? {
@@ -141,6 +152,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func sceneChanged(_ phase: ScenePhase) {
         if lastScenePhase != phase {
             lastScenePhase = phase
+            if phase != .active { cancelPublicReader() }
             let operation: DeckDiagnostics.Operation = phase == .active ? .appForeground :
                 phase == .background ? .appBackground : .appInactive
             DeckDiagnostics.shared.record(.app,.completed,operation:operation)
@@ -409,34 +421,153 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 if let text = await loadPinnedPreviewLibrary(id, source: source) { replyHandler(text,nil) }
                 else { replyHandler(false,nil) }
             }
+        case "browserCancelPublic":
+            guard let ticket = codePreviewID(obj["ticket"]) else { replyHandler(false,nil);return }
+            cancelPublicReader(ticket)
+            replyHandler(true,nil)
+        case "browserReadPublic":
+            guard let url = obj["url"] as? String, let ticket = codePreviewID(obj["ticket"]),
+                  publicReader == nil, UIApplication.shared.applicationState == .active else {
+                replyHandler(false,nil);return
+            }
+            let task = Task { @MainActor [weak self] in
+                let text = await PublicReader.read(url)
+                guard let self, self.publicReader?.ticket == ticket, !Task.isCancelled else {
+                    replyHandler(false,nil);return
+                }
+                self.publicReader = nil
+                if let text { replyHandler(text,nil) }
+                else { replyHandler(false,nil) }
+            }
+            publicReader = (ticket,task)
+        case "browserObserve":
+            guard let id = codePreviewID(obj["id"]), let surface = codePreviews[id],
+                  let token = codePreviewID(obj["token"]), previewTokens[id] == token,
+                  let ticket = codePreviewID(obj["ticket"]), let active = obj["active"] as? Bool,
+                  !active || UIApplication.shared.applicationState == .active else {
+                replyHandler(false,nil);return
+            }
+            replyHandler(surface.observe(ticket, active:active, reduceMotion:obj["reduceMotion"] as? Bool == true),nil)
+        case "browserAction", "browserReceipt", "browserReady":
+            guard let id = codePreviewID(obj["id"]), let surface = codePreviews[id],
+                  let token = codePreviewID(obj["token"]), previewTokens[id] == token,
+                  let ticket = codePreviewID(obj["ticket"]), surface.observingTicket == ticket, UIApplication.shared.applicationState == .active else {
+                replyHandler(false,nil);return
+            }
+            let command = obj["command"] as? [String:Any]
+            if op == "browserAction" && command == nil { replyHandler(false,nil);return }
+            surface.command(op == "browserReady" ? ["action":"ready"] : command, ticket:ticket, reply:replyHandler)
         case "codePreviewShow", "codePreviewMove":
             guard let owner = web, owner.window != nil, let id = codePreviewID(obj["id"]),
                   UIApplication.shared.applicationState == .active else { replyHandler(false,nil); return }
-            guard let frame = codePreviewFrame(obj,relativeTo:owner) else {
-                if op == "codePreviewMove", activeCodePreviewID == id { hideCodePreview() }
-                replyHandler(false,nil); return
+            let background = obj["background"] as? Bool == true
+            let floating = obj["floating"] as? Bool == true && !background
+            let token = codePreviewID(obj["token"])
+            let rejectGeometry = {
+                // A malformed or stale move must never change another tab's
+                // composition. The current matching surface is parked intact.
+                if !background, self.activeCodePreviewID == id, self.previewTokens[id] == token {
+                    self.codePreviews[id]?.suspend()
+                    self.activeCodePreviewID = nil
+                    (owner as? DeckLifecycleWebView)?.layoutFloatingBrowser(frame:nil)
+                }
+                replyHandler(false,nil)
             }
+            guard let frame = codePreviewFrame(obj,relativeTo:owner) else { rejectGeometry();return }
             let gripLabel = (obj["gripLabel"] as? String).map { String($0.prefix(64)) } ?? "Back"
+            var chrome = [CGRect]()
+            if floating {
+                guard let token, token.range(of:"^[0-9a-f]{24}$",options:.regularExpression) != nil,
+                      let items = obj["controls"] as? [[String:Any]], [1,3].contains(items.count) else {
+                    rejectGeometry();return
+                }
+                chrome = items.compactMap { codePreviewFrame($0,relativeTo:owner) }
+                guard chrome.count == items.count, chrome.allSatisfy({$0.width <= 500 && $0.height <= 100}) else {
+                    rejectGeometry();return
+                }
+            }
+            let applyChrome: (DeckCodePreview) -> Bool = { preview in
+                let view = owner as? DeckLifecycleWebView
+                if floating {
+                    guard let view, preview.placeUnderApp(frame:frame,owner:owner) else { return false }
+                    view.layoutFloatingBrowser(frame:frame,controls:chrome,capturesAll:obj["intercept"] as? Bool == true)
+                } else {
+                    view?.layoutFloatingBrowser(frame:nil)
+                    preview.placeGrip(label:gripLabel)
+                }
+                return true
+            }
             if op == "codePreviewShow" {
                 guard let html = obj["html"] as? String, !html.isEmpty, html.utf8.count <= CodeArtifactShare.maximumSourceBytes else {
                     replyHandler(false,nil); return
                 }
                 let rendered = obj["renderHtml"] as? String ?? html
                 guard !rendered.isEmpty, rendered.utf8.count <= 3_000_000 else { replyHandler(false,nil); return }
-                let shown = codePreview.show(in:owner,id:id,html:rendered,frame:frame,networkHosts:obj["networkHosts"] as? [String] ?? [])
-                if shown { activeCodePreviewID = id; codePreview.placeGrip(label: gripLabel) }
-                replyHandler(shown,nil)
+                let codePreview = codePreviews[id] ?? DeckCodePreview()
+                if background, let token, codePreviews[id] != nil, previewTokens[id] == token { replyHandler(true,nil);return }
+                if !background, let previous = activeCodePreviewID, previous != id { codePreviews[previous]?.suspend() }
+                let shown = codePreview.show(in:owner,id:id,html:rendered,frame:frame,
+                    networkHosts:token == nil ? (obj["networkHosts"] as? [String] ?? []) : [])
+                if shown {
+                    codePreviews[id] = codePreview
+                    previewTokens[id] = token
+                    if let token {
+                        codePreview.onRendererEvicted = { [weak self, weak owner] evicted in
+                            guard let self, let owner, self.web === owner,
+                                  self.codePreviews[id] === evicted, self.previewTokens[id] == token else { return }
+                            self.codePreviews[id] = nil
+                            self.previewTokens[id] = nil
+                            if self.activeCodePreviewID == id {
+                                self.activeCodePreviewID = nil
+                                (owner as? DeckLifecycleWebView)?.layoutFloatingBrowser(frame:nil)
+                            }
+                            Task { @MainActor [weak self, weak owner] in
+                                guard let self, let owner, self.web === owner else { return }
+                                await self.send(["type":"previewEvicted","id":id,"token":token])
+                            }
+                        }
+                    }
+                }
+                if background {
+                    codePreview.suspend()
+                    replyHandler(shown,nil)
+                } else {
+                    let placed = shown && applyChrome(codePreview)
+                    activeCodePreviewID = placed ? id : nil
+                    if !placed {
+                        codePreview.suspend()
+                        (owner as? DeckLifecycleWebView)?.layoutFloatingBrowser(frame:nil)
+                    }
+                    replyHandler(placed,nil)
+                }
             } else {
-                guard activeCodePreviewID == id else { replyHandler(false,nil); return }
+                guard activeCodePreviewID == id, !floating || previewTokens[id] == token, let codePreview = codePreviews[id] else { replyHandler(false,nil); return }
                 let moved = codePreview.update(in:owner,id:id,frame:frame)
-                if moved { codePreview.placeGrip(label: gripLabel) }
-                replyHandler(moved,nil)
+                let placed = moved && applyChrome(codePreview)
+                if !placed {
+                    codePreview.suspend()
+                    (owner as? DeckLifecycleWebView)?.layoutFloatingBrowser(frame:nil)
+                }
+                replyHandler(placed,nil)
             }
         case "codePreviewHide":
-            codePreview.suspend()
+            if let id = codePreviewID(obj["id"]) ?? activeCodePreviewID {
+                codePreviews[id]?.suspend()
+                if activeCodePreviewID == id {
+                    activeCodePreviewID = nil
+                    (web as? DeckLifecycleWebView)?.layoutFloatingBrowser(frame:nil)
+                }
+            }
             replyHandler(true,nil)
         case "codePreviewReset":
-            hideCodePreview()
+            if let id = codePreviewID(obj["id"]) {
+                codePreviews.removeValue(forKey:id)?.hide()
+                previewTokens[id] = nil
+                if activeCodePreviewID == id {
+                    activeCodePreviewID = nil
+                    (web as? DeckLifecycleWebView)?.layoutFloatingBrowser(frame:nil)
+                }
+            } else { hideCodePreview() }
             replyHandler(true,nil)
         case "codeArtifactShare":
             guard !generatedSharePresented, diagnosticExportFile == nil,

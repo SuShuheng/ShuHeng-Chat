@@ -1,4 +1,5 @@
 const { installTurnTitleFixture }=require('./mock-turn-title.cjs')
+const {setZoom,measure,expectScale}=require('./measure-agent-zoom.cjs')
 const { chromium }=require('playwright-core')
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
@@ -12,7 +13,10 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
  try{
   for(const cfg of [{device:'iPhone',format:'messages',width:390,height:844},
     {device:'iPad',format:'responses',width:1024,height:768},{device:'Android',format:'completions',width:412,height:915}]){
-   const page=await browser.newPage({viewport:{width:cfg.width,height:cfg.height},locale:'zh-CN',hasTouch:true,isMobile:cfg.device!=='iPad',
+   cfg.missingKey=!!process.env.TEST_MODE_MISSING_KEY
+   if(process.env.TODO_EDGE&&cfg.device!=='iPhone'){continue}
+   if(process.env.TODO_EDGE){cfg.width=320;cfg.height=568}
+   const page=await browser.newPage({viewport:{width:cfg.width,height:cfg.height},locale:'zh-CN',hasTouch:true,isMobile:cfg.device!=='iPad',colorScheme:process.env.AGENT_DARK?'dark':'light',reducedMotion:process.env.TODO_REDUCED?'reduce':'no-preference',
     userAgent:'Mozilla/5.0 ('+cfg.device+') AppleWebKit/605.1.15'})
    const errors=[],unexpected=[]
    page.on('pageerror',e=>errors.push(e.message))
@@ -29,13 +33,13 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
     }catch{return r.fulfill({status:404,body:'Not found'})}
    })
    await page.addInitScript(cfg=>{
-    const model='fixture/render'
+    const model='Agent Demo'
     const binding={connectionId:'magpie',modelId:model}
     const fence=String.fromCharCode(96).repeat(3)
     localStorage.setItem('chat-demo:locale','zh-CN')
     localStorage.setItem('chat-demo:tool-limit','10')
     localStorage.setItem('chat-demo:custom-deepseek-search','false')
-    localStorage.setItem('chat-demo:model-catalog-v1',JSON.stringify({defaultRef:binding,favorites:[binding],
+    localStorage.setItem('chat-demo:model-catalog-v1',JSON.stringify(cfg.missingKey?{favorites:[]}:{defaultRef:binding,favorites:[binding],
      directory:{magpie:[{id:model,efforts:['low'],contextLimit:10000}]},manual:{},efforts:{}}))
     window.fixture={calls:[],orders:[],images:0,ids:{},check:null}
     const emit=(req,events)=>{
@@ -48,7 +52,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
      },15)
     }
     const respond=(req,tools,text)=>{
-     const calls=tools?.map(([name,input],i)=>({name,input,id:'renderCall_'+i}))??[]
+     const calls=tools?.map(([name,input],i)=>({name,input,id:'renderCall_'+window.fixture.calls.length+'_'+i}))??[]
      const hasTools=calls.length>0
      if(cfg.format==='messages'){
       emit(req,[{type:'message_start',message:{id:req.id,model}},
@@ -98,34 +102,141 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
      },15)
     }
     const postMessage=async req=>{
-     if(req.op==='status')return{ready:true,officialKeyReady:false,registry:true,mode:'custom',model,format:cfg.format,epoch:'render-test'}
-     if(req.op==='modelConnections')return{legacy:binding,connections:[
-      {id:'deepseek',kind:'official',label:'DeepSeek',format:'messages',hasKey:false,base:'https://api.deepseek.com'},
-      {id:'magpie',kind:'magpie',label:'Magpie',format:cfg.format,hasKey:true,base:'https://fixture.invalid'},
+     if(req.op==='status')return{ready:true,officialKeyReady:!cfg.missingKey,registry:true,mode:'custom',model,format:cfg.format,epoch:'render-test'}
+     if(req.op==='modelConnections')return{legacy:cfg.missingKey?undefined:binding,connections:[
+      {id:'deepseek',kind:'official',label:'DeepSeek',format:'messages',hasKey:!cfg.missingKey,base:'https://api.deepseek.com'},
+      {id:'magpie',kind:'magpie',label:'Magpie',format:cfg.format,hasKey:!cfg.missingKey,base:'https://fixture.invalid'},
      ]}
      if(req.op==='magpieImageRun'){
       window.fixture.images++
+      window.fixture.authorizedQuantity=req.n
       const c=document.createElement('canvas');c.width=c.height=24;const draw=c.getContext('2d')
       draw.fillStyle='blue';draw.fillRect(0,0,24,24)
       return{images:[{dataUrl:c.toDataURL(),width:24,height:24}]}
      }
      if(req.op==='location')return{status:'denied'}
+     if(req.op==='browserReadPublic')return '模拟的网页文字'
+     if(req.op==='browserReceipt')return JSON.stringify({ok:true,visible:'仅当前交互使用的页面示例',controls:[]})
      if(req.op!=='request')return true
      const body=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(req.body),c=>c.charCodeAt(0))))
      const system=[body.system,body.instructions,body.messages?.find(turn=>turn.role==='system')?.content].find(x=>typeof x==='string')??''
-     const last=(body.messages??body.input??[]).findLast(turn=>turn.role==='user')
+     const last=(body.messages??body.input??[]).findLast(turn=>turn.role==='user'&&turn.content?.[0]?.type!=='tool_result')
      const prompt=typeof last?.content==='string'?last.content:
       last?.content?.filter(p=>['text','input_text'].includes(p.type)).map(p=>p.text).join('')??''
      const names=(body.tools??[]).map(tool=>tool.name??tool.function?.name)
-     const feedback=system.split('\n').flatMap(line=>{
+     const wire=body.input??body.messages
+     const uses=wire.flatMap(turn=>turn.type==='function_call'?[{id:turn.call_id,name:turn.name}]:
+       turn.tool_calls?.map(c=>({id:c.id,name:c.function.name}))??(Array.isArray(turn.content)?turn.content.filter(c=>c.type==='tool_use'):[]))
+     const outputs=wire.flatMap(turn=>turn.type==='function_call_output'?[{id:turn.call_id,value:turn.output}]:
+       turn.role==='tool'?[{id:turn.tool_call_id,value:turn.content}]:
+       Array.isArray(turn.content)?turn.content.filter(c=>c.type==='tool_result').map(c=>({id:c.tool_use_id,value:c.content})):[])
+     if(uses.length!==outputs.length||uses.some((u,i)=>u.id!==outputs[i]?.id))throw Error('unpaired tool result')
+     const current=outputs.map(({value},i)=>({tool:uses[i].name,result:JSON.parse(value)}))
+     const earlier=system.split('\n').flatMap(line=>{
       try{
        const row=JSON.parse(line)
        return row.tool?[{tool:row.tool,result:typeof row.result==='string'?JSON.parse(row.result):row.result}]:[]
       }catch{return []}
      })
      const f=window.fixture
+     const feedback=[...(f.calls.filter(c=>c.prompt===prompt).flatMap(c=>c.current??[])),...current]
      if(req.purpose==='turnTitle' || /Produce a concise chat title/.test(system)){respond(req,undefined,'作品测试');return true}
-     f.calls.push({prompt,names,history:body.input??body.messages})
+     f.calls.push({prompt,names,system,history:body.input??body.messages,current,earlier})
+     if(prompt==='只给我代码，不要渲染。'&&!window.firstAgentRequest){
+       window.firstAgentRequest=true
+       window.firstReply=()=>respond(req,undefined,'仅示例源码。\n\n'+fence+'html\n<strong>保持源代码</strong>\n'+fence)
+       return true
+     }
+     if(prompt.includes('普通界面')){
+       const answer=()=>respond(req,undefined,'网页示例\n\n'+fence+'html\n<strong>聊天示例</strong>\n'+fence)
+       if(prompt==='普通界面：给我网页示例。'){window.firstChatReply=answer}
+       else answer()
+       return true
+     }
+     if(prompt.includes('分配测试')){
+       const n=f.calls.filter(row=>row.prompt===prompt).length
+       if(n===1)respond(req,[['shuheng_write_render',{kind:'html',slot:'C1',source:'<main>三张独立作品</main>'}],
+         ...['C2','C3'].map(slot=>['shuheng_write_render',{kind:'svg',slot,source:'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="4"/></svg>'}])])
+       else if(n===2)respond(req,current.slice().reverse().map(c=>['shuheng_check_render',{id:c.result.id,mode:'both'}]))
+       else if(n===3)respond(req,[['shuheng_browser',{action:'open',url:'https://example.invalid'}]])
+       else respond(req,undefined,'三张作品已完成。')
+       return true
+     }
+     if(prompt.includes('边界测试')){
+       if(!current.length)respond(req,[['shuheng_image',{action:'generate',prompt:'不应自动付费'}]])
+       else respond(req,undefined,'仅返回文字。')
+       return true
+     }
+     if(prompt.includes('对比测试')){
+       const n=f.calls.filter(row=>row.prompt===prompt).length
+       const call=(name,args)=>respond(req,[['shuheng_'+name,args]])
+       if(n===1)call('enter_plan',{})
+       else if(n===2)call('submit_plan',{reviewed:true,version:1,items:['A','B'].map(title=>({
+          title:'打开'+title,accept:'提取指标',tool:'shuheng_browser',action:'open'}))})
+       else if(n===3||n===5)call('browser',{action:'open',url:'https://example.org/'+n})
+       else if(n===4||n===6)call('update_todo',{version:n/2,item:n/2-1,outcome:'done',note:n===4?'甲指标019':'乙指标021'})
+       else respond(req,undefined,'对比已完成。')
+       return true
+     }
+     if(prompt.includes('浏览测试')){
+       const n=f.calls.filter(row=>row.prompt===prompt).length
+       const call=args=>respond(req,[['shuheng_browser',args]])
+       if(n===1)call({action:'open',id:f.calls.find(c=>c.prompt.includes('海边日落')&&c.current[0]?.tool==='shuheng_write_render').current[0].result.id})
+       else if(n===2)call({action:'list'})
+       else if(n===3)call({action:'open',url:'https://example.org/'})
+       else respond(req,undefined,'浏览测试已完成。')
+       return true
+     }
+     if(prompt.includes('海边日落')){
+       const n=f.calls.filter(row=>row.prompt===prompt).length
+       const call=(name,args)=>respond(req,[['shuheng_'+name,args]])
+       if(n===1)call('enter_plan',{})
+       else if(n===2)window.submitTodo=()=>call('submit_plan',{reviewed:true,version:1,items:[
+          {title:'制作日落页面',accept:'生成可检查的网页卡片',tool:'shuheng_write_render',target:'C1',kind:'html'},
+          {title:'验证海边日落动画网页在移动端与平板端的渲染效果及页面交互',accept:'页面可正常启动',tool:'shuheng_check_render',target:'C1'}]})
+       else if(n===3)window.startTodo=()=>call('update_todo',{item:1,version:2,outcome:'done',note:'未执行'})
+       else if(n===4)call('write_render',{kind:'html',slot:'C1',source:'<p>Hello</p>'})
+       else if(n===5)call('update_todo',{item:1,version:2,outcome:'done',note:'已创建网页卡片'})
+       else if(n===6)window.resumePlan=()=>call('check_render',{id:feedback.find(row=>row.tool==='shuheng_write_render').result.id,mode:'both'})
+       else if(n===7)call('update_todo',{item:2,version:3,outcome:'done',note:'启动检查通过'})
+       else respond(req,undefined,'计划执行完毕。')
+       return true
+     }
+     // Synthetic, source-free reproduction of a captured sequence. Generate
+     // different payloads and IDs even after the app stops advertising Write.
+     if(prompt.includes('循环测试')){
+      const step=f.calls.filter(c=>c.prompt.split('\n')[0]===prompt.split('\n')[0]).length
+      const write=n=>['shuheng_write_render',{kind:'html',title:'Demo '+n,source:'<p>OK</p><!--'+'x'.repeat(n-16)+'-->'}]
+      if(prompt.includes('混合')){
+       if(step===1)respond(req,[write(110),write(122),write(131),['shuheng_image',{action:'generate',prompt:'single blue square on white',n:4}]])
+       else respond(req,undefined,'混合结束。')
+      }else if(prompt.includes('并行')){
+       if(step===1)respond(req,[write(119),write(133),write(162)])
+       else respond(req,undefined,'并行结束。')
+      }else if(prompt.includes('中断')){
+       if(step===1)respond(req,[write(125)])
+       else window.holdAfterDraft=true
+      }else if(step<=3){
+       respond(req,[write([22530,26269,24456][step-1])])
+      }else{
+       f.loopReceipts=feedback
+       respond(req,undefined,'安全结束。')
+      }
+      return true
+     }
+     if(prompt.includes('portfolio homepage')){
+      const draft=feedback.find(row=>row.tool==='shuheng_write_render')?.result
+      const result=feedback.find(row=>row.tool==='shuheng_check_render')?.result
+      if(!draft)respond(req,[['shuheng_write_render',{kind:'html',source:'<!doctype html><title>Portfolio</title><main><svg width="10" height="10"><circle r="4"/></svg></main>'}]])
+      else if(!result){
+       f.draft=draft
+       respond(req,[['shuheng_check_render',{id:draft.id,mode:'both'}]])
+      }else{
+       f.done=result
+       respond(req,undefined,'Portfolio ready.')
+      }
+      return true
+     }
      if(prompt.includes('只给我代码')){
       respond(req,undefined,'仅示例源码。\n\n'+fence+'html\n<strong>保持源代码</strong>\n'+fence);return true
      }
@@ -157,7 +268,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
      const checked=feedback.filter(row=>row.tool==='shuheng_check_render'&&row.result.ok)
      for(const row of created)f.ids[row.result.kind]=row.result.id
      if(!f.images){
-      respond(req,[['shuheng_image',{action:'generate',prompt:'single blue square on white'}]])
+      respond(req,[['shuheng_image',{action:'generate',prompt:'single blue square on white',n:4}]])
      }else if(created.length===0){
       if(!names.includes('shuheng_write_render'))throw Error('single image fast path incorrectly skipped render planning')
       stagedWrite(req,{kind:'html',source:'<!doctype html><title>海边网页</title><main>今天去海边</main><!--LONG_SOURCE_SENTINEL '+ 'x'.repeat(21000)+'-->'})
@@ -177,12 +288,112 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
     }
     window.webkit={messageHandlers:{seekDeck:{postMessage}}}
    },cfg)
-   await installTurnTitleFixture(page)
+   await installTurnTitleFixture(page,'雨夜便利店三维交互')
+   if(process.env.TODO_EDGE)await page.addInitScript(()=>{if(window===top)localStorage.setItem('chat-demo:page-zoom','120')})
    await page.goto(origin)
    const text=page.locator('textarea:visible').first()
    const send=async value=>{await text.fill(value);await text.press('Enter')}
    const reply=page.locator('[data-model-reply]').last()
-   await send('只给我代码，不要渲染。')
+   await text.waitFor()
+   assert.equal(await page.locator('[data-agent-capsule]').count(),0)
+   assert.equal(await page.locator('[data-chat-mode]').count(),0)
+   await page.locator('[data-glass-tab=settings]').click()
+   await page.locator('[data-section=conversation]').click()
+   const switcher=page.locator('[data-agent-setting=enabled]')
+   assert.equal(await switcher.isChecked(),false)
+   const capture=async name=>{
+    if(!shots)return
+    fs.mkdirSync(shots,{recursive:true})
+    await page.waitForTimeout(375)
+    await page.screenshot({path:path.join(shots,cfg.device+'-agent-'+name+'.png')})
+   }
+   await switcher.scrollIntoViewIfNeeded()
+   await capture('disabled')
+   await switcher.click()
+   assert.equal(await page.locator('[data-agent-setting=browser]').isChecked(),false)
+   await page.waitForTimeout(375)
+   if(shots){fs.mkdirSync(shots,{recursive:true});await page.screenshot({path:path.join(shots,cfg.device+'-agent-settings.png')})}
+   const trigger=page.locator('[data-mode-trigger]')
+   const mode=page.getByRole('menu',{name:'对话模式'})
+   const chooseMode=async name=>{
+    await trigger.click()
+    await mode.getByRole('menuitemradio',{name,exact:true}).click()
+    await mode.waitFor({state:'hidden'})
+    assert(await trigger.isVisible())
+    assert.equal(await trigger.getAttribute('aria-description'),name)
+    assert.equal(await trigger.locator('svg').innerHTML(),glyphs[name==='聊天'?0:1])
+   }
+   const zoomSamples={}
+   if(process.env.TODO_ZOOM){
+    for(const percent of [100,70,120]){
+     await setZoom(page,percent)
+     const generalBack=page.locator('.glass-crumb button').first()
+     const conversation=page.locator('[data-section=conversation]')
+     if(!await conversation.isVisible())await generalBack.click()
+     await conversation.click()
+     const settings=await measure(page,'[data-agent-setting=enabled]')
+     if(shots)await page.screenshot({path:path.join(shots,cfg.device+'-zoom-'+percent+'-settings.png')})
+     await page.locator('[data-glass-tab=chat]').click()
+     const selector=await measure(page,'[data-mode-trigger]')
+     await trigger.click()
+     await mode.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)))
+     const picker=await measure(page,'.draft-mode-menu')
+     const item=await measure(page,'.draft-mode-menu button')
+     if(shots)await page.screenshot({path:path.join(shots,cfg.device+'-zoom-'+percent+'-selector.png')})
+     await page.keyboard.press('Escape')
+     assert(await trigger.isVisible())
+     zoomSamples[percent]={settings,selector,picker,item}
+    }
+    await setZoom(page,100)
+    expectScale(zoomSamples,[['settings','height'],['selector','height'],['selector','width'],['picker','width'],['item','height',44]])
+   }
+   await page.locator('[data-glass-tab=chat]').click()
+   assert(await trigger.isVisible())
+   assert.match(await trigger.getAttribute('aria-description'),/默认：聊天/)
+   await capture('mode-untouched')
+   await trigger.click()
+   assert.deepEqual(await mode.getByRole('menuitemradio').allTextContents(),['聊天','智能代理'])
+   const glyphs=await mode.locator('svg').evaluateAll(es=>es.map(e=>e.innerHTML))
+   assert.notEqual(glyphs[0],glyphs[1])
+   await capture('mode-expanded')
+   await page.keyboard.press('Escape')
+   assert(await trigger.isVisible())
+   await trigger.click()
+   await page.evaluate(()=>document.dispatchEvent(new Event('seekdeck:android-back',{cancelable:true})))
+   assert(await trigger.isVisible())
+   await chooseMode('智能代理')
+   await text.press('Enter')
+   assert(await trigger.isVisible())
+   assert.equal(await trigger.getAttribute('aria-description'),'智能代理')
+   assert.equal(await page.evaluate(()=>window.fixture.calls.length),0)
+   await trigger.click()
+   assert.equal(await mode.getByRole('menuitemradio',{checked:true}).innerText(),'智能代理')
+   await page.keyboard.press('Escape')
+   await text.fill('只给我代码，不要渲染。')
+   await chooseMode('聊天')
+   assert.equal(await text.inputValue(),'只给我代码，不要渲染。')
+   await chooseMode('智能代理')
+   assert.equal(await text.inputValue(),'只给我代码，不要渲染。')
+   if(cfg.missingKey){
+    await text.press('Enter')
+    await page.getByText('保存官方 API Key',{exact:true}).first().waitFor()
+    await page.locator('[data-glass-tab=chat]').click()
+    await trigger.waitFor()
+    assert.equal(await trigger.getAttribute('aria-description'),'智能代理')
+    assert.equal(await text.inputValue(),'只给我代码，不要渲染。')
+    assert.equal(await page.evaluate(()=>window.fixture.calls.length),0)
+    assert.deepEqual(errors,[])
+    assert.deepEqual(unexpected,[])
+    console.log('PASS missing key kept mode and draft',cfg.device,cfg.format)
+    await page.close()
+    continue
+   }
+   await capture('mode-agent-selected')
+   await text.press('Enter')
+   await page.waitForFunction(()=>typeof window.firstReply==='function')
+   await trigger.waitFor({state:'hidden'})
+   await capture('mode-agent-sent')
+   await page.evaluate(()=>window.firstReply())
    try {
     await reply.locator('pre').filter({hasText:'保持源代码'}).waitFor()
    } catch(error) {
@@ -191,6 +402,8 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    }
    assert.equal(await reply.getByTestId('code-artifact').count(),0)
    assert.equal(await page.evaluate(()=>window.fixture.calls[0].names.includes('shuheng_write_render')),false)
+   assert.match(await page.evaluate(()=>window.fixture.calls[0].system),/Code only: fenced source, no card/)
+   assert.equal(await page.locator('[data-chat-mode]').count(),0)
    await send('请生成一张蓝色示意图，再制作一个网页和一个SVG动画。')
    await page.waitForFunction(()=>typeof window.releaseRender==='function')
    const workbox=reply.locator('[data-turn-process]')
@@ -227,6 +440,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    const mixed=await page.evaluate(()=>window.fixture.calls.filter(call=>call.prompt.includes('蓝色示意图')))
    assert.equal(mixed.length,6,'single image→write HTML→check→write SVG→check→terminal selection')
    assert(mixed.every(call=>!call.names.includes('shuheng_web_search')))
+   assert.equal(await page.evaluate(()=>window.fixture.authorizedQuantity),1,'provider cannot widen one requested image into four')
    assert(!mixed[1].names.includes('shuheng_image'),'a successful single image does not allow a second paid image')
    if(shots){fs.mkdirSync(shots,{recursive:true});await reply.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(shots,cfg.device+'-mixed-render-delivery.png')})}
    await send('请将上一轮的网页标题改为海边散步。')
@@ -261,6 +475,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
     await page.locator('[data-session-id]').first().click()
    }
    await latest.nth(1).waitFor()
+   assert.equal(await trigger.count(),0,'existing conversation cannot change mode')
    assert.equal(await latest.count(),2)
    const stored=await page.evaluate(async id=>{
     const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('chat-demo');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})
@@ -271,9 +486,292 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    },htmlId)
    assert.equal(stored.length,1,'no new persistent card revision is generated')
    assert(stored[0].source.includes('海边散步')&&!stored[0].source.includes('不应保存'))
+   // Test the actual wire prompts, not model compliance: all replies here are mocked.
+   await send('Make a portfolio homepage with an embedded SVG icon.')
+   await reply.getByText('Portfolio ready.',{exact:true}).waitFor()
+   const {draft,done,calls}=await page.evaluate(()=>window.fixture)
+   const single=calls.filter(call=>call.prompt.includes('portfolio homepage'))
+   assert.equal(single.length,3,'one write, one check by ID, then prose')
+   assert.match(single[0].system,/one card unless multiple are explicitly requested/)
+   assert.match(single[0].system,/HTTPS assets from cdn\.jsdelivr\.net, unpkg\.com/)
+   assert.match(single[0].system,/Repair only code errors or cdn\.status=unsupported \(even if ok\); otherwise finish/)
+   assert.match(single[0].system,/requested edits, Search exact text then Update the same ID/)
+   assert.match(draft.next,/mode=both/)
+   assert.equal(done.id,draft.id)
+   assert.equal(done.ok,true)
+   assert.equal(done.cdn.status,'none_detected')
+   await reply.locator('[data-render-id="'+draft.id+'"]').waitFor()
+   assert.equal(await reply.locator('[data-render-id]').count(),1)
+   await send('循环测试：制作一个网页。')
+   await reply.getByText('安全结束。',{exact:true}).waitFor()
+   const {testCalls,receipt}=await page.evaluate(()=>({testCalls:window.fixture.calls.filter(c=>c.prompt.includes('循环测试')),receipt:window.fixture.loopReceipts}))
+   assert.equal(testCalls.length,4)
+   assert(!testCalls[1].names.includes('shuheng_write_render'))
+   assert(!testCalls[2].names.includes('shuheng_write_render'))
+   assert.equal(testCalls[3].names.length,0,'only a final tool-free response is allowed after repeated churn')
+   assert.equal(receipt.filter(r=>r.result.draft===true).length,1)
+   assert.equal(receipt.filter(r=>r.result.error==='card_already_reserved').length,2)
+   // Local auto-check is not a provider tool call and must not invent a call_id.
+   assert.equal(receipt.filter(r=>r.tool==='shuheng_check_render').length,0)
+   assert.equal(await reply.locator('[data-render-id]').count(),1)
+   assert(receipt.every(r=>r.result.id===receipt[0].result.id))
+   await reply.locator('[data-render-id="'+receipt[0].result.id+'"]').waitFor()
+   assert.equal(await reply.locator('[data-render-id]').count(),1)
+   if(shots)await page.screenshot({path:path.join(shots,cfg.device+'-render-guard.png')})
+   await send('循环测试并行：请做两个网页。')
+   await reply.getByText('并行结束。',{exact:true}).waitFor()
+   assert.equal(await reply.locator('[data-render-id]').count(),2)
+   await send('循环测试混合：生成一张蓝色示意图，并制作一个网页。')
+   await reply.getByText('混合结束。',{exact:true}).waitFor()
+   assert.equal(await reply.locator('[data-render-id]').count(),1)
+   assert.equal(await reply.locator('[data-final-images]').count(),1)
+   assert.equal(await page.evaluate(()=>window.fixture.images),1,'exactly one authorized image after page reload in a mixed batch')
+   for(const prompt of ['边界测试：请写提示词：生成一张蓝色图片。','边界测试：制作一个 SVG 动图。',
+     '边界测试：基于下面的数据生成总结','边界测试：基于天气数据生成报告',
+     '边界测试：生成一张 Excel 表格','边界测试：创建一张数据库表']){
+     await send(prompt)
+     await reply.getByText('仅返回文字。',{exact:true}).waitFor()
+     const blocked=await page.evaluate(p=>window.fixture.calls.filter(c=>c.prompt===p),prompt)
+     assert.equal(blocked[0].names.includes('shuheng_image'),false)
+     assert.equal(blocked[1].current[0].result.ok,false)
+     assert.equal(await page.evaluate(()=>window.fixture.images),1)
+   }
+   await send('分配测试：请制作一个 HTML、两个 SVG。')
+   await reply.getByText('三张作品已完成。',{exact:true}).waitFor()
+   const group=await page.evaluate(()=>window.fixture.calls.filter(c=>c.prompt.includes('分配测试')))
+   assert.equal(group[1].current.length,3)
+   assert.equal(new Set(group[1].current.map(r=>r.result.id)).size,3)
+   assert(group[2].current.every(row=>row.result.ok))
+   assert.equal(group[3].current[0].result.error,'browser_disabled')
+   assert.deepEqual(await reply.locator('[data-render-id]').evaluateAll(cards=>cards.map(c=>c.getAttribute('data-kind'))),['html','svg','svg'])
+   const fresh=page.getByRole('button',{name:'开启新对话',exact:true}).last()
+   if(!await fresh.isVisible())await page.locator('[data-glass-tab=history]').click()
+   await fresh.click()
+   await chooseMode('智能代理')
+   await send('请制作一页海边日落的网页，并检查它能否正常运行。')
+   const todo=page.locator('[data-agent-capsule] button'),panel=page.locator('.agent-todo-popup')
+   const theme=process.env.AGENT_DARK?'dark':'light'
+   const todoShot=async name=>{
+    if(shots)await page.screenshot({path:path.join(shots,cfg.device+'-todo-'+theme+'-'+name+'.png')})
+   }
+   await page.waitForFunction(()=>typeof window.submitTodo==='function')
+   await todo.and(page.locator('[data-agent-tone=pending]')).waitFor()
+   await todoShot('waiting')
+   await todo.focus();await page.keyboard.press('Enter')
+   await panel.evaluate(el=>{if(el!==document.activeElement)throw Error('Keyboard should focus the task list')})
+   assert.match(await panel.innerText(),/正在规划/)
+   await page.evaluate(()=>window.submitTodo())
+   await page.waitForFunction(()=>typeof window.startTodo==='function')
+   await panel.locator('[data-agent-row-state=active]').waitFor()
+   assert.equal(await panel.locator('[data-agent-row-state=pending]').count(),1)
+   await todo.and(page.locator('[data-agent-tone=active]')).waitFor()
+   await todoShot('opened-first')
+   await page.keyboard.press('Escape')
+   await panel.waitFor({state:'hidden'})
+   assert(await todo.evaluate(o=>o===document.activeElement))
+   await todo.click()
+   await panel.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)))
+   const cue=process.env.TODO_REDUCED?undefined:page.waitForFunction(()=>document.querySelector('[data-agent-tone=done]'))
+   await page.evaluate(()=>window.startTodo())
+   if(cue){await cue;await todoShot('completed-cue')}
+   await page.waitForFunction(()=>typeof window.resumePlan==='function')
+   await todo.and(page.locator('[data-agent-tone=active]')).waitFor()
+   assert.equal(await panel.locator('[data-agent-row-state=done]').count(),1)
+   const labels=await panel.locator('li').allTextContents()
+   assert.equal(labels.length,2)
+   assert(labels[0].includes('已完成')&&labels[1].includes('进行中'))
+   const b=await todo.boundingBox()
+   const noOverlap=async()=>{
+    const rects=await page.locator('[data-chat-header]').evaluate(h=>{
+     const coords=e=>e&&[e.getBoundingClientRect().left,e.getBoundingClientRect().right]
+     return {header:coords(h),title:coords(h.querySelector('[data-chat-title]')),todo:coords(h.querySelector('.agent-todo-trigger')),actions:coords(h.lastElementChild),screen:innerWidth}
+    })
+    assert(Math.abs((rects.todo[0]+rects.todo[1]-rects.header[0]-rects.header[1])/2)<=2,JSON.stringify(rects))
+    assert(rects.title[1]<=rects.todo[0]+1,JSON.stringify(rects))
+    assert(rects.todo[1]<=rects.actions[0]+1&&rects.actions[1]<=rects.screen,JSON.stringify(rects))
+   }
+   await noOverlap()
+   if(process.env.TODO_ZOOM){
+    const todoSamples={}
+    for(const percent of [100,70,120]){
+     await setZoom(page,percent)
+     await page.locator('[data-glass-tab=chat]').click()
+     assert.equal(await todo.getAttribute('aria-expanded'),'false')
+     await noOverlap()
+     // The 70% visual chrome still has a fixed-size transparent touch box.
+     if(percent===70){
+      const touched=await todo.evaluate(button=>{
+       const {top,width,left}=button.getBoundingClientRect()
+       return document.elementFromPoint(left+width/2,top-3)===button
+      })
+      assert.equal(touched,true,'70% touch target reaches beyond visual chrome')
+     }
+     await todo.click()
+     await panel.locator('li').first().waitFor()
+     await panel.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)))
+     todoSamples[percent]={
+      capsule:await measure(page,'.agent-todo-trigger'),
+      ring:await measure(page,'.agent-todo-trigger .agent-todo-ring'),
+      popup:await measure(page,'.agent-todo-popup'),
+      row:await measure(page,'.agent-todo-popup li'),
+      text:await measure(page,'.agent-todo-popup li .header-marquee-line'),
+     }
+     if(shots)await page.screenshot({path:path.join(shots,cfg.device+'-zoom-'+percent+'-todo.png')})
+     await page.keyboard.press('Escape')
+    }
+    expectScale(todoSamples,[['capsule','width'],['capsule','height'],['ring','width'],['row','height'],['text','height']])
+    console.log(cfg.device+' Zoom metrics '+JSON.stringify({settingsAndSelector:zoomSamples,todo:todoSamples}))
+    await setZoom(page,100)
+    await page.locator('[data-glass-tab=chat]').click()
+    await todo.click()
+    await panel.locator('li').first().waitFor()
+   }
+   assert.equal(await page.locator('[data-glass-composer] [data-agent-progress]').count(),0)
+   assert.equal(await todo.locator('[data-marquee-overflow]').count(),1)
+   assert.equal(await panel.locator('li:has([data-marquee-overflow])').count(),1)
+   assert(await panel.locator('li').first().evaluate(el=>!el.querySelector('[data-marquee-overflow]')))
+   if(process.env.TODO_EDGE)assert.equal(await page.locator('[data-chat-title] [data-marquee-overflow]').count(),1)
+   assert.match(await todo.getAttribute('aria-label'),/验证海边日落动画网页在移动端与平板端的渲染效果及页面交互/)
+   await todoShot('opened-second')
+   const titleLine=todo.locator('.header-marquee-line')
+   if(process.env.TODO_REDUCED){assert.equal(await titleLine.evaluate(el=>getComputedStyle(el).animationName),'none')}
+   else if(cfg.device==='iPhone'){
+    // Sample the real CSS animations in all three slots before/after travel.
+    const lines=page.locator('[data-chat-header] [data-marquee-overflow] .header-marquee-line')
+    assert.equal(await lines.count(),3)
+    const inspect=async ratio=>lines.evaluateAll((els,ratio)=>els.map(el=>{
+      const anim=el.getAnimations()[0]
+      anim.pause()
+      anim.currentTime=anim.effect.getTiming().duration*ratio
+      return el.getBoundingClientRect().x
+    }),ratio)
+    const first=await inspect(0)
+    await todoShot('marquee-start')
+    const last=await inspect(.98)
+    assert(first.every((x,i)=>x>last[i]+1),JSON.stringify({first,last}))
+    await todoShot('marquee-end')
+    await lines.evaluateAll(els=>els.forEach(el=>el.getAnimations()[0].play()))
+   }
+   await page.evaluate(()=>document.dispatchEvent(new Event('seekdeck:android-back',{cancelable:true})))
+   await panel.waitFor({state:'hidden'})
+   assert.deepEqual(await todo.boundingBox(),b)
+   await todoShot('closed')
+   if(process.env.TODO_EDGE){
+    const overflow=page.locator('[data-chat-action-overflow]')
+    await overflow.click()
+    assert.equal(await page.locator('[data-chat-action-items] button:visible').count(),3)
+    await todoShot('compact-actions')
+    await page.keyboard.press('Escape')
+    assert.equal(await page.locator('[data-chat-action-items] button:visible').count(),0)
+    await page.setViewportSize({width:844,height:390})
+    await page.locator('[data-pane-frame]').evaluate(el=>{
+     el.style.setProperty('--app-safe-left','39px')
+     el.style.setProperty('--app-safe-right','39px')
+    })
+    await page.waitForFunction(()=>innerWidth===844)
+    await noOverlap()
+    await todo.click()
+    const popup=await panel.boundingBox()
+    assert(popup.x>=46&&popup.x+popup.width<=798&&popup.y+popup.height<=390,JSON.stringify(popup))
+    await panel.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)))
+    await todoShot('landscape-insets')
+    await page.keyboard.press('Escape')
+    await page.setViewportSize({width:320,height:568})
+    await page.locator('[data-pane-frame]').evaluate(el=>{
+     el.style.removeProperty('--app-safe-left')
+     el.style.removeProperty('--app-safe-right')
+    })
+   }
+   await todo.click()
+   await page.locator('[data-glass-composer] textarea:visible').click()
+   await panel.waitFor({state:'hidden'})
+   await page.evaluate(()=>window.resumePlan())
+   await reply.getByText('计划执行完毕。',{exact:true}).waitFor()
+   await todo.waitFor({state:'hidden'})
+   assert((await reply.locator('[data-agent-progress=done]').innerText()).includes('2/2'))
+   const history=reply.locator('[data-agent-progress=done]')
+   await history.scrollIntoViewIfNeeded()
+   await capture('done')
+   await history.locator('summary').click()
+   await history.locator('ol').waitFor()
+   await capture('review')
+   const phases=await page.evaluate(()=>window.fixture.calls.filter(c=>c.prompt.includes('海边日落')))
+   assert.deepEqual(phases[1].names,['shuheng_submit_plan'])
+   assert.equal(phases[3].current[0].result.error,'missing_successful_tool_result')
+   assert.equal(phases[6].current[0].result.ok,true)
+   assert(!phases.some(row=>row.names.includes('shuheng_browser')))
+   await page.locator('[data-glass-tab=settings]').click()
+   if(!await page.locator('[data-agent-setting=browser]').isVisible())await page.locator('[data-section=conversation]').click()
+   await page.locator('[data-agent-setting=browser]').click()
+   assert.equal(await page.locator('[data-agent-setting=network]').isChecked(),false)
+   await capture('browser')
+   await page.locator('[data-glass-tab=chat]').click()
+   await send('浏览测试：检查刚才的页面，列出已打开标签。')
+   await reply.getByText('浏览测试已完成。',{exact:true}).waitFor()
+   const browserCalls=await page.evaluate(()=>window.fixture.calls.filter(c=>c.prompt.includes('浏览测试')))
+   assert.equal(browserCalls[1].current[0].result.visible,'仅当前交互使用的页面示例')
+   assert(browserCalls[2].current[0].result.pages.some(p=>p.page===browserCalls[1].current[0].result.page))
+   assert(!JSON.stringify(browserCalls[2]).includes('仅当前交互使用的页面示例'))
+   assert.equal(browserCalls[3].current[0].result.error,'network_disabled')
+   await page.locator('[data-glass-tab=settings]').click()
+   if(!await page.locator('[data-agent-setting=network]').isVisible())await page.locator('[data-section=conversation]').click()
+   await page.locator('[data-agent-setting=network]').click()
+   await page.locator('[data-agent-setting=network]').scrollIntoViewIfNeeded()
+   await capture('network')
+   await page.locator('[data-glass-tab=chat]').click()
+   await send('对比测试：读取 A 和 B 两个页面并对比。')
+   await reply.getByText('对比已完成。',{exact:true}).waitFor()
+   const comparison=await page.evaluate(()=>window.fixture.calls.filter(c=>c.prompt.includes('对比测试')))
+   const projected=comparison.at(-1).current[0].result.turnData
+   assert.deepEqual(projected.steps.map(row=>row.note),['甲指标019','乙指标021'])
+   assert.equal(new Set(projected.pages.map(p=>p.page)).size,2)
+   assert(!comparison.some(row=>/甲指标019|乙指标021|仅当前交互/.test(row.system)))
+   const browserSaved=await page.evaluate(async()=>{
+    const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('chat-demo');request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})
+    const read=db.transaction('sessions').objectStore('sessions').getAll()
+    const result=await new Promise((resolve,reject)=>{read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error)})
+    db.close()
+    return /甲指标019|乙指标021|仅当前交互|模拟的网页文字/.test(JSON.stringify(result))
+   })
+   assert(!browserSaved,'raw browser data or browser-derived notes in session persistence')
+   await send('循环测试中断：制作一个网页。')
+   await page.waitForFunction(()=>window.holdAfterDraft===true)
+   assert(!/甲指标019|乙指标021|仅当前交互/.test(await page.evaluate(()=>JSON.stringify(window.fixture.calls.at(-1)))))
+   await page.getByRole('button',{name:/停止生成|停止回答|停止输出|停止回复/}).last().click()
+   await reply.locator('[data-render-id]').waitFor()
+   assert.equal(await reply.locator('[data-render-id]').count(),1)
+   assert.equal(await page.evaluate(()=>window.fixture.calls.filter(c=>c.prompt.includes('循环测试中断')).length),2)
+   await capture('interrupted')
+   const startFresh=page.getByRole('button',{name:'开启新对话',exact:true}).last()
+   if(!await startFresh.isVisible())await page.locator('[data-glass-tab=history]').click()
+   await startFresh.click()
+   await trigger.waitFor()
+   assert.match(await trigger.getAttribute('aria-description'),/默认：聊天/)
+   await text.fill('普通界面：给我网页示例。')
+   await chooseMode('智能代理')
+   await chooseMode('聊天')
+   assert.equal(await text.inputValue(),'普通界面：给我网页示例。')
+   await capture('mode-chat-selected')
+   await text.press('Enter')
+   await trigger.waitFor({state:'hidden'})
+   await page.waitForFunction(()=>typeof window.firstChatReply==='function')
+   await capture('mode-chat-sent')
+   await page.evaluate(()=>window.firstChatReply())
+   await reply.getByTestId('code-artifact').waitFor()
+   const simple=await page.evaluate(()=>window.fixture.calls.at(-1).names)
+   assert(!simple.some(n=>/_render$|_plan$|_todo$|_browser$/.test(n)))
+   const implicit=page.getByRole('button',{name:'开启新对话',exact:true}).last()
+   if(!await implicit.isVisible())await page.locator('[data-glass-tab=history]').click()
+   await implicit.click()
+   await trigger.waitFor()
+   assert.match(await trigger.getAttribute('aria-description'),/默认：聊天/)
+   await send('普通界面：默认聊天，不选择模式。')
+   await trigger.waitFor({state:'hidden'})
+   await reply.getByTestId('code-artifact').waitFor()
+   assert(!(await page.evaluate(()=>window.fixture.calls.at(-1).names)).some(n=>/_render$|_plan$|_todo$|_browser$/.test(n)))
    assert.deepEqual(errors,[])
    assert.deepEqual(unexpected,[])
-   console.log('PASS',cfg.device,cfg.format,'source-only, explicit mixed delivery, stable ID edits, checked errors and local reload')
+   console.log('PASS',cfg.device,cfg.format,'Agent settings, validated ordered plan, paired feedback, simple chat fences, single card + check, source-only, explicit mixed delivery, stable ID edits, checked errors, local reload, stalled writes, parallel cards, mixed image and interruption recovery')
    await page.close()
   }
  }finally{await browser.close()}

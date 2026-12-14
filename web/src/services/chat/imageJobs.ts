@@ -92,6 +92,37 @@ export const authorizedImageDispatches = (input:string):number => {
   }
   return Math.max(1,count)
 }
+// With the Agent's open-ended loop, do not turn examples, quoted instructions,
+// or SVG/HTML deliverables into authorization for a paid image operation.
+export function requestedAgentImages(input:string):ImageIntent[]{
+  const text=input.trim().slice(0,16000)
+    .replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60[^\x60\n]*\x60|“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"/gu,' ')
+  if(/(?:例如|比如|示例|範例|假如|如果|除非|提示[词詞]|教程|不要|不用|不必|无需|無需|禁止|别(?:画|生图|生成)|如何|怎么|怎麼|是否|[?？]|\b(?:for example|if|unless|prompts?|do not|don't|without|guide|how to|explain|discuss|analy[sz]e)\b)/iu.test(text))return []
+  const actions:ImageIntent[]=[]
+  for(const clause of text.split(/(?:[，,。；;：:\n]|\s+(?:and\s+)?then\s+|然后|然後|接着|接著|随后|隨後)/iu)){
+    const step=stripImagePoliteness(clause.trim()).replace(/^(?:先|再|最后|最後|first\s+|next\s+|finally\s+)/iu,'').trim()
+    if(/(?:html|svg|网页|網站|网站|網頁|卡片|代码|代碼|流程图|图表|圖表|文案|说明|說明|\b(?:web\s*page|websites?|code|charts?|diagrams?)\b)/iu.test(step))continue
+    const action=classifyImageIntent(step)
+    // A generic classifier/verb ("一张", "基于…生成") is not a visual
+    // object. Require an explicit drawing command or identifiable image.
+    const drawing=/^(?:生[图圖]|出[图圖]|[画畫](?!面|质|質)|绘制|繪製|draw\b|illustrate\b)/iu.test(step)
+    const imageObject=/(?:[图圖](?:像|片|案|画|畫|标|標)|照片|相片|头像|頭像|插画|插畫|壁纸|壁紙|贴纸|貼紙|海报|海報|肖像|示意[图圖]|[图圖]$|\b(?:images?|photos?|pictures?|illustrations?|stickers?|posters?|wallpapers?|icons?|logos?|portraits?)\b)/iu.test(step)
+    const priorReference=/(?:上(?:一|个|個)?|第[一二两兩三四五六七八九十\d]+|刚才的|剛才的|这|這|那)[张張幅](?=$|[改换換修裁])/u.test(step)
+    if(action==='edit'&&(imageObject||priorReference)||action==='generate'&&(drawing||imageObject))actions.push(action)
+  }
+  return actions
+}
+// Paid quantities come from the current request too, never from a model's
+// suggested n. Unspecified means one, and excessive quantities fail closed.
+export function agentImageCount(text:string,index:number){
+  const counts:Record<string,number>={一:1,二:2,两:2,兩:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10,one:1,two:2,three:3,four:4}
+  const steps=stripImageCommand(text.trim()).slice(0,16000)
+    .split(/(?:[，,。；;：:\n]|\s+(?:and\s+)?then\s+|然后|然後|接着|接著|随后|隨後)/iu)
+    .filter(step=>requestedAgentImages(step).length)
+  const clause=steps[index]??(index===0?stripImageCommand(text.trim()).split(/[，,。；;：:\n]/u)[0]:'')
+  const amount=stripImagePoliteness(clause?.trim()??'').match(/^[再先]?\s*(?:生成|出|画|畫|绘制|繪製|制作|製作|创建|創建|create\s+|generate\s+|draw\s+|make\s+)?\s*(\d{1,5}|[一二两兩三四五六七八九十]|one|two|three|four)\s*(?:张|張|幅|images?|pictures?|photos?)/iu)?.[1]?.toLowerCase()
+  return amount?counts[amount]??Number(amount):1
+}
 export const validImageSize = (s:string) =>
   /^(?:auto|[124]K)$/i.test(s) || /^(?:[1-9]\d{0,2}:[1-9]\d{0,2}|[1-9]\d{1,3}x[1-9]\d{1,3})$/i.test(s)
 const dimensions = (input:string) => [...input.matchAll(/(\d{2,4})\s*[x×*]\s*(\d{2,4})/giu)].at(-1)
@@ -138,13 +169,13 @@ export const validateImageJob = (v:unknown):ImageJob|undefined => {
 export { rasterAsset } from './imageHistorySources.js'
 type Args = {action?:unknown;prompt?:unknown;n?:unknown;source?:unknown;sourceDescription?:unknown;size?:unknown;background?:unknown}
 export type ImageResolution = {request?:ImageJobRequest;sourceIndex?:number;error?:'choose-source'|'unsupported-size'|'unsupported-count'|'invalid-request'}
-export const resolveImageCall = async (args:unknown, text:string, intent:ImageIntent | undefined, sources:ImageSource[], settings:ReturnType<typeof getImageSettings>):Promise<ImageResolution> => {
+export const resolveImageCall = async (args:unknown, text:string, intent:ImageIntent | undefined, sources:ImageSource[], settings:ReturnType<typeof getImageSettings>,requestedCount?:number):Promise<ImageResolution> => {
   if (!args || typeof args !== 'object') return {error:'invalid-request'}
   const a=args as Args
   if ((a.action!=='generate' && a.action!=='edit') || typeof a.prompt!=='string' || !a.prompt.trim() || a.prompt.length>12000 ||
       (intent!==undefined && intent!=='manual' && a.action!==intent)) return {error:'invalid-request'}
   const explicitCount=text.match(/^\s*(\d{1,5})\s*(?:张|張|幅|images?|pictures?)/iu) ?? text.match(/(?:生成|出|画|畫|绘制|繪製|create|generate|draw)\s*(\d{1,5})\s*(?:张|張|幅|images?|pictures?)/iu)
-  const n=explicitCount?Number(explicitCount[1]):a.n??1
+  const n=requestedCount??(explicitCount?Number(explicitCount[1]):a.n??1)
   if (typeof n!=='number'||!Number.isSafeInteger(n)||n<1||n>4) return {error:'unsupported-count'}
   let source:ImageAsset|undefined
   let sourceIndex:number|undefined

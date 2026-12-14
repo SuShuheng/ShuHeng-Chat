@@ -1,0 +1,92 @@
+/* A third lane in the existing header. None of the 3 lanes can force the
+   others wider; the menu floats underneath without moving the transcript. */
+[data-chat-header]:has([data-agent-capsule]) {
+  position:relative;
+  z-index:21;
+  --todo-inset-left:max(10px,var(--app-safe-left,0px));
+  --todo-inset-right:max(10px,var(--app-safe-right,0px));
+}
+[data-chat-header] [data-chat-title] {min-inline-size:0}
+[data-chat-header]:has([data-agent-capsule]) [data-chat-title] {flex:1 1 40%;min-inline-size:12px}
+.agent-todo-slot {flex:0 0 clamp(74px,29%,184px);min-inline-size:58px;max-inline-size:244px;margin-inline:4px 7px}
+.agent-todo-trigger {
+  display:flex;align-items:center;justify-content:flex-start;gap:6px;
+  inline-size:100%;min-inline-size:0;min-block-size:38px;padding:4px 8px;
+  border-radius:40px;cursor:pointer;color:var(--glass-ink);font:600 .78rem/1.35 system-ui,sans-serif;
+  background:linear-gradient(155deg,var(--glass-glint),transparent 50%),var(--glass-pane);
+}
+.agent-todo-trigger {position:relative}
+/* Keep the chrome in page-scale units; only the invisible touch target has
+   a physical 44 px minimum. This does not increase line or popup size. */
+.agent-todo-trigger::after {
+ content:"";position:absolute;inset-block-start:50%;inset-inline-start:50%;
+ transform:translate(-50%,-50%);
+ inline-size:max(100%,calc(44px / var(--app-page-zoom,1)));
+ block-size:max(100%,calc(44px / var(--app-page-zoom,1)))
+}
+.agent-todo-trigger > .header-marquee {flex:1;min-inline-size:0}
+.agent-todo-chevron,.agent-todo-ring {flex:none}
+.agent-todo-chevron {color:var(--glass-muted)}
+.agent-todo-trigger[aria-expanded=true] .agent-todo-chevron {transform:rotate(180deg)}
+.agent-todo-ring {stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+.agent-todo-ring[data-tone=pending],.agent-todo-ring[data-tone=interrupted] {color:var(--glass-muted)}
+.agent-todo-ring[data-tone=active]{color:#986000}
+.agent-todo-ring[data-tone=done]{color:#087d5a}
+.agent-todo-ring[data-tone=blocked]{color:#ae354f}
+body[data-ds-dark-theme] .agent-todo-ring[data-tone=active]{color:#ffc64a}
+body[data-ds-dark-theme] .agent-todo-ring[data-tone=done]{color:#59d7ad}
+body[data-ds-dark-theme] .agent-todo-ring[data-tone=blocked]{color:#ff8fa3}
+.agent-todo-ring[data-tone=active] .agent-todo-ring-track {opacity:.28}
+.agent-todo-ring-arc {transform-origin:center;transform:rotate(-90deg)}
+.agent-todo-popup {
+  position:absolute;inset-block-start:calc(100% + 4px);inset-inline-start:50%;
+  transform:translateX(-50%);z-index:2;
+  inline-size:min(344px,calc(100% - 2 * max(var(--todo-inset-left),var(--todo-inset-right))));
+  max-block-size:min(calc(var(--app-layout-height,100dvh) * .52),
+    calc(var(--app-layout-height,100dvh) - var(--app-safe-top) - 84px));
+  box-sizing:border-box;overflow:auto;overscroll-behavior:contain;
+  padding:10px 12px 12px;border-radius:23px;font:500 .85rem/1.4 system-ui,sans-serif;
+  background:linear-gradient(150deg,var(--glass-glint),transparent 48%),var(--glass-pane);
+  box-shadow:inset 0 1px 0 var(--glass-glint),0 12px 35px rgb(0 0 0 / 15%);
+}
+.agent-todo-caption,.agent-todo-popup li,.agent-todo-state {display:flex;align-items:center;gap:8px}
+.agent-todo-caption {justify-content:space-between;color:var(--glass-muted);padding:3px 4px 10px}
+.agent-todo-caption strong {color:var(--glass-ink)}
+.agent-todo-popup ol {padding:0;margin:0;list-style:none}
+.agent-todo-popup li {padding:6px 8px;min-block-size:38px;border-radius:11px}
+.agent-todo-popup li:nth-child(odd) {background:var(--glass-under)}
+.agent-todo-popup li[aria-current=step] {background:color-mix(in srgb,#d59827 17%,transparent)}
+.agent-todo-popup li > .header-marquee {flex:1}
+.agent-todo-state {flex:none;justify-content:flex-end;inline-size:min(5.7rem,35%);color:var(--glass-muted);font-size:.72rem;white-space:nowrap}
+.agent-todo-state .agent-todo-ring {width:16px;height:16px}
+.agent-todo-popup p {padding:3px 6px;margin:0;color:var(--glass-muted)}
+.agent-todo-trigger:focus-visible,.agent-todo-popup:focus-visible {outline:2px solid var(--glass-focus);outline-offset:-2px}
+@media (max-width:375px) {
+ .agent-todo-trigger {gap:4px;padding-inline:6px}
+ .agent-todo-chevron{display:none}
+ .agent-todo-slot {margin-inline:2px 4px}
+ [data-chat-header=mobile]:has([data-agent-capsule]) {
+   --ds-control-height-xl:max(36px,calc(44px / var(--app-page-zoom,1)));
+ }
+}
+@media(prefers-reduced-motion:no-preference){
+ .agent-todo-trigger .agent-todo-ring-arc {animation:sh-todo-spin 1.7s linear infinite}
+ .agent-todo-trigger > .header-marquee {animation:sh-todo-slide .22s ease-out both}
+ .agent-todo-popup {animation:sh-todo-menu .18s ease-out both}
+ @keyframes sh-todo-spin {to{transform:rotate(270deg)}}
+ @keyframes sh-todo-slide {from{opacity:.45;transform:translateX(4px)}}
+ @keyframes sh-todo-menu {from{opacity:0;transform:translate(-50%,-4px)}}
+}
+
+/* Equal outer lanes keep the capsule centered without covering the title
+   or action buttons. Compact chat headers present their actions separately. */
+[data-chat-header]:has([data-agent-capsule]) {
+ display:grid;
+ grid-template-columns:minmax(0,1fr) minmax(0,min(34%,var(--todo-width,104px))) minmax(0,1fr)
+}
+[data-chat-header]:has([data-agent-capsule]) .agent-todo-slot {margin-inline:0;min-inline-size:0;inline-size:100%}
+[data-chat-header]:has([data-agent-capsule]) [data-chat-title] {width:auto;margin-inline-end:7px}
+[data-chat-header]:has([data-agent-capsule]) > :last-child {justify-self:end}
+@media(min-width:700px) {
+ [data-chat-header]:has([data-agent-capsule]) {--todo-width:232px}
+}

@@ -28,7 +28,7 @@ export const PUBLIC_SYSTEM_PROMPT_TOOL:ClientFunctionTool={
 export const validPublicSystemPromptInput=(input:unknown):boolean=>
   typeof input==='object' && input!==null && !Array.isArray(input) && Object.keys(input).length===0
 export const createToolBudget=(limit:number)=>{
-  const maximum=Number.isSafeInteger(limit) && limit>=1 ? Math.min(limit, MAX_APP_TOOL_CALLS) : defaultLimit
+  const maximum=limit===Infinity?Infinity:Number.isSafeInteger(limit) && limit>=1 ? Math.min(limit, MAX_APP_TOOL_CALLS) : defaultLimit
   let count=0
   const keys=new Set<string>()
   return {

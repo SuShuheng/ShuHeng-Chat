@@ -1,6 +1,6 @@
 import { translate, type TranslationMessage } from '../../i18n/index.js'
 import { resizeUploadImage } from '../../utils/resizeUploadImage.js'
-import { appendSearchEvidence, compatibleBody, compatibleEvents } from './compatible.js'
+import { officialBody, compatibleBody, compatibleEvents } from './compatible.js'
 import { isNative, markTitleTerminal, nativeFetch, recoverNativeResponse, useNativeProvider, type NativeSearchGateway, type NativeTarget } from './nativeBridge.js'
 import { normalizeBillingUsage } from '../chat/billingUsage.js'
 import { readMessageEvent } from './parseEvent.js'
@@ -166,7 +166,7 @@ export async function* streamMessage(
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
-    body: JSON.stringify(custom ? compatibleBody(custom.format, body, searchSources, selection?.effort, Boolean(selection) && purpose !== 'turnTitle', selection?.thinkingAdaptive, selection?.offWireEffort, purpose==='turnTitle') : { ...appendSearchEvidence(body, searchSources), stream: true }),
+    body: JSON.stringify(custom ? compatibleBody(custom.format, body, searchSources, selection?.effort, Boolean(selection) && purpose !== 'turnTitle', selection?.thinkingAdaptive, selection?.offWireEffort, purpose==='turnTitle') : officialBody(body, searchSources)),
     signal,
   }, purpose, selection?.target, durableId)
   yield* readStreamEvents(response, signal, custom?.format ?? 'messages', custom?.model ?? body.model, purpose==='turnTitle',selection?.kind==='magpie')

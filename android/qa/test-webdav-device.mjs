@@ -59,7 +59,7 @@ try{
  }
  for(let i=0;i<50&&!await ev('!!window.webkit?.messageHandlers?.seekDeck');i++)await sleep(300)
  const initial=await req({op:'appUpdateLocalStatus'})
- assert.equal(initial.current,'0.2.0')
+ assert.equal(initial.current,'0.2.1')
  const root='https://127.0.0.1:18443/dav/'+runName+'/'
  const recovery='一个跨端同步验证用的中文密码'
  const base={op:'chatSyncConnect',base:root,directory:'',user:'qa-device',password:'sample-dav-password',recovery}

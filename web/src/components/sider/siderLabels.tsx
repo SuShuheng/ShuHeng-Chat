@@ -3,6 +3,7 @@ import { useSettings } from '../../services/settings.js'
 const labels = {
   'zh-CN': {
     branch: '创建子会话', branchFailed: '未能创建子会话，请重试。', expand: '展开子会话', collapse: '收起子会话',
+    simple: '聊天', agent: '智能代理',
     running: '正在运行',
     exportOne:'导出 DeepSeek ZIP', exportSelected:'导出所选对话为 DeepSeek ZIP', exportShort:'导出 ZIP', exporting:'导出中',
     pinned: '置顶', pin: '置顶对话', unpin: '取消置顶', select: '选择对话', done: '结束选择',
@@ -10,6 +11,7 @@ const labels = {
   },
   'zh-TW': {
     branch: '建立子對話', branchFailed: '無法建立子對話，請重試。', expand: '展開子對話', collapse: '收起子對話',
+    simple: '聊天', agent: '智能代理',
     running: '正在執行',
     exportOne:'匯出 DeepSeek ZIP', exportSelected:'匯出所選對話為 DeepSeek ZIP', exportShort:'匯出 ZIP', exporting:'匯出中',
     pinned: '置頂', pin: '置頂對話', unpin: '取消置頂', select: '選擇對話', done: '結束選擇',
@@ -17,6 +19,7 @@ const labels = {
   },
   'en-US': {
     branch: 'Create branch conversation', branchFailed: 'Could not create the branch. Try again.', expand: 'Expand branches', collapse: 'Collapse branches',
+    simple: 'Chat', agent: 'Agent',
     running: 'Running',
     exportOne:'Export DeepSeek ZIP', exportSelected:'Export selected conversations as DeepSeek ZIP', exportShort:'Export ZIP', exporting:'Exporting',
     pinned: 'Pinned', pin: 'Pin conversation', unpin: 'Unpin', select: 'Select conversations', done: 'Exit selection',

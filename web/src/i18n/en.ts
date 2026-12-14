@@ -209,6 +209,7 @@ export const en = {
   imageChooseSource: "Select the image you want to edit first.",
   imageInvalidSize: "This size isn't supported. Try another size.",
   imageInvalidCount: "Magpie accepts up to four images per request; this model may accept fewer.",
+  agentNoFinal: 'The model did not finish with a text answer. The tool loop stopped; completed results have been retained.',
   imageInvalidCall: "No image request was sent: the chat model did not produce one valid tool call. Try the image tool in the composer.",
 
   welcomeMessageChat250808: 'How can I help you?',

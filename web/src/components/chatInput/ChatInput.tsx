@@ -1,3 +1,6 @@
+import {AgentLockHint} from '../messages/AgentProgress.js'
+import {DraftModePicker} from './DraftModePicker.js'
+import {useAgentPreferences} from '../../services/chat/agentPreferences.js'
 import { isNative, useNativeProvider } from '../../services/api/nativeBridge.js'
 import clsx from 'clsx'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -208,7 +211,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const recording = voice.status === 'recording'
 
   // 排队、上传中或上传失败的附件都留在输入框，全部上传成功后才能发送
-  const canSend = !picking && !importingHistory && !streaming && voice.status === 'idle' && draftReady
+  const locked=useChatStore(s=>!!sessionId&&s.sessionCache[sessionId]?.agentMode===true)
+  const agents=useAgentPreferences(s=>s.enabled)
+  const canSend = (!locked||agents) && !picking && !importingHistory && !streaming && voice.status === 'idle' && draftReady
 
   const send = () => {
     if (!imageMode && /^\/image$/i.test(editorValue)) { pickCommand(); return }
@@ -321,6 +326,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         }
       }}
     >
+      <AgentLockHint id={sessionId}/>
       {commands && createPortal(<div className="glass-popover glass-surface glass-commands"
         ref={floatingRef} id="glass-commands" role="listbox" aria-label="/image" style={position??undefined}>
         <button role="option" id="glass-image" type="button" aria-selected="true" tabIndex={-1}
@@ -392,6 +398,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         </div>
         <ComposerChoice sessionId={sessionId} disabled={picking || importingHistory}/>
         <div className={styles.right} data-glass-actions>
+          {sessionId===null&&<DraftModePicker disabled={importingHistory||picking}
+            onChoose={keyboard=>{if(keyboard){textareaRef.current?.focus({preventScroll:true})}}}/>}
           <VoiceButton
             status={voice.status}
             disabled={!voice.available || importingHistory}

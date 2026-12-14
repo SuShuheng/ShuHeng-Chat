@@ -19,7 +19,9 @@ export const ConversationDetails = ({
   const labels = useDetailsLabels()
   const preview = useCodePreview(state => state.preview)
   const active = useCodePreview(state => state.active)
-  const showPreview = Boolean(preview && active === 'preview')
+  const browser = useCodePreview(s=>s.agentMode && s.browserOpen)
+  const standalone = session.agentMode===true
+  const showPreview = standalone?browser:Boolean(preview && active === 'preview')
   const graphOpen = open && !showPreview
   const panelRef = useRef<HTMLElement>(null)
   const summaries = useChatStore(state => state.sessions)
@@ -89,8 +91,8 @@ export const ConversationDetails = ({
 
   useEffect(() => {
     if (!open) return
-    if (expanded) panelRef.current?.querySelector<HTMLButtonElement>('[data-right-pane-grip]')?.focus({preventScroll:true})
-    else if (narrow) panelRef.current?.focus({ preventScroll: true })
+    if (expanded&&!browser) panelRef.current?.querySelector<HTMLButtonElement>('[data-right-pane-grip]')?.focus({preventScroll:true})
+    else if (narrow&&!browser) panelRef.current?.focus({ preventScroll: true })
     const keyboard = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
       if (document.querySelector('[role="dialog"][aria-modal="true"]:not(#' + DETAILS_PANEL_ID + ')')) return
@@ -98,18 +100,18 @@ export const ConversationDetails = ({
     }
     document.addEventListener('keydown', keyboard)
     return () => document.removeEventListener('keydown', keyboard)
-  }, [narrow, onClose, open, expanded])
+  }, [narrow, onClose, open, expanded, browser])
 
   return <aside ref={panelRef} id={DETAILS_PANEL_ID}
       className={clsx(styles.panel, narrow && styles.fullscreen)}
-      data-expanded-preview={expanded || undefined}
+      data-expanded-preview={expanded&&!browser || undefined}
       data-fullscreen-details={narrow ? 'true' : undefined}
       aria-label={labels.title} tabIndex={-1}
       role="region">
-    <header className={styles.tabsHeader} hidden={expanded}>
+    <header className={styles.tabsHeader} hidden={expanded||browser}>
       <div className={styles.tabs} role="tablist" aria-label={labels.tabs}
         onKeyDown={event => {
-          if (!preview || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return
+          if (standalone || !preview || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return
           event.preventDefault()
           const next = event.key === 'Home' ? 'tree' : event.key === 'End' ? 'preview' : showPreview ? 'tree' : 'preview'
           selectCodePane(next)
@@ -119,12 +121,12 @@ export const ConversationDetails = ({
           aria-controls="right-content-tree" tabIndex={showPreview ? -1 : 0} onClick={() => selectCodePane('tree')}>
           {labels.treeTab}
         </button>
-        {preview ? <button type="button" role="tab" id="right-tab-preview" aria-selected={showPreview}
+        {preview && !standalone ? <button type="button" role="tab" id="right-tab-preview" aria-selected={showPreview}
           aria-controls="right-content-preview" tabIndex={showPreview ? 0 : -1} onClick={() => selectCodePane('preview')}>
           {labels.previewTab}
         </button> : null}
       </div>
-      {preview ? <button type="button" className={styles.closeTab} data-code-preview-close
+      {preview && !standalone ? <button type="button" className={styles.closeTab} data-code-preview-close
         aria-label={labels.closePreview} title={labels.closePreview} onClick={() => {
           closeCodePreview()
           document.getElementById('right-tab-tree')?.focus()
@@ -142,11 +144,11 @@ export const ConversationDetails = ({
         <p className={styles.status} role="status">{labels.graphError}</p>}
       {graph && actionError && <p className={styles.status} role="status">{labels[actionError]}</p>}
     </div>
-    {preview ? <div id="right-content-preview" className={styles.tabContent} role="tabpanel"
-      aria-labelledby="right-tab-preview" hidden={!showPreview}>
-      <CodePreviewContent visible={open && showPreview} expanded={expanded} onExpand={onExpand} expandLabel={labels.expandPreview} />
+    {preview ? <div id="right-content-preview" className={styles.tabContent} role={standalone?"region":"tabpanel"}
+      aria-labelledby={standalone?undefined:"right-tab-preview"} hidden={!showPreview}>
+      <CodePreviewContent visible={open && showPreview} expanded={expanded} onExpand={onExpand} onExitFullscreen={onClose} expandLabel={labels.expandPreview} />
     </div> : null}
-    {showPreview && narrow && open ? <PaneGrip key={expanded?'full':'pane'} panelRef={panelRef}
+    {showPreview && narrow && open && !browser ? <PaneGrip key={expanded?'full':'pane'} panelRef={panelRef}
       label={expanded ? labels.exitPreview : labels.backToChat} onClose={onClose} /> : null}
   </aside>
 }

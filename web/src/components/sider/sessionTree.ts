@@ -9,7 +9,11 @@ export const buildSessionTree = (sessions: SessionSummary[], pinOrder: string[])
   const parent = new Map<string, string>()
   for (const session of byId.values()) {
     const id = session.branch?.parentSessionId
-    if (id && id !== session.id && byId.has(id)) parent.set(session.id, id)
+    const ancestor = id ? byId.get(id) : undefined
+    // Invalid cross-mode links must not put a chat under the Agent heading or vice versa.
+    if (ancestor && ancestor.id !== session.id && ancestor.agentMode === session.agentMode) {
+      parent.set(session.id, ancestor.id)
+    }
   }
   const seen = new Set<string>()
   for (const { id } of byId.values()) {

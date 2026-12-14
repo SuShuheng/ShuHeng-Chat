@@ -42,7 +42,92 @@ public final class MainActivity extends Activity {
     boolean resumed,downloadBusy;
     ValueCallback<Uri[]> files;
     PermissionRequest mic;
-    String previewId;
+    String previewId,previewSource,previewToken;
+    private String floatingId;
+    private android.graphics.RectF floatingFrame;
+    private final List<android.graphics.RectF> floatingControls=new ArrayList<>();
+    private boolean floatingModal;
+    private int appCanvas(){return backgroundColor(vault.preferences.getString("appearance","system"));}
+    private void clearFloating(String id){
+        if(floatingId==null||id!=null&&!floatingId.equals(id))return;
+        floatingId=null;floatingFrame=null;floatingControls.clear();floatingModal=false;
+        if(web!=null)web.setBackgroundColor(appCanvas());
+    }
+    private boolean routedToPreview(MotionEvent event){
+        if(floatingFrame==null||floatingModal||previewSurface==null||!previewSurface.isShown())return false;
+        final float x=event.getX(),y=event.getY();
+        if(!floatingFrame.contains(x,y))return false;
+        for(android.graphics.RectF button:floatingControls)if(button.contains(x,y))return false;
+        return true;
+    }
+    private boolean applyFloating(JSONObject q,String id,float d,int x,int y,int w,int h){
+        if(!q.optBoolean("floating",false)){
+            clearFloating(null);
+            previewSurface.bringToFront();
+            if(launch.getVisibility()==View.VISIBLE)launch.bringToFront();
+            placeGrip(q.optString("gripLabel","Back"),d);
+            return true;
+        }
+        if(previewToken==null||!previewToken.equals(q.optString("token")))return false;
+        JSONArray nodes=q.optJSONArray("controls");
+        if(nodes==null||(nodes.length()!=1&&nodes.length()!=3))return false;
+        List<android.graphics.RectF> fresh=new ArrayList<>();
+        for(int i=0;i<nodes.length();i++){
+            JSONObject item=nodes.optJSONObject(i);if(item==null)return false;
+            float l=(float)(item.optDouble("x")*d), t=(float)(item.optDouble("y")*d),
+                cw=(float)(item.optDouble("width")*d),ch=(float)(item.optDouble("height")*d);
+            if(!Float.isFinite(l)||!Float.isFinite(t)||!Float.isFinite(cw)||!Float.isFinite(ch)||
+                l<0||t<0||cw<=0||ch<=0||cw>500*d||ch>100*d||l+cw>web.getWidth()+2*d||t+ch>web.getHeight()+2*d)return false;
+            fresh.add(new android.graphics.RectF(l,t,l+cw,t+ch));
+        }
+        if(previewGrip!=null){previewSurface.removeView(previewGrip);previewGrip=null;gripMaterial=null;}
+        floatingId=id;floatingFrame=new android.graphics.RectF(x,y,x+w,y+h);
+        floatingControls.clear();floatingControls.addAll(fresh);floatingModal=q.optBoolean("intercept",false);
+        web.setBackgroundColor(Color.TRANSPARENT);
+        web.bringToFront();
+        if(launch.getVisibility()==View.VISIBLE)launch.bringToFront();
+        return true;
+    }
+    private java.util.concurrent.FutureTask<String> publicReader;
+    private String publicReaderTicket;
+
+    private void cancelPublicReader(String ticket) {
+        if(publicReader==null||(ticket!=null&&!ticket.equals(publicReaderTicket)))return;
+        final java.util.concurrent.FutureTask<String> reader=publicReader;
+        publicReader=null;publicReaderTicket=null;
+        reader.cancel(true);
+    }
+
+    private void readPublic(JSONObject q,Reply reply) {
+        final String ticket=q.optString("ticket"),url=q.optString("url");
+        if(!resumed||publicReader!=null||!ticket.matches("[0-9a-f]{24}")){reply.ok(false);return;}
+        final java.util.concurrent.FutureTask<String> task=new java.util.concurrent.FutureTask<String>(() -> PublicReader.read(url)){
+            @Override protected void done(){
+                handler.post(()->{
+                    if(publicReader!=this){reply.ok(false);return;}
+                    publicReader=null;publicReaderTicket=null;
+                    try{String text=get();reply.ok(text==null?false:text);}
+                    catch(Exception ignored){reply.ok(false);}
+                });
+            }
+        };
+        publicReader=task;publicReaderTicket=ticket;
+        try{Transport.pool.execute(task);}
+        catch(java.util.concurrent.RejectedExecutionException ignored){cancelPublicReader(ticket);}
+    }
+    final Map<String,Tab> parked=new HashMap<>();
+    private final class Tab {
+        final WebView view=preview;
+        final FrameLayout surface=previewSurface;
+        final ImageButton grip=previewGrip;
+        final android.graphics.drawable.GradientDrawable material=gripMaterial;
+        final String id=previewId,source=previewSource,token=previewToken;
+        void use(){
+            preview=view;previewSurface=surface;previewGrip=grip;gripMaterial=material;
+            previewId=id;previewSource=source;previewToken=token;
+        }
+        void discard(){root.removeView(surface);surface.removeAllViews();view.destroy();}
+    }
     int cornerLocation;
     final Handler handler=new Handler(Looper.getMainLooper());
     static JSONObject o(Object... args){return Transport.obj(args);}
@@ -83,7 +168,16 @@ public final class MainActivity extends Activity {
     }
     private void makeWeb(){
         webPainted=false;pageCommitted=false;pageFailed=false;
-        web=new WebView(this);settings(web);
+        web=new WebView(this){
+            @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
+                super.onSizeChanged(w,h,oldw,oldh);
+                if(floatingId!=null)floatingModal=true;
+            }
+            @Override public boolean dispatchTouchEvent(MotionEvent event){
+                if(event.getActionMasked()==MotionEvent.ACTION_DOWN&&routedToPreview(event))return false;
+                return super.dispatchTouchEvent(event);
+            }
+        };settings(web);
         // Lock only the app shell; preview WebViews keep their own gestures.
         web.getSettings().setBuiltInZoomControls(false);
         web.getSettings().setSupportZoom(false);
@@ -236,7 +330,7 @@ public final class MainActivity extends Activity {
             });
         });
     }
-    @Override protected void onPause(){resumed=false;diagnostics.add("app","completed","appBackground");super.onPause();}
+    @Override protected void onPause(){resumed=false;cancelPublicReader(null);diagnostics.add("app","completed","appBackground");super.onPause();}
     @Override protected void onDestroy(){discardHistoryZip();gifTarget=null;gifBytes=null;attachmentPicker.close();++paintTicket;launch.dismiss();if(isFinishing()){Transport.turns.clear();Transport.stopWhenIdle(this);}port=null;removePreview();if(web!=null){root.removeView(web);web.destroy();}super.onDestroy();}
     @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);appearance(vault.preferences.getString("appearance","system"));launch.language(vault.preferences.getString("displayLocale","auto"));}
     @Override public void onBackPressed(){
@@ -248,7 +342,7 @@ public final class MainActivity extends Activity {
         web.evaluateJavascript("window.seekDeckAndroidBack?.() === true",handled->{
             if("true".equals(handled)||isFinishing()||isDestroyed())return;
             // The trusted chat surface owns full screen → preview → chat.
-            if(preview!=null){removePreview();return;}
+            if(preview!=null&&previewSurface.isShown()){parkPreview();return;}
             if(Transport.wholeTurn()||!Transport.active.isEmpty())moveTaskToBack(true);
             else super.onBackPressed();
         });
@@ -487,7 +581,17 @@ public final class MainActivity extends Activity {
                     execute(r,()->pinnedPreviewLibrary(library,source),"preview-cdn-unavailable");break;
                 }
                 case "codePreviewShow":case "codePreviewMove":r.ok(placePreview(q,op.endsWith("Show")));break;
-                case "codePreviewReset":case "codePreviewHide":removePreview();r.ok(true);break;
+                case "codePreviewReset":
+                    if(q.has("id"))discardPreview(q.optString("id"));else removePreview();
+                    r.ok(true);break;
+                case "codePreviewHide":
+                    if(previewId!=null&&previewId.equals(q.optString("id",previewId)))parkPreview();
+                    r.ok(true);break;
+                case "browserObserve":case "browserAction":case "browserReceipt":case "browserReady":previewCommand(q,r,op);break;
+                case "browserCancelPublic":
+                    if(q.optString("ticket").matches("[0-9a-f]{24}"))cancelPublicReader(q.optString("ticket"));
+                    r.ok(true);break;
+                case "browserReadPublic":readPublic(q,r);break;
                 case "codeArtifactShare":case "codeArtifactCopyImage":case "saveGeneratedImage":case "exportGeneratedImage":handleArtifact(op,q,r);break;
                 case "shareGeneratedPrompt":Intent share=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,q.getString("text"));startActivity(Intent.createChooser(share,null));r.ok(true);break;
                 case "appUpdateLocalStatus":r.ok(Updates.current(this));break;
@@ -532,7 +636,7 @@ public final class MainActivity extends Activity {
         boolean dark=darkMode(preference);
         root.setBackgroundColor(backgroundColor(preference));
         launch.colors(dark);
-        if(web!=null)web.setBackgroundColor(backgroundColor(preference));
+        if(web!=null)web.setBackgroundColor(floatingId==null?backgroundColor(preference):Color.TRANSPARENT);
         tintGrip(preference);
         if(Build.VERSION.SDK_INT>=30){
             WindowInsetsController i=getWindow().getInsetsController();
@@ -573,7 +677,101 @@ public final class MainActivity extends Activity {
         },"location-unavailable");
     }
     private void open(Uri uri){try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(ActivityNotFoundException ignored){}}
+    private final class Observation extends View {
+        final String ticket;
+        final int[] glowAlpha={252,214,161,112,74,41,23,13};
+        final android.graphics.Paint glowPaint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        android.graphics.Shader glowShader;
+        float glowWidth,glowHeight;
+        Observation(String ticket,boolean reduceMotion) {
+            super(MainActivity.this);this.ticket=ticket;
+            glowPaint.setStyle(android.graphics.Paint.Style.STROKE);
+            setClickable(true);setFocusable(true);setContentDescription("Agent");
+            if(!reduceMotion&&android.animation.ValueAnimator.areAnimatorsEnabled()){
+                android.view.animation.AlphaAnimation pulse=new android.view.animation.AlphaAnimation(.73f,1f);
+                pulse.setDuration(1750);pulse.setRepeatMode(android.view.animation.Animation.REVERSE);
+                pulse.setRepeatCount(android.view.animation.Animation.INFINITE);startAnimation(pulse);
+            }
+        }
+        @Override protected void onDraw(android.graphics.Canvas canvas) {
+            float d=getResources().getDisplayMetrics().density,w=getWidth(),h=getHeight();
+            if(w<=0||h<=0)return;
+            if(glowShader==null||glowWidth!=w||glowHeight!=h){
+                glowWidth=w;glowHeight=h;
+                glowShader=new android.graphics.LinearGradient(0,h*.15f,w,h*.45f,
+                    new int[]{0xff7aebff,0xff79a4ff,0xffde78ff,0xffff7adb},
+                    new float[]{0f,.28f,.72f,1f},android.graphics.Shader.TileMode.CLAMP);
+            }
+            glowPaint.setShader(glowShader);
+            glowPaint.setStrokeWidth(1.5f*d);
+            float radius=Math.min(32*d,Math.min(w,h)/5);
+            for(int i=glowAlpha.length-1;i>=0;i--){
+                float inset=(i+.75f)*d;
+                if(w<=2*inset||h<=2*inset)continue;
+                glowPaint.setAlpha(glowAlpha[i]);
+                float r=Math.max(0,radius-inset);
+                canvas.drawRoundRect(inset,inset,w-inset,h-inset,r,r,glowPaint);
+            }
+        }
+    }
+    private void previewCommand(JSONObject q,Reply r,String op){
+        String ticket=q.optString("ticket");
+        String target=q.optString("id");
+        Tab tab=target.equals(previewId)?new Tab():parked.get(target);
+        if(tab==null||tab.token==null||!tab.token.equals(q.optString("token"))||!ticket.matches("[0-9a-f]{24}")){r.ok(false);return;}
+        Observation lock=(Observation)tab.surface.getTag();
+        if("browserObserve".equals(op)){
+            if(q.optBoolean("active")){
+                if(!resumed||lock!=null){r.ok(false);return;}
+                lock=new Observation(ticket,q.optBoolean("reduceMotion"));
+                tab.view.clearFocus();tab.view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                tab.view.setEnabled(false);
+                tab.surface.setTag(lock);tab.surface.addView(lock,new FrameLayout.LayoutParams(-1,-1));
+                if(tab.grip!=null)tab.grip.bringToFront();
+            }else{
+                if(lock==null||!ticket.equals(lock.ticket)){r.ok(false);return;}
+                lock.clearAnimation();tab.surface.removeView(lock);tab.surface.setTag(null);
+                tab.view.setEnabled(true);tab.view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            }
+            r.ok(true);return;
+        }
+        if(!resumed||lock==null||!ticket.equals(lock.ticket)){r.ok(false);return;}
+        String command="null";
+        if("browserAction".equals(op)){
+            JSONObject data=q.optJSONObject("command");
+            if(data==null||data.toString().length()>4096){r.ok(false);return;}
+            command="JSON.parse("+JSONObject.quote(data.toString())+")";
+        }else if("browserReady".equals(op))command="{action:'ready'}";
+        tab.view.evaluateJavascript("window.__shPreview?.("+command+","+JSONObject.quote(ticket)+")",value->{
+            try{
+                Object result=new JSONTokener(value).nextValue();
+                if(result instanceof Boolean||result instanceof String&&((String)result).length()<=20000)r.ok(result);
+                else r.ok(false);
+            }catch(Exception e){r.ok(false);}
+        });
+    }
+    private void parkPreview(){
+        if(preview==null)return;
+        clearFloating(previewId);
+        if(previewToken==null){destroyPreview();return;}
+        preview.clearFocus();
+        previewSurface.setVisibility(View.INVISIBLE);
+        parked.put(previewId,new Tab());
+        preview=null;previewGrip=null;gripMaterial=null;previewSurface=null;previewId=null;previewSource=null;previewToken=null;
+    }
+    private void discardPreview(String id){
+        if(id.equals(previewId))destroyPreview();
+        Tab tab=parked.remove(id);if(tab!=null)tab.discard();
+    }
     private void removePreview(){
+        cancelPublicReader(null);
+        for(Tab tab:parked.values())tab.discard();
+        parked.clear();
+        destroyPreview();
+    }
+    private void destroyPreview(){
+        if(previewId!=null)clearFloating(previewId);
+        previewToken=null;previewSource=null;
         if(previewSurface!=null){
             root.removeView(previewSurface);
             previewSurface.removeAllViews();
@@ -721,25 +919,63 @@ public final class MainActivity extends Activity {
         return hosts;
     }
     private boolean placePreview(JSONObject q,boolean show){
+        if(!show||!q.optBoolean("background",false))return displayPreview(q,show);
+        String id=q.optString("id");
+        Tab existing=id.equals(previewId)?new Tab():parked.get(id);
+        if(existing!=null&&q.optString("token").equals(existing.token))return true;
+        Tab active=preview==null?null:new Tab();
+        // Do not detach or hide another tab while preparing an Agent page.
+        if(active!=null&&!active.id.equals(id)){
+            preview=null;previewSurface=null;previewId=null;previewSource=null;previewToken=null;previewGrip=null;gripMaterial=null;
+        }
+        try {return displayPreview(q,true);}
+        finally{
+            parkPreview();
+            if(active!=null&&!active.id.equals(id))active.use();
+        }
+    }
+    private boolean displayPreview(JSONObject q,boolean show){
         String id=q.optString("id");if(!id.matches("[a-zA-Z0-9._-]{1,96}"))return false;
         float d=getResources().getDisplayMetrics().density;
         int w=(int)(q.optDouble("width",0)*d),h=(int)(q.optDouble("height",0)*d);
         int x=(int)(q.optDouble("x",0)*d),y=(int)(q.optDouble("y",0)*d);
         w=Math.min(w,web.getWidth()-x);h=Math.min(h,web.getHeight()-y);
-        if(w<=0||h<=0||x<0||y<0){removePreview();return false;}
+        boolean matching=id.equals(previewId)&&(!q.optBoolean("floating",false)||Objects.equals(previewToken,q.optString("token")));
+        if(!show&&!matching)return false;
+        if(w<=0||h<=0||x<0||y<0){
+            if(matching&&!q.optBoolean("background",false))parkPreview();
+            return false;
+        }
         if(show){
             String original=q.optString("html");if(original.isEmpty()||original.length()>750000)return false;
             String html=q.optString("renderHtml",original);if(html.isEmpty()||html.length()>2_500_000)return false;
+            String token=q.optString("token");
+            boolean controlled=token.matches("[0-9a-f]{24}");
+            if(!id.equals(previewId))parkPreview();
+            Tab previous=parked.remove(id);
+            if(previous!=null)previous.use();
+            if(controlled&&preview!=null&&html.equals(previewSource)){
+                previewToken=token;
+            }else{
             String bootstrap=previewThreeBootstrap(html);
             String localScripts=bootstrap.isEmpty()?"'unsafe-inline'":"'unsafe-inline' blob:";
-            Set<String> hosts=approvedPreviewCDNs(q.optJSONArray("networkHosts"));
+            Set<String> hosts=controlled?Collections.emptySet():approvedPreviewCDNs(q.optJSONArray("networkHosts"));
             StringBuilder sites=new StringBuilder();
             for(String host:hosts)sites.append(" https://").append(host);
             String connections=hosts.isEmpty()?"'none'":sites.toString().trim();
-            removePreview();preview=new WebView(this);settings(preview);
+            destroyPreview();preview=new WebView(this);settings(preview);
+            if(controlled){previewToken=token;previewSource=html;}
             preview.getSettings().setBlockNetworkLoads(hosts.isEmpty());
             android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(preview,false);
             preview.setWebViewClient(new WebViewClient(){
+                @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail){
+                    final Tab dead=v==preview?new Tab():parked.get(id);
+                    if(dead!=null&&dead.view==v&&id.equals(dead.id)){
+                        discardPreview(id);
+                        if(dead.token!=null)event(o("type","previewEvicted","id",id,"token",dead.token));
+                    }
+                    return true;
+                }
                 @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest request){return true;}
                 @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest request){
                     Uri url=request.getUrl();
@@ -757,12 +993,25 @@ public final class MainActivity extends Activity {
             previewSurface.addView(preview,new FrameLayout.LayoutParams(-1,-1));
             root.addView(previewSurface);
             if(launch.getVisibility()==View.VISIBLE)launch.bringToFront();
-            preview.loadDataWithBaseURL("https://preview.invalid/",
-                "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src "+localScripts+sites+"; style-src 'unsafe-inline'"+sites+"; img-src data: blob:"+sites+"; font-src data:"+sites+"; media-src data: blob:; connect-src "+connections+"; worker-src 'none'; form-action 'none'; base-uri 'none'\">"+NO_PREVIEW_DIRECT_NETWORK+bootstrap+previewLayout()+offlineClassicScript(html),"text/html","UTF-8",null);
+            String controller=controlled?previewDependency("preview-controller.txt"):"";
+            String content="<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src "+localScripts+sites+"; style-src 'unsafe-inline'"+sites+"; img-src data: blob:"+sites+"; font-src data:"+sites+"; media-src data: blob:; connect-src "+connections+"; worker-src 'none'; form-action 'none'; base-uri 'none'\">"+NO_PREVIEW_DIRECT_NETWORK+controller+bootstrap+previewLayout()+offlineClassicScript(html);
+            if(controlled){
+                content="<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"+
+                    "<meta http-equiv='x-dns-prefetch-control' content='off'>"+
+                    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';frame-src about:;script-src "+localScripts+";style-src 'unsafe-inline';img-src data: blob:;font-src data:;media-src data: blob:;base-uri 'none';form-action 'none'\">"+
+                    "<style>html,body,iframe{display:block;border:0;width:100%;height:100%;margin:0;overflow:hidden}</style>"+controller+
+                    "<iframe sandbox=\"allow-scripts\" referrerpolicy=\"no-referrer\" srcdoc=\""+android.text.TextUtils.htmlEncode(content)+"\"></iframe>";
+            }
+            preview.loadDataWithBaseURL("https://preview.invalid/",content,"text/html","UTF-8",null);
+            }
         }
         if(preview==null||!id.equals(previewId))return false;
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);lp.leftMargin=x;lp.topMargin=y;
-        previewSurface.setLayoutParams(lp);placeGrip(q.optString("gripLabel","Back"),d);return true;
+        previewSurface.setLayoutParams(lp);
+        boolean offscreen=q.optBoolean("background",false);
+        if(!offscreen&&!applyFloating(q,id,d,x,y,w,h)){parkPreview();return false;}
+        previewSurface.setVisibility(offscreen?View.INVISIBLE:View.VISIBLE);
+        return true;
     }
     File pendingInstall;
     void install(File f){

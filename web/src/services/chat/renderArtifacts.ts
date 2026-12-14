@@ -16,7 +16,7 @@ export const isRenderTool = (name: string) =>
   name === CREATE_RENDER_TOOL || name === UPDATE_RENDER_TOOL ||
   name === READ_RENDER_TOOL || name === CHECK_RENDER_TOOL || name === WRITE_RENDER_TOOL || name === SEARCH_RENDER_TOOL
 export const trackedAppTool = (name:string) => isRenderTool(name) ||
-  ['shuheng_image','shuheng_web_search','shuheng_get_system_prompt','shuheng_select_images'].includes(name)
+  ['shuheng_enter_plan','shuheng_submit_plan','shuheng_update_todo','shuheng_browser','shuheng_image','shuheng_web_search','shuheng_get_system_prompt','shuheng_select_images'].includes(name)
 export const maxToolArgumentLength = (name: string) =>
   name === CREATE_RENDER_TOOL || name === WRITE_RENDER_TOOL
     ? LARGE_TOOL_ARGUMENT_LIMIT : name===UPDATE_RENDER_TOOL ? 128*1024 : name===CHECK_RENDER_TOOL ? 55*1024 : name==='shuheng_select_images' ? 30000 : DEFAULT_TOOL_ARGUMENT_LIMIT
@@ -33,6 +33,47 @@ export const explicitlyRequestsSourceOnly = (text:string) => /(?:^\s*|[。！!�
 export const hasRenderDeliverableHint = (text:string) =>
   !explicitlyRequestsSourceOnly(text) &&
   /(?:网页|網頁|网站|網站|渲染卡片|应用界面|應用介面|交互(?:式)?界面|互动页面|互動頁面|可视化|視覺化|可視化|\b(?:html|svg|webpage|web\s+page|website|render\s+card|interactive\s+(?:page|prototype|chart))\b)/iu.test(text)
+
+
+/** Derive permission only from the current request, never model labels, feedback
+ * or history. Counts of sections, charts or embedded icons are not card counts. */
+export function requestedRenderCards(prompt:string):number {return renderSlots(prompt).length}
+function renderSlots(prompt:string):string[] {
+  const text=prompt.normalize('NFKC').toLowerCase().replace(/`{3}[\s\S]*?(?:`{3}|$)|`[^`\n]*`|“[^”]*”|"[^"\n]*"/gu,' ')
+    .replace(/(?:不要|无需|不需要|不用|禁止|do not |don't |no need to )[^，。；;,.!\n]*/gu,' ')
+    // Normalize noun variants before counting. Preserve separators so a
+    // missing quantity is inferred only for a directly joined deliverable.
+    .replace(/網頁|網站|頁面|兩|個|張|動圖|動畫|動態|內嵌|內含|獨立|單獨|分開/gu,
+      s=>({網頁:'网页',網站:'网站',頁面:'页面',兩:'两',個:'个',張:'张',動圖:'动图',動畫:'动画',動態:'动态',內嵌:'内嵌',內含:'内含',獨立:'独立',單獨:'单独',分開:'分开'}[s]!))
+    .replace(/\b(?:web\s*pages?|websites?)\b/gu,'html')
+    .replace(/html\s*(?:网页|网站|页面|文档|文件|pages?\b|html\b)|网页|网站/gu,'html')
+    .replace(/svgs?(?![a-z0-9])(?:\s*(?:动图|动画|图像|图|圖|图片|icons?\b|animations?\b))?/gu,'svg')
+  const separate=/(?:渲染卡片|render cards|independent|separate|独立|单独)/u.test(text)
+  if(!separate&&!/(?:[两二三四五六七八九十2-9]\s*[个份张]?\s*html|\b(?:two|three|four|five|six|seven|eight|nine|ten)\s+html)/u.test(text)&&
+    /html.{0,16}(?:包含|内含|内嵌|嵌入|里面|内有|中有|with\b|containing\b|embedded\b)/u.test(text))return ['html']
+  if(!separate&&/(?:含|有|嵌入|展示|摆放|放置|包含)\s*(?:\d+|[一二两三四五六七八九十])\s*[张个幅份]?\s*(?:动画|动态)?\s*(?:卡片|svg).{0,8}html/u.test(text))return ['html']
+  const numbers:Record<string,number>={两:2,兩:2,一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10,
+    a:1,an:1,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10}
+  const noun=/(?:(\b(?:an?|one|two|three|four|five|six|seven|eight|nine|ten)\b|(?<!\d)\d{1,2}|[一二两三四五六七八九十])\s*(?:[份个张幅套款种種]\s*)?)?(?:(?:独立|不同|单独|分开|动画|动图|动态|静态|靜態|[红紅黃黄蓝藍绿綠橙黑白紫粉灰青]色|交互式)(?:的)?\s*|(?:distinct|different|separate|independent|standalone|interactive|animated|static|red|blue|yellow|green|black|white)\s+){0,5}(渲染卡片|卡片|(?:render\s+)?cards?\b|html(?![a-z0-9])|svg(?![a-z0-9]))/gu
+  const targets=Array.from(text.matchAll(noun))
+  const typed:string[]=[]
+  let max=1
+  const joined=(index:number)=>{
+    const left=targets[index],right=targets[index+1]
+    return !!left&&!!right&&left[2]!==right[2]&&/^\s*(?:和|与|與|及|以及|、|,|[+&]|and)\s*$/u.test(
+      text.slice(left.index!+left[0].length,right.index))
+  }
+  for(const [i,match] of targets.entries()){
+    const kind=match[2]!, count=match[1]
+    if(!count&&!joined(i-1)&&!joined(i))continue
+    const n=count?numbers[count]??Number(count):1
+    max=Math.max(max,n)
+    if((kind==='html'||kind==='svg')&&typed.length<MAX_APP_TOOL_CALLS)
+      typed.push(...Array(Math.min(n,MAX_APP_TOOL_CALLS)).fill(kind))
+  }
+  if(typed.length>=max)return typed.slice(0,MAX_APP_TOOL_CALLS)
+  return Array(Math.min(MAX_APP_TOOL_CALLS,max)).fill('any')
+}
 
 export type RenderKind = 'html' | 'svg'
 export type RenderRevision = { id:string; revision:number; kind:RenderKind; source:string; title?:string }
@@ -200,15 +241,15 @@ const offset = {type:'integer',minimum:0}
 const schema=(properties:Record<string,unknown>,required:string[]=[]):ClientFunctionTool['input_schema'] =>
   ({type:'object',additionalProperties:false,properties,...(required.length&&{required})})
 export const RENDER_TOOLS: ClientFunctionTool[] = [
-  {name:WRITE_RENDER_TOOL,description:'Write an HTML/SVG preview draft, not a Markdown fence. For a new card supply kind and source, then Check only by returned ID. For an intentional whole-card rewrite supply existing ID and a fresh Search location; no new card.',
-    input_schema:schema({id:idSchema,kind:kindSchema,location:locationSchema,source:{type:'string',maxLength:MAX_ARTIFACT_SOURCE_UNITS},title:{type:'string',maxLength:100}},['source'])},
-  {name:SEARCH_RENDER_TOOL,description:'Locate exact text in one card; returns bounded excerpts, positions, and temporary Edit locations. Use line range or nextOffset to narrow.',
+  {name:WRITE_RENDER_TOOL,description:'Draft HTML/SVG with slot + kind + source. One write per requested slot; reuse returned id. Whole rewrite only: add existing id + fresh Search location.',
+    input_schema:schema({slot:{type:'string',pattern:'^C[1-9][0-9]?$'},id:idSchema,kind:kindSchema,location:locationSchema,source:{type:'string',maxLength:MAX_ARTIFACT_SOURCE_UNITS},title:{type:'string',maxLength:100}},['source'])},
+  {name:SEARCH_RENDER_TOOL,description:'Find exact text by range or offset; returns excerpts and temporary Update locations.',
     input_schema:schema({id:idSchema,query:{type:'string',minLength:1,maxLength:512},startLine:line,endLine:line,offset},['id','query'])},
-  {name:READ_RENDER_TOOL,description:'Read a short source range or around a Search location. Only use mode=full and nextOffset to read the entire card explicitly.',
+  {name:READ_RENDER_TOOL,description:'Read a range or near a location. Full source: mode=full, page via nextOffset.',
     input_schema:schema({id:idSchema,location:locationSchema,startLine:line,endLine:line,mode:{type:'string',enum:['range','full']},offset},['id'])},
-  {name:UPDATE_RENDER_TOOL,description:'Replace exact spans from fresh Search locations. Submit all non-overlapping changes together. App checks and commits atomically without changing the ID.',
+  {name:UPDATE_RENDER_TOOL,description:'Batch non-overlapping Search spans. Auto-checks code before atomic save; Check mode=cdn only for changed dependencies.',
     input_schema:schema({id:idSchema,changes:{type:'array',minItems:1,maxItems:16,items:schema({location:locationSchema,replacement:{type:'string',maxLength:8192}},['location','replacement'])}},['id','changes'])},
-  {name:CHECK_RENDER_TOOL,description:'Check a card by ID without resending source (offline, cdn or both). Offline/both publishes a valid draft. For a short fragment only, supply kind and source instead of ID. CDN checks existing HTTPS/mirror policy without networking.',
+  {name:CHECK_RENDER_TOOL,description:'Use id, not source; both/offline publishes valid drafts. CDN policy only, not consent or connectivity. Short snippets: kind + source instead.',
     input_schema:schema({id:idSchema,kind:kindSchema,source:{type:'string',maxLength:8192},mode:{type:'string',enum:['offline','cdn','both']}})},
 ]
 const sourceBytes = (source:string) => new TextEncoder().encode(source).length
@@ -235,7 +276,7 @@ type Location={card:RenderRevision;start:number;end:number}
 export type RenderDiagnostics={syntax:{status:string;diagnostics?:unknown[]};launch:{status:string;diagnostics?:unknown[]}}
 export type RenderExecution={
   result:{ok:boolean;error?:string;id?:string;[key:string]:unknown};
-  write?:{next:RenderRevision;current?:RenderRevision;draft?:true}
+  write?:{next:RenderRevision;current?:RenderRevision;draft?:true;slot?:string}
 }
 const fail=(error:string,hint?:string):RenderExecution=>({result:{ok:false,error,...(hint&&{hint})}})
 const invalid=()=>fail('invalid_arguments','Use the documented card tool fields.')
@@ -247,30 +288,85 @@ const failedCheck=(x:RenderDiagnostics)=>x.syntax.status!=='passed'||x.launch.st
 /** Drafts and locations belong to one turn. Never store them in message history. */
 export function createRenderToolSession(
   check:(kind:RenderKind,source:string)=>Promise<RenderDiagnostics>,
-  cdn:(kind:RenderKind,source:string)=>unknown
+  cdn:(kind:RenderKind,source:string)=>unknown,
+  prompt=''
 ){
   const drafts=new Map<string,RenderRevision>()
   const published=new Set<string>()
   const locations=new Map<string,Location>()
+
+  const slots=renderSlots(prompt).map((kind,i)=>({slot:'C'+(i+1),kind}))
+  const owners=new Map<string,string>()
+  const capacity=slots.length
+  const slotGuide=()=>slots.map(({slot,kind})=>slot+':'+kind+(owners.has(slot)?'='+owners.get(slot):'')).join(', ')
+  const order=(id:string)=>slots.findIndex(s=>owners.get(s.slot)===id)
+  const full=()=>drafts.size+published.size>=capacity
+  const tools=()=> {
+    if(!full())return RENDER_TOOLS
+    // A free Write would invite regeneration of the entire document. Expose
+    // whole replacement only once a Search has provided a location token.
+    if(!locations.size)return RENDER_TOOLS.filter(t=>t.name!==WRITE_RENDER_TOOL)
+    return RENDER_TOOLS.map(t=>t.name!==WRITE_RENDER_TOOL?t:{...t,
+      description:'Replace an existing card only. Requires id and fresh Search location. Prefer Update.',
+      input_schema:{...t.input_schema,required:['id','location','source']}})
+  }
+  const repairCounts=new Map<string,number>()
+  const observed=new Map<string,Set<string>>()
+  let stalls=0, blockedCreates=0
+  const endTools=()=>stalls>=2 || blockedCreates>=3 || [...repairCounts.values()].some(n=>n>=4)
+  // Count semantic attempts, not transport slots/IDs. Search positions are
+  // transient; normalize a read near a location to its actual source offset.
+  const observe=(name:string,input:unknown,result:RenderExecution['result'])=>{
+    const obj=toRecord(input)
+    const id=result.id??(isRenderId(obj?.id)?obj.id:'')
+    const edit=name===UPDATE_RENDER_TOOL||((name===CREATE_RENDER_TOOL||name===WRITE_RENDER_TOOL)&&obj?.id!==undefined)
+    if(edit&&id&&(drafts.has(id)||published.has(id))){
+      const count=1+(repairCounts.get(id)??0)
+      repairCounts.set(id,count)
+      if(count>=4){stalls=2;return}
+    }
+    if(result.error==='card_already_reserved'||result.reused||
+      (result.unchanged&&!edit&&(name===WRITE_RENDER_TOOL||name===CREATE_RENDER_TOOL)))blockedCreates++
+    if(result.unchanged||result.reused||(!result.ok&&result.error!=='code_check_failed')){stalls++;return}
+    if(!result.ok&&edit){stalls++;return}
+    if(name===READ_RENDER_TOOL||name===SEARCH_RENDER_TOOL||name===CHECK_RENDER_TOOL){
+      const key=name===READ_RENDER_TOOL?JSON.stringify([name,result.line,result.column,result.nextOffset,typeof result.source==='string'?result.source.length:0]):
+        name===SEARCH_RENDER_TOOL?JSON.stringify([name,obj?.query,obj?.startLine,obj?.endLine,obj?.offset]):
+        JSON.stringify([name,obj?.mode??'offline',id?undefined:obj?.source])
+      const seen=observed.get(id)??new Set<string>()
+      if(seen.has(key)){stalls++;return}
+      seen.add(key)
+      observed.set(id,seen)
+    }
+    stalls=0
+  }
   const checks=new Map<RenderRevision,{check?:RenderDiagnostics;cdn?:unknown}>()
   const inspect=async(card:RenderRevision,mode:'offline'|'cdn'|'both')=>{
     let saved=checks.get(card)
     if(!saved){
-      if(checks.size>=12)checks.delete(checks.keys().next().value!)
+      if(checks.size>=12){
+        // Keep accepted drafts recoverable even after many other checks.
+        const unused=[...checks.keys()].find(row=>drafts.get(row.id)!==row)
+        if(unused)checks.delete(unused)
+      }
       saved={};checks.set(card,saved)
     }
     return {...(mode!=='cdn'&&{check:saved.check??=await check(card.kind,card.source)}),
       ...(mode!=='offline'&&{cdn:saved.cdn??=cdn(card.kind,card.source)})}
   }
-  const commitWrite=({next,draft}:NonNullable<RenderExecution['write']>)=>{
+  const commitWrite=({next,draft,slot}:NonNullable<RenderExecution['write']>)=>{
+    if(slot&&draft)owners.set(slot,next.id)
     if(draft)drafts.set(next.id,next)
-    else if(drafts.delete(next.id))published.add(next.id)
+    else if(!drafts.has(next.id)||!sameRender(drafts.get(next.id),next))observed.delete(next.id)
+    if(!draft&&drafts.delete(next.id))published.add(next.id)
     for(const [token,spot] of locations)if(spot.card.id===next.id)locations.delete(token)
   }
   async function run(name:string,input:unknown,visible:ReadonlyMap<string,RenderRevision>):Promise<RenderExecution>{
     const obj=toRecord(input)
     if(!obj)return invalid()
     const id=isRenderId(obj.id)?obj.id:undefined
+    if(id&&(name===WRITE_RENDER_TOOL||name===CREATE_RENDER_TOOL||name===UPDATE_RENDER_TOOL)&&(repairCounts.get(id)??0)>=4)
+      return fail('repair_limit','Stop editing this card. Explain any remaining gaps.')
     const draft=id?drafts.get(id):undefined
     const card=id?draft??visible.get(id):undefined
     const fields=(keys:string[])=>onlyKeys(obj,keys)
@@ -279,13 +375,14 @@ export function createRenderToolSession(
       if(sameRender(next,prior)&&!draft)return {result:{ok:true,id:next.id,unchanged:true}}
       const outcome=await inspect(next,'offline')
       if(outcome.check&&failedCheck(outcome.check))return {result:{ok:false,error:'code_check_failed',id:next.id,...outcome}}
-      return {result:{ok:true,id:next.id,...outcome},write:{next,...(!draft&&{current:prior})}}
+      return {result:{ok:true,id:next.id,kind:next.kind,...outcome},write:{next,...(!draft&&{current:prior})}}
     }
     if(name===WRITE_RENDER_TOOL||name===CREATE_RENDER_TOOL){
-      if(!fields(['id','kind','location','source','title'])||!isRenderSource(obj.source)||
+      if(!fields(['id','slot','kind','location','source','title'])||!isRenderSource(obj.source)||
           (obj.title!==undefined&&!validTitle(obj.title)))return invalid()
       const title=typeof obj.title==='string'?obj.title.trim()||undefined:undefined
       if(obj.id!==undefined){
+        if(obj.slot!==undefined)return invalid()
         if(!id||!card)return missing()
         if(obj.kind!==undefined&&obj.kind!==card.kind)return invalid()
         const hit=locate(obj.location)
@@ -293,15 +390,29 @@ export function createRenderToolSession(
         return publish({...card,source:obj.source,...(obj.title!==undefined&&{title})},card)
       }
       if(!isRenderKind(obj.kind)||obj.location!==undefined)return invalid()
-      const existing=[...drafts.values()].find(d=>d.kind===obj.kind&&d.source===obj.source&&d.title===title)
-      const duplicate=[...published].map(id=>visible.get(id)).find(d=>d&&d.kind===obj.kind&&d.source===obj.source&&d.title===title)
+      const allowed=slots.filter(s=>s.kind==='any'||s.kind===obj.kind)
+      const selected=obj.slot===undefined?allowed.find(s=>!owners.has(s.slot)):allowed.find(s=>s.slot===obj.slot)
+      if(obj.slot!==undefined&&!selected)return fail('invalid_slot',slotGuide())
+      const owner=selected&&owners.get(selected.slot)
+      if(owner)return {result:{ok:false,error:'card_already_reserved',id:owner,hint:'Use this ID for Check/Search/Update.'}}
+      const existing=obj.slot===undefined&&[...drafts.values()].find(d=>d.kind===obj.kind&&d.source===obj.source&&d.title===title)
+      const duplicate=obj.slot===undefined&&[...published].map(id=>visible.get(id)).find(d=>d&&d.kind===obj.kind&&d.source===obj.source&&d.title===title)
       if(duplicate)return {result:{ok:true,id:duplicate.id,kind:duplicate.kind,unchanged:true}}
-      const receipt=(id:string)=>({ok:true,id,kind:obj.kind,draft:true,next:'Check this ID with offline or both.'})
-      if(existing)return {result:receipt(existing.id)}
+      const receipt=(id:string)=>({ok:true,id,kind:obj.kind,draft:true,next:'Check this ID with mode=both.'})
+      if(existing)return {result:{...receipt(existing.id),reused:true}}
+      if(full()){
+        const pending=drafts.keys().next().value
+        return {result:{ok:false,error:'card_already_reserved',id:pending??[...published].at(-1),
+          hint:'No new card was created. Use the existing ID. Inspect Check results; repair only errors via Search and Update, otherwise finish.'}}
+      }
+      if(!selected)return fail('invalid_slot',slotGuide())
       if(drafts.size>=6||[...drafts.values()].reduce((sum,d)=>sum+sourceBytes(d.source),sourceBytes(obj.source))>MAX_REVISION_BYTES_PER_REPLY)
         return fail('draft_limit','Check or repair the existing drafts first.')
       const next:RenderRevision={id:renderId(),kind:obj.kind,source:obj.source,revision:1,...(title&&{title})}
-      return {result:receipt(next.id),write:{next,draft:true}}
+      // Prime the bounded offline parser only. If a later request is interrupted,
+      // salvage the accepted card without invoking any further tools or network.
+      await inspect(next,'offline')
+      return {result:{...receipt(next.id),slot:selected.slot},write:{next,draft:true,slot:selected.slot}}
     }
     if(name===CHECK_RENDER_TOOL){
       const mode=obj.mode??'offline'
@@ -311,7 +422,7 @@ export function createRenderToolSession(
         if(!card)return missing()
         const outcome=await inspect(card,mode)
         const failed=Boolean(outcome.check&&failedCheck(outcome.check))
-        return {result:{ok:!failed,id,...outcome,...(failed&&{error:'code_check_failed'}),...(draft&&!outcome.check&&{draft:true})},
+        return {result:{ok:!failed,id,kind:card.kind,...outcome,...(failed&&{error:'code_check_failed'}),...(draft&&!outcome.check&&{draft:true})},
           ...(draft&&outcome.check&&!failed&&{write:{next:draft}})}
       }
       if(!isRenderKind(obj.kind)||!isRenderSource(obj.source)||sourceBytes(obj.source)>8192)return invalid()
@@ -349,7 +460,7 @@ export function createRenderToolSession(
         const end=safeOffset(source,Math.min(range.end,offsets[at.line+1]??source.length,n+query.length+120))
         matches.push({...at,location:token,excerpt:source.slice(begin,end)})
       }
-      return {result:{ok:true,id,matches,...(nextOffset!==undefined&&{nextOffset})}}
+      return {result:{ok:true,id,kind:card.kind,matches,...(nextOffset!==undefined&&{nextOffset})}}
     }
     if(name===READ_RENDER_TOOL){
       if(!fields(['id','location','startLine','endLine','mode','offset'])||
@@ -394,7 +505,11 @@ export function createRenderToolSession(
     }
     return invalid()
   }
-  return {run,commitWrite,draftIDs:()=>[...drafts.keys()]}
+  const recoverableDrafts=()=>[...drafts.values()].filter(card=>{
+    const check=checks.get(card)?.check
+    return check&&!failedCheck(check)
+  })
+  return {run,commitWrite,slotGuide,order,draftIDs:()=>[...drafts.keys()],recoverableDrafts,tools,full,observe,endTools}
 }
 
 /** Keep legacy wire records readable; edits change declarations in place. */

@@ -261,6 +261,7 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
       ...(message.role === 'user' && message.turnTitle && {shuheng_turn_title:message.turnTitle}),
       ...(message.role === 'assistant' && message.imageJob && {shuheng_image_job:message.imageJob.state==='pending'?{...message.imageJob,state:'unknown' as const}:message.imageJob}),
       ...(message.role === 'assistant' && message.earlierImageJobs?.length && {shuheng_earlier_image_jobs:message.earlierImageJobs}),
+      ...(message.role==='assistant' && message.agentPlan && {shuheng_plan:message.agentPlan}),
       ...(message.role==='assistant' && message.artifactTools && {shuheng_artifact_tools:true as const}),
       ...(message.role==='assistant' && message.renderRevisions && {shuheng_render_revisions:message.renderRevisions}),
       ...(message.role==='assistant' && (message.appToolTrace||message.renderTrace) && {shuheng_render_trace:message.appToolTrace?legacyRenderTrace(message.appToolTrace):message.renderTrace,shuheng_app_tool_trace:message.appToolTrace}),
@@ -287,6 +288,7 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
   return {
     id: session.id,
     ...(session.branch && {shuheng_branch:session.branch}),
+    ...(session.agentMode===true && {shuheng_agent_mode:true as const}),
     ...(session.modelBinding && {shuheng_model:session.modelBinding}),
     title: session.title || null,
     ...(session.titleManuallySet && {shuheng_title_manually_set:true as const}),

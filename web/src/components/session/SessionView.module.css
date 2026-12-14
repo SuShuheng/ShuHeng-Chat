@@ -3,6 +3,8 @@
   inset: 0;
   display: flex;
   flex-direction: column;
+  container-type:inline-size;
+  container-name:sh-chat-view;
 }
 
 .header {
@@ -18,7 +20,8 @@
 }
 
 .title {
-  max-width: 480px;
+  box-sizing: border-box;
+  width: min(38vw,480px);
   padding: 8px 12px;
   overflow: hidden;
   white-space: nowrap;

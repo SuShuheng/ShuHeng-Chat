@@ -10,7 +10,7 @@ const {pathToFileURL}=require('node:url')
  try{
   await writeFile(path.join(temp,'package.json'),'{"type":"module"}')
   const mods=[
-    'chat/renderArtifacts','chat/previewNetwork','chat/imageSelection','chat/branches','chat/billingUsage',
+    'chat/agentPlan','chat/agentLoop','chat/renderArtifacts','chat/previewNetwork','chat/imageSelection','chat/branches','chat/billingUsage',
     'api/appToolLimits','api/compatible','api/responseSummary','api/sse','chat/sync/protocol','chat/sync/engine',
     '../utils/id',
   ]
@@ -39,7 +39,7 @@ const {pathToFileURL}=require('node:url')
   ].join('\n'))
   const from=mod=>import(pathToFileURL(path.join(temp,'services',mod+'.js')))
   const {CREATE_RENDER_TOOL,WRITE_RENDER_TOOL,SEARCH_RENDER_TOOL,UPDATE_RENDER_TOOL,READ_RENDER_TOOL,CHECK_RENDER_TOOL,
-    completeDeliveryRefs,createRenderToolSession,replaceRenderSource,visibleRenders,decodeRevisions,decodeDeliveryRefs,
+    completeDeliveryRefs,requestedRenderCards,createRenderToolSession,replaceRenderSource,visibleRenders,decodeRevisions,decodeDeliveryRefs,
     deliveredRenderHistory,explicitlyRequestsSourceOnly,hasRenderDeliverableHint,traceRenderResult}=await from('chat/renderArtifacts')
   const {captureAppTool,completeToolInput,parseImageSelection}=await from('chat/imageSelection')
   const {getVisibleMessages,selectVersion}=await from('chat/branches')
@@ -66,7 +66,204 @@ const {pathToFileURL}=require('node:url')
   assert(!JSON.stringify(privateURL).includes('private')&&!JSON.stringify(privateURL).includes('abc'))
   const check=async (_,source)=>({syntax:{status:source.includes('MALFORMED')?'error':'passed'},launch:{status:'passed'}})
   const empty=new Map()
-  const tools=createRenderToolSession(check,()=>({status:'none_detected'}))
+  // One-turn quota is based on committed declarations, not provider IDs,
+  // malformed arguments or titles. Reproduce three different-size HTML drafts.
+  for(const [prompt,count] of [
+    ['一个 HTML、两个 SVG',3],['one HTML and two SVGs',3],['1 HTML + 2 SVG',3],['做一个有三张卡片的网页',1],['一个网页，里面有两张卡片',1],['Make a website with two SVGs',1],
+    ['请制作两张独立的渲染卡片',2],['请制作3个HTML',3],['two separate webpages',2],['two websites with embedded SVG',2],
+    ['一个网页和一个SVG动画',2],['an HTML and an SVG',2],['不要做两个网页，做一个页面',1],
+    ['Make a page. Example: "two separate webpages"',1],
+  ])assert.equal(requestedRenderCards(prompt),count,prompt)
+  for(const [prompt,guide] of [
+    ['一份HTML，一张蓝色SVG、一张绿色SVG','C1:html, C2:svg, C3:svg'],
+    ['做HTML页面和两个SVG','C1:html, C2:svg, C3:svg'],
+    ['一个 HTML、两个动画 SVG','C1:html, C2:svg, C3:svg'],
+    ['做 2 个 SVG 和 HTML','C1:svg, C2:svg, C3:html'],
+    ['做一個網頁與兩個動態 SVG','C1:html, C2:svg, C3:svg'],
+    ['Make HTML and two animated SVGs','C1:html, C2:svg, C3:svg'],
+    ['Two animated SVGs and a website','C1:svg, C2:svg, C3:html'],
+    ['一個網頁內嵌兩個動態 SVG','C1:html'],
+    ['一个含有两张动画SVG的网页','C1:html'],
+    ['Make an HTML page with two animated SVGs','C1:html'],
+  ])assert.equal(createRenderToolSession(check,()=>({}),prompt).slotGuide(),guide,prompt)
+  let parsed=0
+  const guarded=createRenderToolSession(async(k,s)=>{parsed++;return check(k,s)},()=>({status:'none_detected'}),'制作一个网页')
+  const run=async(session,name,input,visible=empty)=>{
+    const exec=await session.run(name,input,visible)
+    if(exec.write)session.commitWrite(exec.write)
+    session.observe(name,input,exec.result)
+    return exec
+  }
+  assert.equal((await run(guarded,WRITE_RENDER_TOOL,{source:''})).result.ok,false)
+  assert(!guarded.full())
+  const doc=n=>({kind:'html',title:'Demo '+n,source:'<p>'+'.'.repeat(n-7)+'</p>'})
+  const originalCall=await run(guarded,WRITE_RENDER_TOOL,doc(22530))
+  assert(guarded.full()&&!guarded.tools().some(t=>t.name===WRITE_RENDER_TOOL))
+  assert.equal(guarded.recoverableDrafts()[0].id,originalCall.result.id)
+  for(const [name,n] of [[CREATE_RENDER_TOOL,26269],[WRITE_RENDER_TOOL,24456]]){
+    const another=await run(guarded,name,doc(n))
+    assert.equal(another.result.error,'card_already_reserved')
+    assert.equal(another.result.id,originalCall.result.id)
+    assert(!another.write)
+  }
+  assert(guarded.endTools())
+  assert.equal(parsed,1)
+  assert.equal(guarded.draftIDs().length,1)
+  const fixed=createRenderToolSession(check,()=>({status:'unsupported'}))
+  const bad=await run(fixed,WRITE_RENDER_TOOL,{kind:'html',source:'<p>MALFORMED</p>'})
+  assert.deepEqual(fixed.recoverableDrafts(),[])
+  const fd=bad.result.id
+  const replay=await run(fixed,CREATE_RENDER_TOOL,{kind:'html',source:'<p>MALFORMED</p>'})
+  assert.equal(replay.result.id,fd)
+  assert(!replay.write)
+  assert.equal((await run(fixed,CHECK_RENDER_TOOL,{id:fd,mode:'both'})).result.error,'code_check_failed')
+  assert(!fixed.endTools())
+  const spot=(await run(fixed,SEARCH_RENDER_TOOL,{id:fd,query:'MALFORMED'})).result.matches[0].location
+  assert.deepEqual(fixed.tools().find(t=>t.name===WRITE_RENDER_TOOL).input_schema.required,['id','location','source'])
+  const correction=await run(fixed,UPDATE_RENDER_TOOL,{id:fd,changes:[{location:spot,replacement:'fixed'}]})
+  assert.equal(correction.write.next.id,fd)
+  assert.equal(correction.write.next.source,'<p>fixed</p>')
+  const repaired=new Map([[fd,correction.write.next]])
+  assert.equal((await run(fixed,CHECK_RENDER_TOOL,{id:fd,mode:'cdn'},repaired)).result.cdn.status,'unsupported')
+  assert.equal((await run(fixed,WRITE_RENDER_TOOL,doc(20),repaired)).result.error,'card_already_reserved')
+  assert(!fixed.endTools())
+  const secondSpot=(await run(fixed,SEARCH_RENDER_TOOL,{id:fd,query:'fixed'},repaired)).result.matches[0].location
+  const replace=await run(fixed,WRITE_RENDER_TOOL,{id:fd,source:'<p>another</p>',location:secondSpot},repaired)
+  assert.equal(replace.write.next.id,fd)
+  assert.equal(replace.write.current.id,fd)
+  assert(!fixed.endTools())
+  const multi=createRenderToolSession(check,()=>({status:'none_detected'}),'一个 HTML、两个 SVG')
+  const svg={kind:'svg',source:'<svg/>'}
+  const s1=await run(multi,WRITE_RENDER_TOOL,{...svg,slot:'C2'})
+  const s2=await run(multi,WRITE_RENDER_TOOL,{...svg,slot:'C3'})
+  assert.notEqual(s1.result.id,s2.result.id)
+  const repeat=await run(multi,WRITE_RENDER_TOOL,{...svg,slot:'C2'})
+  assert(!repeat.write&&repeat.result.id===s1.result.id)
+  assert(!(await run(multi,WRITE_RENDER_TOOL,{...svg,slot:'C1'})).write)
+  assert((await run(multi,WRITE_RENDER_TOOL,{...doc(26),slot:'C1'})).write)
+  const {ENTER,SUBMIT,UPDATE,planStep,decodePlan,stopPlan}=await from('chat/agentPlan')
+  const {createAgentJournal}=await from('chat/agentLoop')
+  const journal=createAgentJournal(),evidence=journal.evidence
+  const toolsSet=new Set([WRITE_RENDER_TOOL,CHECK_RENDER_TOOL,'shuheng_browser','shuheng_image'])
+  const step=(p,name,args)=>planStep(p,name,args,toolsSet,evidence)
+  const draft=step(undefined,ENTER,{}).plan
+  assert.equal(draft.phase,'planning')
+  const w={title:'Write',accept:'Saved',tool:WRITE_RENDER_TOOL,target:'C1',kind:'html'}
+  const submission={reviewed:true,version:1,items:[w,{title:'Read',accept:'Ready'}]}
+  assert(!step(draft,SUBMIT,{...submission,reviewed:false}).plan)
+  assert(!step(draft,SUBMIT,{...submission,items:[{...w,tool:'rm'}]}).plan)
+  const active=step(draft,SUBMIT,submission).plan
+  const change={item:1,version:2,outcome:'done',note:'saved'}
+  assert.equal(step(active,UPDATE,change).result.error,'missing_successful_tool_result')
+  const record=(name,args,result)=>{journal.begin({name,id:'call'},args);journal.record(result)}
+  record(WRITE_RENDER_TOOL,{},s1.result)
+  assert(!step(active,UPDATE,change).plan,'wrong card or type cannot satisfy write')
+  record(WRITE_RENDER_TOOL,{},originalCall.result)
+  assert(!step(active,UPDATE,{...change,item:2}).plan)
+  const next=step(active,UPDATE,change).plan
+  assert(!step(next,UPDATE,change).plan)
+  assert.deepEqual(decodePlan(stopPlan(next)),stopPlan(next))
+  assert.equal(step(next,UPDATE,{...change,item:2,version:3,outcome:'blocked'}).plan.phase,'done')
+  const syncedAgent={id:'agent321',createdAt:1,updatedAt:2,agentMode:true,title:'A',
+    messages:[{role:'assistant',id:'agent123',blocks:[],createdAt:1,status:'stopped',agentPlan:stopPlan(next)}]}
+  const wire={version:1,session:safeSession(syncedAgent),files:{}}
+  assert.equal(parseRecord(wire,syncedAgent.id).session.agentMode,true)
+  assert.throws(()=>parseRecord({...wire,session:{...syncedAgent,agentMode:'agent'}},syncedAgent.id))
+  assert.throws(()=>parseRecord({...wire,session:{...syncedAgent,messages:[{...syncedAgent.messages[0],agentPlan:{phase:'done'}}]}},syncedAgent.id))
+  {
+  const pending=item=>step(draft,SUBMIT,{...submission,items:[{title:'Task',accept:'Proof',...item}]}).plan
+  const browser='shuheng_browser',id=originalCall.result.id
+  assert(!pending({tool:browser}))
+  const click=pending({tool:browser,action:'click',target:'C1'})
+  for(const action of ['list','read','open']){
+    record(browser,{action},{ok:true,page:id})
+    assert(!step(click,UPDATE,change).plan,'read/list/open cannot satisfy click')
+  }
+  record(browser,{action:'click'},{ok:true,page:s1.result.id})
+  assert(!step(click,UPDATE,change).plan,'wrong browser target')
+  record(browser,{action:'click'},{ok:true,page:id})
+  assert(step(click,UPDATE,change).plan)
+  const verify=pending({tool:CHECK_RENDER_TOOL,target:'C1',kind:'html'})
+  const verified={ok:true,id,check:await check('html','<div/>'),cdn:{status:'supported'}}
+  for(const row of [{id:s1.result.id},{check:undefined},{cdn:undefined},{cdn:{status:'unsupported'}},{cdn:{status:'unresolved'}},{fragment:true},{check:{syntax:{status:'passed'},launch:{status:'skipped'}}}]){
+    record(CHECK_RENDER_TOOL,{id},{...verified,...row})
+    assert(!step(verify,UPDATE,change).plan,'wrong card or incomplete checks must not pass')
+  }
+  record(CHECK_RENDER_TOOL,{id},verified)
+  assert(step(verify,UPDATE,change).plan)
+  record(UPDATE_RENDER_TOOL,{id},{ok:true,id})
+  assert(!step(verify,UPDATE,change).plan,'editing invalidates a previous check')
+  const edit=pending({tool:'shuheng_image',action:'edit'})
+  record('shuheng_image',{action:'generate'},{ok:true})
+  assert(!step(edit,UPDATE,change).plan)
+  }
+  const unknown=createAgentJournal()
+  const visit=(id,action,page)=>unknown.begin({name:'shuheng_browser',id},{action,page})
+  visit('a','click','A')
+  unknown.record({ok:false,error:'browser_timeout_do_not_replay'})
+  assert.equal(unknown.take().length,1)
+  visit('b','input','A')
+  assert.equal(unknown.replayBlocked(),true)
+  visit('c','read','A')
+  assert.equal(unknown.replayBlocked(),false)
+  visit('d','click','B')
+  assert.equal(unknown.replayBlocked(),false)
+  assert.deepEqual(unknown.receipts(),[])
+  const opaque='render_'+'a'.repeat(32)
+  visit('e','read',opaque)
+  unknown.record({ok:true,page:opaque,visible:'transient page text'})
+  assert.equal(unknown.take()[0].result.visible,'transient page text')
+  assert.deepEqual(unknown.receipts(),[],'browser receipts are not system instructions')
+  const update=item=>{
+    unknown.begin({name:'shuheng_update_todo',id:'u'+item},{item,outcome:'done',note:'fact '+item})
+    unknown.record({ok:true})
+    return unknown.take().at(-1).result
+  }
+  update(1)
+  const other='reader-'+'b'.repeat(64)
+  visit('e2','read',other)
+  unknown.record({ok:true,page:other,visible:'another private page'})
+  unknown.take()
+  const combined=update(2).turnData
+  assert.deepEqual(combined.steps.map(s=>s.note),['fact 1','fact 2'])
+  assert.deepEqual(combined.pages.map(p=>p.page),[opaque,other])
+  assert(combined.untrusted&&!JSON.stringify(combined).includes('private page'))
+  assert(!JSON.stringify(unknown.receipts()).includes('fact'))
+  unknown.revokeBrowser()
+  assert.equal(update(3).turnData,undefined,'revocation also drops a late conclusion')
+  visit('f','read',opaque)
+  unknown.record({ok:true,page:opaque,visible:'sensitive'})
+  assert.deepEqual(unknown.take(false)[0].result,{ok:false,error:'browser_access_changed'})
+  const log=createAgentJournal()
+  for(let i=0;i<40;i++){
+    log.begin({name:'shuheng_web_search',id:'s'+i},{query:'q'+i})
+    log.record({ok:true})
+    assert.equal(log.endBatch(),false)
+    assert.equal(log.take()[0].id,'s'+i)
+  }
+  for(let i=0;i<3;i++){
+    log.begin({name:'shuheng_web_search',id:'s'+i},{query:'q'})
+    log.record({ok:false,error:'unavailable'})
+    assert.equal(log.endBatch(),i===2)
+    log.take()
+  }
+  const batch=createRenderToolSession(check,()=>({status:'none_detected'}),'请做两个网页')
+  const first=await run(batch,WRITE_RENDER_TOOL,doc(22))
+  const second=await run(batch,CREATE_RENDER_TOOL,doc(23))
+  assert(first.write&&second.write&&first.result.id!==second.result.id)
+  assert.equal((await run(batch,WRITE_RENDER_TOOL,doc(24))).result.error,'card_already_reserved')
+  assert.equal(batch.draftIDs().length,2)
+  const checkedSession=createRenderToolSession(check,()=>({status:'none_detected'}))
+  const accepted=await run(checkedSession,WRITE_RENDER_TOOL,doc(32))
+  const sameID=accepted.result.id
+  const verified=await run(checkedSession,CHECK_RENDER_TOOL,{id:sameID,mode:'both'})
+  const delivered=new Map([[sameID,verified.write.next]])
+  assert(!checkedSession.endTools())
+  const again=await run(checkedSession,CREATE_RENDER_TOOL,doc(32),delivered)
+  assert(again.result.unchanged&&!again.write&&!checkedSession.endTools())
+  await run(checkedSession,CHECK_RENDER_TOOL,{id:sameID,mode:'both'},delivered)
+  assert(checkedSession.endTools(),'even alternating Write/Check no-ops must be bounded')
+  const tools=createRenderToolSession(check,()=>({status:'none_detected'}),'two separate cards')
   const created=await tools.run(WRITE_RENDER_TOOL,{kind:'html',source:'<p>Original</p>'},empty)
   assert(created.result.ok&&created.result.draft)
   assert.equal(created.write.draft,true)

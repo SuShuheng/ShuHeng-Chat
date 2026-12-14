@@ -1,3 +1,4 @@
+import {stopPlan} from '../agentPlan.js'
 import { recoverLegacyMagpieSummary } from '../publicSummaryReply.js'
 import { cleanResponseSummary } from '../../api/responseSummary.js'
 import { normalizeBillingUsage } from '../billingUsage.js'
@@ -232,6 +233,7 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
       ...(message.shuheng_earlier_image_jobs??[]),...(message.shuheng_image_job?[message.shuheng_image_job]:[]),
     ].map(job=>({mode:'custom' as const, model:job.request.model,
       purpose:job.request.source?'image-edit' as const:'image-generation' as const,usage:normalizeBillingUsage('responses',job.usage)}))}),
+    ...(message.shuheng_plan && {agentPlan:stopPlan(message.shuheng_plan)}),
     ...(message.shuheng_artifact_tools && {artifactTools:true as const}),
     ...(message.shuheng_render_revisions && {renderRevisions:message.shuheng_render_revisions}),
     ...(message.shuheng_render_trace && {renderTrace:message.shuheng_render_trace}),
@@ -323,6 +325,7 @@ export const toLocalSession = (file: SessionFile): LocalSession => {
     updatedAt: time(file.updated_at),
     ...restoreLocalKeys(file),
     ...(file.shuheng_branch && { branch:file.shuheng_branch }),
+    ...(file.shuheng_agent_mode===true && {agentMode:true as const}),
     ...(file.shuheng_model && { modelBinding:file.shuheng_model }),
   }
   const images = new Map<string, string>()

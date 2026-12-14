@@ -102,6 +102,20 @@ export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
 export const loadSession = async (id: string): Promise<Session | undefined> =>
   (await getDB()).get('sessions', id)
 
+// Early Agent previews omitted mode from the list index. Repair just the opened
+// entry against current data, without rewriting messages or flagging a sync.
+export const repairSummaryMode = async (id: string) => {
+  const tx = (await getDB()).transaction(['sessions','sessionSummaries'], 'readwrite')
+  const summaries = tx.objectStore('sessionSummaries')
+  const [session, row] = await Promise.all([tx.objectStore('sessions').get(id), summaries.get(id)])
+  if (session && row && row.agentMode !== session.agentMode) {
+    if (session.agentMode === true) row.agentMode = true
+    else delete row.agentMode
+    await summaries.put(row)
+  }
+  await tx.done
+}
+
 export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
   const summary = storedSummary(session)
   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files', 'syncMarks'], 'readwrite')
@@ -234,8 +248,16 @@ export const applySyncRecord = async (scope:string,id:string,expected:string|und
       stamp=createId()
       await marks.put({id,stamp,deleted:change.deleted===true})
       if(change.session) {
-        await sessions.put(change.session)
-        await summaries.put(storedSummary(change.session))
+        // Receiving a new conversation imports its mode. Updating an existing
+        // one (including via a legacy peer) must not silently flip its mode.
+        const existing=await sessions.get(id)
+        const incoming={...change.session}
+        if(existing){
+          if(existing.agentMode===true)incoming.agentMode=true
+          else delete incoming.agentMode
+        }
+        await sessions.put(incoming)
+        await summaries.put(storedSummary(incoming))
       }else{
         await sessions.delete(id)
         await summaries.delete(id)

@@ -14,6 +14,26 @@ enum DeckWebPresentation: Equatable {
 @MainActor final class DeckLifecycleWebView: WKWebView {
     var visibilityChanged: (() -> Void)?
     private var lastSize = CGSize.zero
+    private var browserFrame: CGRect?
+    private var browserLayoutSize = CGSize.zero
+    private var browserControls = [CGRect]()
+    private var browserCapturesAll = false
+
+    func layoutFloatingBrowser(frame: CGRect?, controls: [CGRect] = [], capturesAll: Bool = false) {
+        browserFrame = frame
+        browserLayoutSize = bounds.size
+        browserControls = controls
+        browserCapturesAll = capturesAll
+        let fill: UIColor = frame == nil ? deckCanvas : .clear
+        backgroundColor = fill
+        scrollView.backgroundColor = fill
+        underPageBackgroundColor = fill
+    }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let frame = browserFrame, browserLayoutSize == bounds.size, frame.contains(point), !browserCapturesAll,
+           !browserControls.contains(where: { $0.contains(point) }) { return nil }
+        return super.hitTest(point, with: event)
+    }
 
     private func disablePagePinch() {
         // The chat shell stays at its configured layout scale. Image zoom
@@ -35,6 +55,7 @@ enum DeckWebPresentation: Equatable {
         super.didMoveToWindow()
         disablePagePinch()
         lastSize = .zero
+        if browserFrame != nil { browserCapturesAll = true }
         visibilityChanged?()
     }
 

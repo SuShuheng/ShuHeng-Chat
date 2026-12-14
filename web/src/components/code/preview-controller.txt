@@ -1,0 +1,111 @@
+<script>
+/* Static, App-owned code; never evaluated in the main chat document. */
+(()=>{
+  if(window===top){
+    let pending='',receipt='',ready=false
+    const frame=()=>document.querySelector('iframe')?.contentWindow
+    addEventListener('message',e=>{
+      if(!e.source||e.source!==frame())return
+      const d=e.data
+      if(d?.kind==='sh-ready'){ready=true;return}
+      if(!pending||d?.kind!=='sh-answer'||d.ticket!==pending||typeof d.value!=='string'||d.value.length>20000)return
+      receipt=d.value
+      pending=''
+    })
+    Object.defineProperty(window,'__shPreview',{value:(command,ticket)=>{
+      if(command?.action==='ready')return ready
+      if(!ready||!frame())return false
+      if(!command)return ticket===window.__shTicket?receipt:''
+      pending=ticket;receipt='';window.__shTicket=ticket
+      frame().postMessage({kind:'sh-command',ticket,command},'*')
+      return true
+    }})
+    return
+  }
+  let refs=new Map()
+  // From first real text edit this runtime belongs to the user alone. Never
+  // expose generated DOM (which can reflect typed input) in a later snapshot.
+  let privateInput=false
+  for(const kind of ['beforeinput','input','change','paste','drop','compositionstart','keydown']){
+    addEventListener(kind,e=>{if(e.isTrusted)privateInput=true},true)
+  }
+  const errors=[]
+  const report=(kind,line=0)=>{errors.push({kind,line});if(errors.length>12)errors.shift()}
+  const old=console.error.bind(console)
+  console.error=(...args)=>{report('console');old(...args)}
+  addEventListener('error',e=>report(e instanceof ErrorEvent?'script':'resource',e.lineno||0),true)
+  addEventListener('unhandledrejection',()=>report('promise'))
+  const visible=e=>{
+    if(!e?.isConnected||e.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable],form'))return false
+    const r=e.getBoundingClientRect(),s=getComputedStyle(e)
+    return r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth&&s.visibility==='visible'&&s.opacity!=='0'
+  }
+  const field=e=>e instanceof HTMLInputElement&&['text','search'].includes(e.type)||e instanceof HTMLTextAreaElement
+  const targetOK=e=>visible(e)&&!e.disabled&&!e.readOnly&&!e.hasAttribute('form')&&!e.closest('a,area')&&
+    !/pass(word)?|secret|credit|token|otp|auth|code|card|密码|验证码/i.test([e.autocomplete,e.name,e.id,e.placeholder,e.getAttribute('aria-label')].join(' '))&&
+    (field(e)||e instanceof HTMLButtonElement)
+  const snapshot=ticket=>{
+    const controls=[]
+    refs=new Map()
+    for(const e of document.querySelectorAll('button,input,textarea')){
+      if(!targetOK(e))continue
+      const ref=ticket+':'+controls.length
+      refs.set(ref,e)
+      controls.push({ref,type:field(e)?'input':'button',label:String(e.getAttribute('aria-label')||e.placeholder||(!field(e)&&e.innerText)||'').slice(0,68)})
+      if(controls.length===24)break
+    }
+    const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT)
+    let visibleText='',count=0
+    while(w.nextNode()&&count++<6000&&visibleText.length<3400){
+      const node=w.currentNode,el=node.parentElement
+      if(!el||el.closest('script,style,noscript,input,textarea,select,form,[contenteditable]')||!node.textContent.trim()||!visible(el))continue
+      const range=document.createRange();range.selectNodeContents(node)
+      for(const rect of range.getClientRects()){
+        if(rect.bottom<0||rect.top>innerHeight)continue
+        // A long flowing text node can span several screens.
+        let start=0,end=node.length
+        if(node.length>128){
+          const bounds=range.getBoundingClientRect()
+          if(bounds.height>innerHeight){
+            const edge=(limit,lower)=>{
+              let l=0,h=node.length
+              while(l<h){
+                const i=l+Math.floor((h-l)/2),r=document.createRange()
+                r.setStart(node,i);r.setEnd(node,i+1)
+                const b=r.getBoundingClientRect()
+                if((lower?b.bottom:b.top)<limit)l=i+1;else h=i
+              }
+              return l
+            }
+            start=edge(0,true);end=edge(innerHeight,false)
+          }
+        }
+        visibleText+=node.textContent.slice(start,end).trim().slice(0,3400)+'\n';break
+      }
+    }
+    return {ok:true,visible:visibleText.slice(0,3400),controls}
+  }
+  addEventListener('message',e=>{
+    if(e.source!==parent||e.data?.kind!=='sh-command')return
+    const {command:q,ticket}=e.data
+    const answer=result=>parent.postMessage({kind:'sh-answer',ticket,value:JSON.stringify(privateInput?{ok:false,error:'private_input'}:result)},'*')
+    try{
+      if(privateInput)return answer({ok:false})
+      if(q.action==='errors')return answer({ok:true,errors})
+      if(q.action==='scroll')window.scrollBy({top:(q.direction==='up'?-1:1)*innerHeight*.8,behavior:'instant'})
+      if(q.action==='click'||q.action==='input'){
+        const el=refs.get(q.ref)
+        if(!el||!targetOK(el))return answer({ok:false,error:'stale_ref'})
+        refs.clear()
+        if(q.action==='click'&&el instanceof HTMLButtonElement)el.click()
+        else if(q.action==='input'&&field(el)&&typeof q.text==='string'){
+          el.value=q.text.slice(0,512)
+          el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))
+        }else return answer({ok:false})
+      }
+      setTimeout(()=>{try{answer(snapshot(ticket))}catch{answer({ok:false})}},35)
+    }catch{answer({ok:false})}
+  })
+  addEventListener('load',()=>parent.postMessage({kind:'sh-ready'},'*'),{once:true})
+})()
+</script>

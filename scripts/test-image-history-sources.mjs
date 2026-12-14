@@ -4,8 +4,22 @@ import { join } from 'node:path'
 const dir=process.argv[2]
 const {buildImageHistorySources,imageSourceMetadata,locateImageReference,exactHistoryImageReference}=
   await import(pathToFileURL(join(dir,'services/chat/imageHistorySources.js')))
-const {resolveImageCall,classifyImageIntent}=
+const {resolveImageCall,classifyImageIntent,requestedAgentImages,agentImageCount}=
   await import(pathToFileURL(join(dir,'services/chat/imageJobs.js')))
+for(const prompt of ['编辑这张账单','编辑一下报告','基于下面的数据生成总结','基于天气数据生成报告','生成一张 Excel 表格','创建一张数据库表',
+  '制作一个动画 SVG','制作一个 SVG 动图','请写提示词：生成一张图片','不要生图，解释一下如何画一张图']){
+  assert.deepEqual(requestedAgentImages(prompt),[],prompt)
+}
+for(const prompt of ['请生成一张蓝色示意图，再制作一个网页。','画一只小猫','请制作一张海报','generate a blue image']){
+  assert.deepEqual(requestedAgentImages(prompt),['generate'],prompt)
+}
+assert.deepEqual(requestedAgentImages('生成一张图片，然后编辑这张图'),['generate','edit'])
+assert.equal(agentImageCount('生成一张图片',0),1)
+assert.equal(agentImageCount('生成两张图片，然后编辑这张图',0),2)
+assert.equal(agentImageCount('生成两张图片，然后编辑这张图',1),1)
+assert.equal(agentImageCount('生成插画',0),1)
+assert.equal(agentImageCount('生成8张插画',0),8)
+assert.equal(agentImageCount('generate two images',0),2)
 const raster='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j6ioAAAAASUVORK5CYII='
 const asset={dataUrl:raster,width:768,height:1024}
 const query=(id,content='',files=[])=>({id,content,role:'user',files,createdAt:0})

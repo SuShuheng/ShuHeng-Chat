@@ -1,3 +1,4 @@
+import {decodePlan} from '../agentPlan.js'
 import { decodeDeliveryRefs, decodeRenderTrace, decodeRevisions, legacyRenderTrace } from '../renderArtifacts.js'
 import type {SyncAsset} from '../db.js'
 import type {Message, Session} from '../types.js'
@@ -48,7 +49,7 @@ export const validAsset=(v:unknown):v is SyncAsset=>{
 export const parseRecord=(value:unknown,id:string):WireRecord=>{
   if(!value||typeof value!=='object')throw Error('dav-format')
   const w=value as WireRecord,s=w.session
-  if(w.version!==1||!s||s.id!==id||!safeId(s.id)||typeof s.title!=='string'||s.title.length>320||
+  if(w.version!==1||!s||(s.agentMode!==undefined&&s.agentMode!==true)||s.id!==id||!safeId(s.id)||typeof s.title!=='string'||s.title.length>320||
      !Number.isFinite(s.createdAt)||!Number.isFinite(s.updatedAt)||!Array.isArray(s.messages)||s.messages.length>25000||
      !w.files||typeof w.files!=='object'||Array.isArray(w.files)||
      (s.branch&&(!safeId(s.branch.parentSessionId)||s.branch.parentSessionId===id)))throw Error('dav-format')
@@ -64,6 +65,8 @@ export const parseRecord=(value:unknown,id:string):WireRecord=>{
       }
     }else{
       if(m.role!=='assistant'||!Array.isArray(m.blocks)||!['stopped','done','error'].includes(m.status) ||
+         (m.agentPlan!==undefined && (!decodePlan(m.agentPlan)||
+           (m.agentPlan.phase!=='done'&&m.agentPlan.phase!=='interrupted'))) ||
          (m.artifactTools!==undefined && m.artifactTools!==true) ||
          (m.renderRevisions!==undefined && !decodeRevisions(m.renderRevisions)) ||
          (m.renderTrace!==undefined && !decodeRenderTrace(m.renderTrace)) ||
@@ -79,11 +82,11 @@ const semantic=(m:Message)=>{
   return JSON.stringify(data.role==='assistant'&&data.appToolTrace?{...data,renderTrace:undefined}:data)
 }
 export const sameMessages=(a:Session,b:Session)=>
-  a.messages.length===b.messages.length&&a.messages.every((m,i)=>semantic(m)===semantic(b.messages[i]))
+  a.agentMode===b.agentMode&&a.messages.length===b.messages.length&&a.messages.every((m,i)=>semantic(m)===semantic(b.messages[i]))
 /** A remote overwrite of the same card in the exact same conversation is
  * not a second conversation. Ordinary concurrent turns still fork. */
 export function sameConversationWithDifferentCards(a:Session,b:Session):boolean {
-  if(a.messages.length!==b.messages.length)return false
+  if(a.agentMode!==b.agentMode||a.messages.length!==b.messages.length)return false
   let changed=false
   const stripCard=(m:Message)=>{
     if(m.role==='user')return m

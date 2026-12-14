@@ -1,9 +1,11 @@
 import {SidebarChatSync} from '../settings/ChatSyncSettings.js'
 import clsx from 'clsx'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { IconCloseOutline16, IconDownloadOutline16, IconPanelLeftOutline16, IconTrashOutline16, NewChatIcon } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
+import { ModeGlyph } from '../base/ModeGlyph.js'
+import { useAgentPreferences, type ConversationMode } from '../../services/chat/agentPreferences.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, useChatStore } from '../../services/chat/store.js'
 import { saveHistoryZip } from '../../services/chat/saveHistoryZip.js'
@@ -20,6 +22,15 @@ import { expandBranches, pruneBranches, toggleBranch, useBranchExpansion } from 
 import { buildSessionTree, flattenSessionTree } from './sessionTree.js'
 import { useEdgeSwipe } from './useEdgeSwipe.js'
 import styles from './Sider.module.css'
+
+const modes = ['agent', 'simple'] as const
+const preferenceKey = 'chat-demo:history-folded-modes'
+function readFoldedModes(): Record<ConversationMode, boolean> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferenceKey) ?? 'null')
+    return {agent: saved?.agent === true, simple: saved?.simple === true}
+  } catch { return {agent: false, simple: false} }
+}
 
 let lastRevealedActive: string | null | undefined
 
@@ -38,12 +49,29 @@ export const Sider = ({ mobile = false, glass = false, onOpenChat }: { mobile?: 
   const collapsed = useBranchExpansion(state => state.collapsed)
   const pins = useMemo(() => pinIds.flatMap(id => tree.parent.has(id) ? [] : byId.get(id) ?? []), [byId, pinIds, tree])
   const pinned = useMemo(() => new Set(pinIds), [pinIds])
-  const groups = useMemo(() => [
-    ...(pins.length ? [{ key: 'pinned', label: labels.pinned, sessions: pins }] : []),
-    ...(tree.roots.some(s=>s.syncRecovered)?[{key:'sync-recovered',label:t('davRecovered'),sessions:tree.roots.filter(s=>s.syncRecovered&&!pinned.has(s.id))}]:[]),
-    ...groupSessions(tree.roots.filter(session => !pinned.has(session.id)&&!session.syncRecovered), now, t),
-  ].map(group => ({ ...group, rows: flattenSessionTree(group.sessions, tree.children, collapsed) })),
-  [collapsed, labels, now, pinned, pins, tree, t])
+  const modeId = useId()
+  const allowAgent = useAgentPreferences(state => state.enabled)
+  const [folded, setFolded] = useState(readFoldedModes)
+  const toggleMode = (mode: ConversationMode) => {
+    const next = {...folded, [mode]: !folded[mode]}
+    setFolded(next)
+    try { localStorage.setItem(preferenceKey, JSON.stringify(next)) } catch { /* Keep session preference. */ }
+  }
+  const sections = useMemo(() => {
+    const groups = [
+      ...(pins.length ? [{ key: 'pinned', label: labels.pinned, sessions: pins }] : []),
+      {key:'sync-recovered',label:t('davRecovered'),sessions:tree.roots.filter(s=>s.syncRecovered&&!pinned.has(s.id))},
+      ...groupSessions(tree.roots.filter(session => !pinned.has(session.id)&&!session.syncRecovered), now, t),
+    ]
+    return modes.map(mode => {
+      const agent = mode === 'agent'
+      const count = sessions.filter(row => (row.agentMode === true) === agent).length
+      return {mode, count, groups: folded[mode] ? [] : groups.flatMap(group => {
+        const roots = group.sessions.filter(row => (row.agentMode === true) === agent)
+        return roots.length ? [{key: group.key, label: group.label, rows: flattenSessionTree(roots, tree.children, collapsed)}] : []
+      })}
+    })
+  }, [collapsed, folded, labels, now, pinned, pins, sessions, tree, t])
   // Opening a child from an entry other than this list reveals its parents.
   // An explicit collapse isn't overwritten just for changing a title or pin.
   const parentRef = useRef(tree.parent)
@@ -139,51 +167,66 @@ export const Sider = ({ mobile = false, glass = false, onOpenChat }: { mobile?: 
           />
         )}
       </div>
-      {!selection && <button
-        type="button"
-        className={styles.newChat}
-        onClick={() => {
+      {!selection ? <div className={styles.actions}>
+        <button type="button" className={styles.newChat} onClick={() => {
           const close = onOpenChat ?? closeMobileSider
           newChat()
           close()
-        }}
-      >
-        <span className={styles.newChatIcon}>
-          <NewChatIcon />
-        </span>
-        {t('newChat')}
-      </button>}
-      {selection && <div className={styles.selectionSpacer} aria-hidden="true" />}
+        }}>
+          <span className={styles.newChatIcon}><NewChatIcon /></span>
+          {t('newChat')}
+        </button>
+        {sessions.length > 0 && <IconButton size="m" icon={<SelectConversationsIcon />} tooltip={labels.select}
+          aria-label={labels.select} disabled={importing} onClick={() => setSelection(new Set())} />}
+      </div> : <div className={styles.selectionSpacer} aria-hidden="true" />}
       <div className={styles.listWrap}>
-        {!selection && sessions.length > 0 && (
-          <div className={styles.selectionEntry}>
-            <IconButton size="m" icon={<SelectConversationsIcon />} tooltip={labels.select}
-              aria-label={labels.select} disabled={importing}
-              onClick={() => setSelection(new Set())} />
-          </div>
-        )}
         <div ref={list} className={styles.list}>
-          {groups.map((group) => (
-            <div key={group.key} className={styles.section}>
-              <div className={styles.sectionHeader}>{group.label}</div>
-              {group.rows.map(({ session, depth, hasChildren }) => (
-                <SessionItem
-                  key={session.id}
-                  session={session}
-                  active={session.id === activeId}
-                  pinned={pinned.has(session.id)}
-                  depth={depth}
-                  expanded={hasChildren ? !collapsed.has(session.id) : undefined}
-                  onExpand={() => toggleBranch(session.id)}
-                  selected={selection?.has(session.id)}
-                  onToggle={() => toggleItem(session.id)}
-                  onDelete={() => requestSessionDeletion([session.id])}
-                  onOpenChat={onOpenChat}
-                  onExport={exporting || importing || deleting ? undefined : () => { void exportSelected([session.id]) }}
-                />
-              ))}
-            </div>
-          ))}
+          {sections.map(({mode, count, groups}) => {
+            if (!count && (!allowAgent || !sessions.length)) return null
+            const id = modeId + mode
+            const chosen = selected.filter(key => (byId.get(key)?.agentMode === true) === (mode === 'agent')).length
+            return <section key={mode} data-history-mode={mode} aria-label={labels[mode]}>
+              <button type="button" className={styles.modeHeader} aria-expanded={!folded[mode]}
+                aria-controls={id} onClick={event => {
+                  // An anchored heading may currently be far below the start of its section.
+                  const section = event.currentTarget.parentElement
+                  if (!folded[mode] && list.current && section) {
+                    list.current.scrollTop = Math.min(list.current.scrollTop, section.offsetTop)
+                  }
+                  toggleMode(mode)
+                }}>
+                <ModeGlyph mode={mode} />
+                <span>{labels[mode]}</span>
+                <small>{chosen ? labels.selected + ' ' + chosen + ' / ' : ''}{count}</small>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                  <path d="m5.5 3 5 5-5 5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              <div id={id} hidden={folded[mode]}>
+                {groups.map((group) => (
+                  <div key={group.key} className={styles.section}>
+                    <div className={styles.sectionHeader}>{group.label}</div>
+                    {group.rows.map(({ session, depth, hasChildren }) => (
+                      <SessionItem
+                        key={session.id}
+                        session={session}
+                        active={session.id === activeId}
+                        pinned={pinned.has(session.id)}
+                        depth={depth}
+                        expanded={hasChildren ? !collapsed.has(session.id) : undefined}
+                        onExpand={() => toggleBranch(session.id)}
+                        selected={selection?.has(session.id)}
+                        onToggle={() => toggleItem(session.id)}
+                        onDelete={() => requestSessionDeletion([session.id])}
+                        onOpenChat={onOpenChat}
+                        onExport={exporting || importing || deleting ? undefined : () => { void exportSelected([session.id]) }}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </section>
+          })}
         </div>
       </div>
       {selection ? (

@@ -53,9 +53,27 @@ export const appendSearchEvidence = (body: CreateMessageRequest, sources?: WebSe
     }),
   }
 }
+// Reconstruct only the latest local execution batch. Older card source,
+// browser DOM and previous reasoning must not balloon a multi-step request.
+export function exchangeTurns(format:Format,rows:CreateMessageRequest['toolExchanges']):unknown[]{
+  if(!rows?.length)return []
+  if(format==='messages')return [
+    {role:'assistant',content:rows.map(({id,name,input})=>({type:'tool_use',id,name,input}))},
+    {role:'user',content:rows.map(({id,result})=>({type:'tool_result',tool_use_id:id,is_error:result.ok===false,content:JSON.stringify(result)}))}]
+  if(format==='responses')return rows.flatMap(({id,name,input,result})=>[
+    {type:'function_call',call_id:id,name,arguments:JSON.stringify(input)},
+    {type:'function_call_output',call_id:id,output:JSON.stringify(result)}])
+  return [{role:'assistant',content:null,tool_calls:rows.map(({id,name,input})=>({id,type:'function',function:{name,arguments:JSON.stringify(input)}}))},
+    ...rows.map(({id,result})=>({role:'tool',tool_call_id:id,content:JSON.stringify(result)}))]
+}
+export function officialBody(body:CreateMessageRequest,sources?:WebSearchResult[]){
+  const {toolExchanges,...request}=appendSearchEvidence(body,sources)
+  return {...request,messages:[...request.messages,...exchangeTurns('messages',toolExchanges)],stream:true}
+}
+
 export const compatibleBody = (format: Format, body: CreateMessageRequest, sources?: WebSearchResult[], effort?: string, requestUsage = false, adaptive = false, offWireEffort: 'off' | 'none' | 'disabled' = 'none', title = false) => {
   const enriched = appendSearchEvidence(body, sources)
-  const turns = protocolTurns(format, compatibleTurns(enriched))
+  const turns = [...protocolTurns(format, compatibleTurns(enriched)),...exchangeTurns(format,body.toolExchanges)]
   const system = enriched.system
   const functions = body.tools.filter(tool => 'input_schema' in tool).map(({name,description,input_schema}) =>
     ({name,description,parameters:input_schema}))

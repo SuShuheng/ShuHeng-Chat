@@ -180,7 +180,9 @@ export type DeepseekReadUrlTool = {
 
 export type ClientFunctionTool = { name:string; description:string; input_schema:Record<string, unknown> }
 
+export type ToolExchange={id:string;name:string;input:Record<string,unknown>;result:Record<string,unknown>}
 export type CreateMessageRequest = {
+  toolExchanges?:ToolExchange[]
   model: ChatModel
   system: string
   messages: MessageParam[]

@@ -13,8 +13,8 @@ export function ToolSettings({ target, showModels }: Props) {
   const limit=useToolLimit(state=>state.limit)
   const locale=useSettings(state=>state.locale)
   const toolLabel=locale==='en-US'?'Tool calls per turn':locale==='zh-TW'?'單次對話工具呼叫次數上限':'单次对话工具调用次数上限'
-  const toolHint=locale==='en-US'?'All built-in tools share this limit. It resets for each message you send.':
-    locale==='zh-TW'?'內建工具共用此上限；每次傳送訊息重新計算。':'内置工具共用此上限；每次发送消息重新计算。'
+  const toolHint=locale==='en-US'?'Chat mode only. It resets for each message you send.':
+    locale==='zh-TW'?'僅適用於聊天模式；每次傳送訊息重新計算。':'仅适用于聊天模式；每次发送消息重新计算。'
   return <>
     <WebSearchSettings direct={target === 'search'} showModels={showModels} />
     <ImageGenerationSettings direct={target === 'image'} />

@@ -599,3 +599,119 @@ body[data-ds-dark-theme] [data-glass-composer][data-glass-composer] {
 @media (prefers-reduced-motion:reduce) {
   .glass-history-panel {animation:none}
 }
+
+/* The Browser is a fifth page, not a fifth segmented control. */
+.glass-row {display:flex;align-items:center;justify-content:center;width:min(100%,390px);position:relative}
+.glass-row .glass-rail {transition:width .3s var(--glass-spring),transform .3s var(--glass-spring)}
+.glass-row[data-with-browser] .glass-rail {width:calc(100% - 64px);transform:translateX(32px)}
+.glass-row .glass-rail[data-active=browser] button {flex-basis:25%}
+.glass-row .glass-rail[data-active=browser] .glass-lens {display:none}
+.glass-browser {display:grid;place-items:center;border-radius:50%;width:54px;height:54px;
+ position:absolute;left:0;cursor:pointer;color:var(--glass-ink);animation:sh-page-in .3s ease-out}
+.glass-browser[hidden]{display:none}
+.glass-browser[aria-current]{color:var(--glass-opposite);background-color:var(--glass-accent)}
+.glass-browser[data-working]{box-shadow:-3px 1px 9px #9484fa99,2px -3px 8px #ff8a95bb,2px 3px 9px #29cbf8aa;
+ animation:sh-page-work 1.8s ease-in-out infinite alternate}
+@keyframes sh-page-in {from{opacity:0;transform:scale(.72)}}
+@keyframes sh-page-work {to{box-shadow:2px -2px 8px #9484fab0,3px 3px 9px #ff8a95aa,-3px 1px 7px #29cbf8bb}}
+@media (prefers-reduced-motion:reduce){.glass-row .glass-rail {transition:none}.glass-row .glass-browser {animation:none}}
+@media (max-width:365px){.glass-row[data-with-browser] .glass-rail button span{display:none}}
+
+.glass-app[data-page=browser] #conversation-details {padding-top:var(--app-safe-top);padding-inline:var(--app-safe-left) var(--app-safe-right);background:var(--glass-wash)}
+.glass-app[data-page=browser] {grid-template-rows:minmax(0,1fr) 0}
+#sh-browser-controls {position:absolute;inset-inline:0;inset-block-end:0;z-index:34;pointer-events:none}
+#sh-browser-controls .sh-float-dock {background:none;pointer-events:none}
+#sh-browser-controls nav [data-preview-chrome],#sh-browser-controls .sh-pages-cover,#sh-browser-controls .sh-pages {pointer-events:auto}
+#sh-browser-controls .sh-pages-cover {background:rgb(16 28 45 / 9%)}
+#sh-browser-controls .sh-float-dock .glass-surface {
+ --glass-pane:rgb(252 253 255 / 76%);
+ background:linear-gradient(167deg,var(--glass-glint),transparent 47%),var(--glass-pane)
+}
+body[data-ds-dark-theme] #sh-browser-controls .sh-float-dock .glass-surface {--glass-pane:rgb(25 28 33 / 82%)}
+.sh-float-dock[data-browser-fullscreen] .sh-browser-bottom {min-block-size:var(--sh-size)}
+.sh-float-dock .sh-browser-bottom {min-block-size:var(--sh-size)}
+.sh-float-dock [data-browser-back],.sh-float-dock .sh-more {box-shadow:inset 0 1px 0 var(--glass-glint),0 0 0 1px #a8b0c326,var(--glass-shade)}
+@media(prefers-reduced-motion:no-preference){
+ .sh-float-dock .sh-pages-trigger > *, .sh-float-dock .sh-more > svg {
+   animation:sh-chrome-reveal .29s var(--glass-spring) both;
+   transform-origin:left center
+ }
+ @keyframes sh-chrome-reveal {from{opacity:0;translate:-18px 5px;scale:.88 .94}}
+}
+/* The native WebView is underneath a transparent web app shell only while
+   this exact Agent page is shown. A failed or parked surface restores it. */
+html:has([data-preview-floating-native]),body:has([data-preview-floating-native]),
+.glass-app[data-page=browser]:has([data-preview-floating-native]),
+.glass-app[data-page=browser]:has([data-preview-floating-native]) #conversation-details,
+[data-preview-floating-native] [data-testid=native-code-preview] {background:transparent}
+[data-preview-floating-native] [data-testid=native-code-preview] > span {visibility:hidden}
+.sh-browser-glow {position:absolute;inset:0;z-index:2;pointer-events:none;border-radius:32px}
+.sh-browser-glow::before {content:"";position:absolute;inset:0;box-sizing:border-box;
+ border:1.3px solid transparent;border-radius:inherit;
+ background:linear-gradient(115deg,#80ebff 0%,#79a8ff 25%,#df79f8 68%,#ff82df 100%) border-box;
+ mask:linear-gradient(#fff 0 0) padding-box,linear-gradient(#fff 0 0);mask-composite:exclude;
+ -webkit-mask-composite:xor}
+.sh-browser-glow::after {content:"";position:absolute;inset:0;box-sizing:border-box;pointer-events:none;border-radius:inherit;
+ box-shadow:inset 3px 0 8px #30b7ffb3,inset -3px 0 8px #ff59c7b3,inset 0 3px 8px #9ea4ff70,inset 0 -3px 8px #b28fff70}
+@media(prefers-reduced-motion:no-preference){
+ .sh-browser-glow {animation:sh-glow-pulse 1.75s ease-in-out infinite alternate}
+ @keyframes sh-glow-pulse {from{opacity:.72}to{opacity:1}}
+}
+/* No top controls. The large capsule is the only in-browser page picker. */
+#sh-browser-controls, .sh-browser-bottom {min-width:0;box-sizing:border-box}
+#sh-browser-controls .glass-dock {grid-template-columns:minmax(0,1fr)}
+@media(max-width:370px){
+ .sh-pages-trigger.glass-surface {padding-inline:8px;gap:4px}
+ .sh-pages-trigger > svg:first-child {display:none}
+}
+.sh-browser-bottom .sh-more {left:auto;right:0}
+.sh-browser-bottom :is(button,.sh-pages) {touch-action:manipulation}
+.sh-browser-bottom button:focus-visible {outline:2px solid var(--glass-focus);outline-offset:-3px}
+.sh-pages-trigger {box-sizing:border-box;min-width:0;flex:1;display:flex;align-items:center;gap:7px;
+ height:54px;border-radius:34px;padding:0 14px;font:inherit;font-size:.9rem;cursor:pointer}
+.sh-pages-trigger :is(svg,small){flex:none}
+.sh-pages-trigger small{font-variant-numeric:tabular-nums}
+.sh-pages-trigger span,.sh-pages button span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sh-pages-trigger small,.sh-pages small{color:var(--glass-muted)}
+.sh-pages-trigger[aria-expanded=true] svg:last-child {transform:rotate(180deg)}
+.sh-pages-cover {position:fixed;inset:0;z-index:10;background:rgb(16 28 45 / 13%)}
+.sh-pages {position:absolute;z-index:11;right:0;bottom:calc(100% + 10px);padding:6px;
+ max-height:min(calc(var(--app-layout-height,100dvh) * .58),470px,
+    calc(var(--app-layout-height,100dvh) - 90px - var(--app-safe-top) - var(--app-safe-bottom)));
+ overflow:auto;overscroll-behavior:contain;border-radius:24px;width:min(350px,100%);
+ box-shadow:inset 0 1px 0 var(--glass-glint),var(--glass-shade),0 14px 42px rgb(12 18 32 / 14%)}
+.sh-pages:not(.sh-actions){left:0;margin-inline:auto}
+.sh-pages > div {display:flex;align-items:center;border-radius:17px}
+.sh-pages [data-current]{background:color-mix(in srgb,var(--glass-focus) 12%,transparent)}
+.sh-pages [data-current] span{color:var(--glass-focus);font-weight:600}
+.sh-pages button {display:flex;flex-direction:column;justify-content:center;align-items:start;gap:3px;
+ color:var(--glass-ink);background:none;border:0;font:inherit;cursor:pointer;padding:10px 14px;text-align:left;
+ min-height:44px;border-radius:16px}
+.sh-pages button:first-child{flex:1;min-width:0}
+.sh-pages > div > button:last-child{font-size:22px;color:var(--glass-muted);min-width:44px;align-items:center}
+.sh-pages button span{max-width:100%}
+.sh-pages small {display:flex;align-items:center;gap:8px}
+.sh-browser-bottom .sh-actions {width:min(235px,100%)}
+.sh-actions > button[role] {width:100%;font-size:.95rem;padding:13px 16px}
+.sh-actions > button:last-child {color:#b02a41;border-top:1px solid var(--glass-edge)}
+body[data-ds-dark-theme] .sh-actions > button:last-child {color:#ff8da0}
+.sh-pages button:is(:focus-visible,:hover){background:var(--glass-under)}
+.sh-agent-work {display:block;flex:none;width:10px;height:10px;border-radius:100%;
+ background:linear-gradient(135deg,#ff4faa 10%,#775cfe 50%,#1eb5fa);box-shadow:0 0 0 3px #5cb0eb24}
+[data-observing] iframe{pointer-events:none;outline:2px solid #82a7ff;outline-offset:-2px}
+@media(prefers-reduced-motion:no-preference){
+ .sh-pages {transform-origin:50% 100%;animation:sh-page-in .2s var(--glass-spring)}
+ .sh-actions {transform-origin:95% 100%}
+ .sh-agent-work {animation:sh-page-work 1.8s ease-in-out infinite alternate}
+}
+
+.sh-browser-bottom{--sh-hit:max(44px,calc(44px / var(--app-page-zoom,1)));--sh-size:max(54px,var(--sh-hit));padding-inline:calc(var(--sh-size) + 10px)}
+.sh-browser-bottom > button {min-height:var(--sh-size)}
+.sh-browser-bottom > .glass-browser {width:var(--sh-size)}
+.sh-pages button {min-height:var(--sh-hit)}
+.sh-pages > div > button:last-child {min-width:var(--sh-hit)}
+.glass-app[data-page=browser] [data-testid=code-preview-source]{white-space:pre-wrap;overflow-wrap:anywhere}
+/* Keep source text clear of the 24-physical-pixel back grip, even at 70% zoom. */
+.glass-app[data-page=browser] #conversation-details[data-fullscreen-details=true] [data-testid=code-preview-source] {
+ padding-inline-start:calc(8px + 24px / var(--app-page-zoom,1))
+}

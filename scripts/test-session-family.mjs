@@ -40,6 +40,11 @@ const clone={
 const summary=toSessionSummary(clone)
 assert.deepEqual(summary.branch,clone.branch)
 const restore = session => toLocalSession(readSessionFile(JSON.parse(JSON.stringify(toSessionFile(session,()=>null))))).session
+const finished={phase:'done',version:3,items:[{title:'Prepare',accept:'Ready',state:'done',note:'Ready'}]}
+const agent=restore({...clone,agentMode:true,messages:clone.messages.map(m=>m.role==='assistant'?{...m,agentPlan:finished}:m)})
+assert.equal(agent.agentMode,true)
+assert.deepEqual(agent.messages.at(-1).agentPlan,finished)
+assert.equal(restore(root).agentMode,undefined)
 const restored = restore(clone)
 assert.deepEqual(restored.branch,clone.branch)
 assert.deepEqual(JSON.parse(JSON.stringify(restored.modelBinding)),clone.modelBinding)

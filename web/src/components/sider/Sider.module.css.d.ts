@@ -2,7 +2,8 @@ declare const styles: {
   readonly "sider": string;
   readonly "selectionSpacer": string;
   readonly "selectionTitle": string;
-  readonly "selectionEntry": string;
+  readonly "actions": string;
+  readonly "modeHeader": string;
   readonly "selectionCount": string;
   readonly "bulkActions": string;
   readonly "bulkButtons": string;

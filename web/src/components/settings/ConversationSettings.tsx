@@ -1,3 +1,5 @@
+import {setAgentPreference,useAgentPreferences} from '../../services/chat/agentPreferences.js'
+import {useSettings} from '../../services/settings.js'
 import { SettingsDisclosure } from './SettingsDisclosure.js'
 import { SettingsSelect } from './SettingsSelect.js'
 import { useState, useSyncExternalStore } from 'react'
@@ -12,6 +14,21 @@ import {
 import { ConversationAdvancedSettings } from './ConversationAdvancedSettings.js'
 import { useModelText } from './modelStrings.js'
 import ui from './ModelSettings.module.css'
+
+function AgentSettings(){
+  const state=useAgentPreferences()
+  const locale=useSettings(s=>s.locale)
+  const words=locale==='en-US'?['Agent','Allow the browser tool','Allow online resources','Choose Chat or Agent in a new conversation. It is locked on first send. Disabling Agent stops active tasks.','Only approved sources. No account or device access.']:
+    locale==='zh-TW'?['智能代理','允許瀏覽器工具','允許瀏覽器連網','新對話可選聊天或智能代理模式，首次傳送後鎖定。關閉智能代理會停止執行中的任務。','只開放受支援的來源，不共用登入或裝置資料。']:
+      ['智能代理','允许浏览器工具','允许浏览器联网','新对话可选聊天或智能代理模式，首次发送后锁定。关闭智能代理会停止正在执行的任务。','只开放受支持的来源，不共享登录或设备数据。']
+  return <section data-settings-disclosure className={ui.card} data-testid="agent-settings">
+    {(['enabled','browser','network'] as const).map((field,i)=>
+      (i===0||state.enabled&&(i===1||state.browser))&&<label className={ui.row} key={field}>
+        <span style={{fontWeight:i===0?550:400}}>{words[i]}</span><SettingsSwitch data-agent-setting={field} checked={state[field]} onChange={e=>setAgentPreference(field,e.currentTarget.checked)}/>
+      </label>)}
+    {state.enabled&&<p className={ui.detail}>{words[3]} {state.browser&&words[4]}</p>}
+  </section>
+}
 
 function ConversationInteractionSettings() {
   const t = useModelText()
@@ -54,6 +71,7 @@ export const ConversationSettings = ({ showModels }: { showModels: () => void })
       <p>{t(state.attempted ? 'registryFailed' : 'working')}</p>
       {state.attempted ? <Button size="m" onClick={() => void startModelCatalog(true)}>{t('retry')}</Button> : null}
       <ConversationInteractionSettings />
+      <AgentSettings />
       <ConversationAdvancedSettings />
     </section>
   }
@@ -137,6 +155,7 @@ export const ConversationSettings = ({ showModels }: { showModels: () => void })
       </> : <p className={ui.detail}>{t('modelFavoriteFirst')}</p>}
     </SettingsDisclosure>
     <ConversationInteractionSettings />
-    <ConversationAdvancedSettings />
+    <AgentSettings />
+      <ConversationAdvancedSettings />
   </section>
 }
