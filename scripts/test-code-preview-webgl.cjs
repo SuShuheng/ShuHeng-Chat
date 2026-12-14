@@ -6,6 +6,8 @@ const path=require('node:path')
 
 const [dist,chrome,shots]=process.argv.slice(2)
 const bootstrap=fs.readFileSync(path.join(dist,'preview-three-r160.txt'),'utf8')
+const classic=fs.readFileSync(path.join(dist,'preview-three-r158.txt'),'utf8')
+const classicTag=/<script\s+src\s*=\s*(["'])https:\/\/cdn\.jsdelivr\.net\/npm\/three@0\.158\.0\/build\/three\.min\.js\1\s*>\s*<\/script\s*>/
 const layout=fs.readFileSync(path.join(dist,'preview-fit.txt'),'utf8')
 const aliasA='https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js'
 const aliasB='https://unpkg.com/three@0.160.0/build/three.module.js'
@@ -24,14 +26,20 @@ const fixture=String.raw`<canvas id="draw" width="32" height="32"></canvas>
  fetch('https://offline-test.invalid/no-network').catch(()=>{document.body.dataset.network='blocked'})
 </script>`;
 const testSource=fixture.replace('__FIRST__',aliasA).replace('__SECOND__',aliasB)
+const classicSource='<script src=\'https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js\'></script>'+
+ fixture.replace('<script type="module">','<script>')
+   .replace(" const first=await import('__FIRST__')"," const first=globalThis.THREE")
+   .replace(" const second=await import('__SECOND__')"," const second=globalThis.THREE")
 const privateSource=process.env.HTML_3D_PRIVATE_FIXTURE?fs.readFileSync(process.env.HTML_3D_PRIVATE_FIXTURE,'utf8'):null
 const allowed="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
 const escape=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 const escapeAttr=s=>s.replaceAll('"','&quot;')
 function doc(source,wrapped,local){
- const html='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+allowed+'">'+(local?bootstrap:'')+layout+source
+ const usesModule=local&&(source.includes(aliasA)||source.includes(aliasB))
+ const policy=usesModule?allowed:allowed.replace("'unsafe-inline' blob:;","'unsafe-inline';")
+ const html='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'">'+(usesModule?bootstrap:'')+layout+(local?source.replace(classicTag,()=>classic):source)
  if(!wrapped)return html
- const parent=allowed.replace("frame-src 'none'","frame-src about:").replace("child-src 'none'; ","")
+ const parent=policy.replace("frame-src 'none'","frame-src about:").replace("child-src 'none'; ","")
  return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+escapeAttr(parent)+'">'+
   '<style>html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}</style>'+
   '<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="'+escape(html)+'"></iframe>'
@@ -39,7 +47,7 @@ function doc(source,wrapped,local){
 const server=http.createServer((req,res)=>{
  const params=new URL(req.url,'http://localhost').searchParams
  res.setHeader('Content-Type','text/html; charset=utf-8')
- res.end(doc(params.has('original')?(privateSource||''):testSource,!params.has('android'),!params.has('baseline')))
+ res.end(doc(params.has('original')?(privateSource||''):params.has('classic')?classicSource:testSource,!params.has('android'),!params.has('baseline')))
 })
 
 ;(async()=>{
@@ -66,12 +74,21 @@ const server=http.createServer((req,res)=>{
    await frame().waitForFunction(()=>document.body.dataset.result&&document.body.dataset.network==='blocked')
    assert.deepEqual(await frame().evaluate(()=>JSON.parse(document.body.dataset.result)),{revision:'160',pixel:knownPixels,bridge:false})
    assert.deepEqual(nonlocal,[],'preview attempted an external network request')
+   await page.goto(base+'?'+query+'classic')
+   await frame().waitForFunction(()=>document.body.dataset.result&&document.body.dataset.network==='blocked')
+   assert.deepEqual(await frame().evaluate(()=>JSON.parse(document.body.dataset.result)),{revision:'158',pixel:knownPixels,bridge:false})
+   assert.deepEqual(nonlocal,[],'classic preview attempted an external network request')
    if(privateSource){
+    const privateClassic=classicTag.test(privateSource)
     // Replay privately, never store the real chat or source in this repository.
     await page.goto(base+'?'+query+'original&baseline')
-    await frame().waitForFunction(()=>document.querySelector('#loadingText')?.textContent.includes('3D 场景加载失败'))
+    await frame().waitForFunction(classic=>document.querySelector('#loadingText')?.textContent.includes(classic?'Three.js 加载失败':'3D 场景加载失败'),privateClassic)
     await page.goto(base+'?'+query+'original')
-    await frame().waitForFunction(()=>document.querySelector('canvas') && !document.querySelector('#loading') && Number(document.querySelector('#speed')?.textContent)>0,undefined,{timeout:25000})
+    await frame().waitForFunction(classic=>{
+      const load=document.querySelector('#loading')
+      return document.querySelector('canvas') && (!load || getComputedStyle(load).display==='none') &&
+        Number(document.querySelector(classic?'#speedValue':'#speed')?.textContent)>0
+    },privateClassic,{timeout:25000})
     await frame().locator('#reset').click()
     assert.deepEqual(nonlocal,[],'the original scene attempted an external network request')
     if(shots){

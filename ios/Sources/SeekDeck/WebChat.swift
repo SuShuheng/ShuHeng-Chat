@@ -1,4 +1,5 @@
 import CoreFoundation
+import CryptoKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -389,6 +390,10 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
             replyHandler(attachmentPicker.cancel(obj), nil)
         case "status":
             replyHandler(currentStatus, nil)
+        case "codePreviewDigest":
+            guard let html = obj["html"] as? String, !html.isEmpty,
+                  html.utf8.count <= CodeArtifactShare.maximumSourceBytes else { replyHandler(false,nil); return }
+            replyHandler(SHA256.hash(data: Data(html.utf8)).map { String(format:"%02x",$0) }.joined(),nil)
         case "codePreviewShow", "codePreviewMove":
             guard let owner = web, owner.window != nil, let id = codePreviewID(obj["id"]),
                   UIApplication.shared.applicationState == .active else { replyHandler(false,nil); return }
@@ -401,7 +406,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 guard let html = obj["html"] as? String, !html.isEmpty, html.utf8.count <= CodeArtifactShare.maximumSourceBytes else {
                     replyHandler(false,nil); return
                 }
-                let shown = codePreview.show(in:owner,id:id,html:html,frame:frame)
+                let shown = codePreview.show(in:owner,id:id,html:html,frame:frame,networkHosts:obj["networkHosts"] as? [String] ?? [])
                 if shown { activeCodePreviewID = id; codePreview.placeGrip(label: gripLabel) }
                 replyHandler(shown,nil)
             } else {

@@ -2,7 +2,7 @@ import UIKit
 import WebKit
 
 /// Renders user/model-provided HTML without the application's WebKit bridge,
-/// storage, shared origin, scheme handlers, or accompanying network access.
+/// storage, shared origin, or scheme handlers. External access is opt-in and limited to vetted CDNs.
 @MainActor
 final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
     private weak var owner: WKWebView?
@@ -15,15 +15,21 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var initialMainFrame = false
     private var initialSubframe = false
     private var rules: WKContentRuleList?
+    private var rulesKey: String?
+    private var approvedHosts: [String] = []
+    private static let publicCDNs: Set<String> = [
+        "cdn.jsdelivr.net","unpkg.com","cdnjs.cloudflare.com","fonts.googleapis.com","fonts.gstatic.com"
+    ]
 
     @discardableResult
-    func show(in owner: WKWebView, id: String, html: String, frame: CGRect) -> Bool {
+    func show(in owner: WKWebView, id: String, html: String, frame: CGRect, networkHosts: [String] = []) -> Bool {
         guard !id.isEmpty, id.utf8.count <= 128, html.utf8.count <= 1_048_576,
               let frame = clipped(frame, in: owner) else {
             hide()
             return false
         }
-        if self.owner === owner, requestID == id, source == html {
+        let hosts = Array(Set(networkHosts.prefix(10)).intersection(Self.publicCDNs)).sorted()
+        if self.owner === owner, requestID == id, source == html, approvedHosts == hosts {
             return update(in: owner, id: id, frame: frame)
         }
 
@@ -31,6 +37,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         self.owner = owner
         requestID = id
         source = html
+        approvedHosts = hosts
 
         let container = UIView(frame: frame)
         container.clipsToBounds = true
@@ -40,22 +47,24 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         owner.addSubview(container)
 
         let run = generation
-        if let rules {
-            load(html, rules: rules)
+        let key = "shuheng-code-preview-network-v2-" + hosts.joined(separator: "-")
+        if let rules, rulesKey == key {
+            load(html, rules: rules, hosts: hosts)
         } else {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
                     guard let rules = try await WKContentRuleListStore.default().compileContentRuleList(
-                        forIdentifier: "shuheng-local-code-preview-no-network-v1",
-                        encodedContentRuleList: Self.networkBlockList
+                        forIdentifier: key,
+                        encodedContentRuleList: Self.rulesForHosts(hosts)
                     ) else {
                         if self.generation == run { self.failClosed() }
                         return
                     }
-                    self.rules = rules
                     guard self.generation == run else { return }
-                    self.load(html, rules: rules)
+                    self.rules = rules
+                    self.rulesKey = key
+                    self.load(html, rules: rules, hosts: hosts)
                 } catch {
                     guard self.generation == run else { return }
                     self.failClosed()
@@ -140,14 +149,17 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         let motion = gesture.translation(in: owner)
         if motion.x > 48 && motion.x > abs(motion.y) * 1.55 { activateGrip() }
     }
-    /// Retain the user's running preview while another pane or sheet is shown.
+    /// Offline previews can retain state. Tear down an online document
+    /// whenever it is no longer actively visible.
     func suspend() {
+        if !approvedHosts.isEmpty { hide(); return }
         container?.endEditing(true)
         container?.isHidden = true
     }
 
     func hide() {
-        suspend()
+        container?.endEditing(true)
+        container?.isHidden = true
         generation = UUID()
         preview?.navigationDelegate = nil
         preview?.uiDelegate = nil
@@ -159,6 +171,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         owner = nil
         requestID = nil
         source = nil
+        approvedHosts = []
         initialMainFrame = false
         initialSubframe = false
     }
@@ -171,7 +184,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         return visible.isNull || visible.isEmpty ? nil : visible
     }
 
-    private func load(_ html: String, rules: WKContentRuleList) {
+    private func load(_ html: String, rules: WKContentRuleList, hosts: [String]) {
         guard let container else { return }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -200,7 +213,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         container.insertSubview(web, at: 0)
         initialMainFrame = true
         initialSubframe = true
-        web.loadHTMLString(Self.wrapper(for: html), baseURL: nil)
+        web.loadHTMLString(Self.wrapper(for: html, hosts: hosts), baseURL: nil)
     }
 
     private func failClosed() {
@@ -256,6 +269,23 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         completionHandler(nil)
     }
 
+    private static func rulesForHosts(_ hosts: [String]) -> String {
+        guard !hosts.isEmpty,
+              var list = (try? JSONSerialization.jsonObject(with: Data(networkBlockList.utf8))) as? [[String: Any]] else {
+            return networkBlockList
+        }
+        for host in hosts {
+            let escaped = host.replacingOccurrences(of: ".", with: "\\.")
+            list.append([
+                "trigger": ["url-filter": "^https://\(escaped)(:443)?/", "url-filter-is-case-sensitive": true],
+                "action": ["type": "ignore-previous-rules"]
+            ])
+        }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: list),
+              let text = String(data: bytes, encoding: .utf8) else { return networkBlockList }
+        return text
+    }
+
     private static let networkBlockList = #"""
     [
       {"trigger":{"url-filter":"^http:"},"action":{"type":"block"}},
@@ -297,15 +327,32 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         return (try? String(contentsOf: root.appendingPathComponent("preview-three-r160.txt"), encoding: .utf8)) ?? ""
     }()
 
-    private static func wrapper(for source: String) -> String {
+    // Only this pinned synchronous classic-script URL is substituted, once.
+    // Do not allow remote script origins or alter the stored HTML.
+    private static let three158Tag = #"<script\s+src\s*=\s*(["'])https://cdn\.jsdelivr\.net/npm/three@0\.158\.0/build/three\.min\.js\1\s*>\s*</script\s*>"#
+    private static let three158Inline: String = {
+        guard let root = Bundle.module.url(forResource: "Web", withExtension: nil) else { return "" }
+        return (try? String(contentsOf: root.appendingPathComponent("preview-three-r158.txt"), encoding: .utf8)) ?? ""
+    }()
+    private static func offlineClassicScript(_ source: String) -> String {
+        guard let range = source.range(of: three158Tag, options: .regularExpression),
+              !three158Inline.isEmpty else { return source }
+        var resolved = source
+        resolved.replaceSubrange(range, with: three158Inline)
+        return resolved
+    }
+
+    private static func wrapper(for source: String, hosts: [String]) -> String {
         let bootstrap = threeAliases.contains(where: { source.contains($0) }) ? threeBootstrap : ""
         let localScripts = bootstrap.isEmpty ? "'unsafe-inline'" : "'unsafe-inline' blob:"
-        let childPolicy = "default-src 'none'; script-src \(localScripts); style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+        let sites = hosts.map { " https://\($0)" }.joined()
+        let connections = hosts.isEmpty ? "'none'" : hosts.map { "https://\($0)" }.joined(separator: " ")
+        let childPolicy = "default-src 'none'; script-src \(localScripts)\(sites); style-src 'unsafe-inline'\(sites); img-src data: blob:\(sites); font-src data:\(sites); connect-src \(connections); frame-src 'none'; child-src 'none'; worker-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
         // srcdoc inherits the parent CSP. The parent permits these same local
         // asset types, but its only markup is fixed and the document is escaped.
         // The injected CSP is the first element parsed, even when the supplied
         // document already contains its own head or attempts to declare a base.
-        let child = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"\(childPolicy)\">" + bootstrap + previewLayout + source
+        let child = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"\(childPolicy)\">" + bootstrap + previewLayout + offlineClassicScript(source)
         let escaped = child.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "<", with: "&lt;")
@@ -314,7 +361,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="x-dns-prefetch-control" content="off">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src about:; script-src \(localScripts); style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src about:; script-src \(localScripts)\(sites); style-src 'unsafe-inline'\(sites); img-src data: blob:\(sites); font-src data:\(sites); connect-src \(connections); base-uri 'none'; form-action 'none'">
         <style>html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}</style>
         </head><body><iframe title="HTML preview" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="\(escaped)"></iframe></body></html>
         """

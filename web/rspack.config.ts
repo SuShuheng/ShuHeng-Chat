@@ -107,6 +107,19 @@ export const createConfig = ({
               'document.currentScript.after(map);})();</script>'
           },
         },
+        {
+          from: path.resolve(root, 'src/components/code/vendor/three-r158.classic.js'),
+          to: 'preview-three-r158.txt',
+          toType: 'file',
+          transform: (bytes) => {
+            const source=bytes.toString('utf8')
+            // This licensed classic distribution is injected as inline code,
+            // without adding a permitted script origin to the sandbox.
+            if (/<\/script/i.test(source)) throw new Error('Unsafe bundled classic script terminator')
+            return '<script>'+source+'</script>'
+          },
+        },
+        { from: path.resolve(root, 'src/components/code/vendor/three-r158.LICENSE'), to: 'licenses/three-r158.txt', toType: 'file' },
         { from: path.resolve(root, 'src/components/code/vendor/three-r160.LICENSE'), to: 'licenses/three-r160.txt', toType: 'file' },
       ],
     }),

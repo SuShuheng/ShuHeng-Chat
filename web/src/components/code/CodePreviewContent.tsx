@@ -5,6 +5,9 @@ import {useTranslate} from '../../i18n/index.js'
 import {isNative,sendNativeMessage} from '../../services/api/nativeBridge.js'
 import {selectCodeView,useCodePreview} from '../../services/chat/codePreview.js'
 import {CodeShare,SVGImage} from './CodeTools.js'
+import {previewFingerprint,previewGrant,previewNetworkHosts,setPreviewGrant} from '../../services/chat/previewNetwork.js'
+import {showToast} from '../base/toastState.js'
+import {PreviewNetworkDialog,usePreviewNetworkCopy} from './PreviewNetworkDialog.js'
 import styles from './CodeArtifacts.module.css'
 
 // Browser fallback is a static, non-interactive projection. Native uses a
@@ -48,9 +51,40 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
   const t=useTranslate()
   const preview=useCodePreview(s=>s.preview)
   const view=useCodePreview(s=>s.view)
+  const openSignal=useCodePreview(s=>s.openSignal)
+  const networkText=usePreviewNetworkCopy()
   const anchor=useRef<HTMLDivElement>(null)
   const [failure,setFailure]=useState<string|null>(null)
   const native=Boolean(isNative && preview?.kind==='html')
+  const code=preview?.kind==='html'?preview.code:''
+  const hosts=useMemo(()=>native?previewNetworkHosts(code):[],[native,code])
+  const [identity,setIdentity]=useState<{code:string; hash:string|null}>()
+  const [deferred,setDeferred]=useState<number>()
+  const [,refreshGrant]=useReducer((n:number)=>n+1,0)
+  useEffect(()=>{
+    if(hosts.length===0)return
+    let active=true
+    void previewFingerprint(code).then(hash=>{if(active)setIdentity({code,hash})})
+    return ()=>{active=false}
+  },[hosts,code])
+  const hash=identity?.code===code?identity.hash:undefined
+  const authorized=!!hash&&deferred!==openSignal&&previewGrant(hash,hosts)
+  const needsConsent=!!hash&&!authorized&&deferred!==openSignal
+  const networkWaiting=hosts.length>0&&(hash===undefined||needsConsent)
+  const allowNetwork=()=>{
+    if(!hash)return
+    if(!setPreviewGrant(hash,hosts)){
+      setDeferred(openSignal)
+      showToast(networkText.error)
+    }
+    refreshGrant()
+  }
+  const revokeNetwork=()=>{
+    if(!hash)return
+    setDeferred(openSignal)
+    if(!setPreviewGrant(hash))showToast(networkText.revokeError)
+    refreshGrant()
+  }
   const lastNative=useRef<string|null>(null)
   useEffect(()=>{
     const id=native ? preview?.id??null : null
@@ -62,7 +96,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
   const source=useMemo(()=>preview?.kind==='html'&&!native ? staticHTML(preview.code) : '',[native,preview])
   useEffect(()=>{
     const element=anchor.current
-    if(!native || !visible || view!=='render' || !preview || !element)return
+    if(!native || !visible || view!=='render' || !preview || !element || networkWaiting)return
     let disposed=false
     let shown=false
     let frame=0
@@ -92,7 +126,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
       last=next
       const show=!shown
       shown=true
-      void sendNativeMessage(show ? {op:'codePreviewShow',id:preview.id,html:preview.code,x,y,width,height,gripLabel} :
+      void sendNativeMessage(show ? {op:'codePreviewShow',id:preview.id,html:preview.code,x,y,width,height,gripLabel,...(authorized&&{networkHosts:hosts})} :
         {op:'codePreviewMove',id:preview.id,x,y,width,height,gripLabel}).then(result=>{
           if(disposed||!shown||last!==next)return
           if(!show && result===false){
@@ -137,7 +171,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
       document.removeEventListener('transitionend',schedule,true)
       hide()
     }
-  },[native,preview,visible,view])
+  },[native,preview,visible,view,networkWaiting,authorized,hosts])
   if(!preview)return null
   return <section className={styles.side} data-testid="code-preview-content" aria-label={preview.name}>
     <div className={styles.sideHeader} hidden={expanded}>
@@ -146,6 +180,15 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
         <button type="button" className={styles.action} aria-pressed={view==='render'} onClick={()=>selectCodeView('render')}>{t('codePreview')}</button>
         <button type="button" className={styles.action} aria-pressed={view==='source'} onClick={()=>selectCodeView('source')}>{t('codeSource')}</button>
       </div>}
+      {preview.kind==='html'&&!!hash&&hosts.length>0&&<button type="button" className={styles.action}
+        aria-label={authorized?networkText.revoke:networkText.managed}
+        title={authorized?networkText.revoke:networkText.managed}
+        data-preview-network={authorized?'allowed':'offline'}
+        onClick={()=>{selectCodeView('render');if(authorized)revokeNetwork();else setDeferred(undefined)}}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
+          <circle cx="8" cy="8" r="6"/><ellipse cx="8" cy="8" rx="2.7" ry="6"/><path d="M2 8h12"/>
+        </svg>
+      </button>}
       {preview.kind==='html' ? <button type="button" className={styles.action} aria-label={expandLabel} title={expandLabel}
         data-preview-expand onClick={()=>{selectCodeView('render');onExpand()}}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -159,5 +202,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
           {failure===preview.id ? <p role="status">{t('codePreviewFailed')}</p> : <span className={styles.placeholder}>{t('codeRendering')}</span>}
         </div> :
         <iframe title={preview.name} className={styles.frame} sandbox="" referrerPolicy="no-referrer" srcDoc={source} />}
+    {native&&visible&&view==='render'&&needsConsent&&<PreviewNetworkDialog hosts={hosts} onAllow={allowNetwork}
+      onDecline={()=>setDeferred(openSignal)}/>}
   </section>
 }

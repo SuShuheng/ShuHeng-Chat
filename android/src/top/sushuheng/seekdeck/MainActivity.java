@@ -465,6 +465,14 @@ public final class MainActivity extends Activity {
                 case "location":if(q.optBoolean("requestPermission")&&checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED&&resumed){
                         locationReply=r;requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},15);
                     }else location(r);break;
+                case "codePreviewDigest":{
+                    String html=q.optString("html");
+                    if(html.isEmpty()||html.length()>1048576){r.ok(false);break;}
+                    byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(html.getBytes(StandardCharsets.UTF_8));
+                    StringBuilder hex=new StringBuilder();
+                    for(byte b:digest)hex.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));
+                    r.ok(hex.toString());break;
+                }
                 case "codePreviewShow":case "codePreviewMove":r.ok(placePreview(q,op.endsWith("Show")));break;
                 case "codePreviewReset":case "codePreviewHide":removePreview();r.ok(true);break;
                 case "codeArtifactShare":case "codeArtifactCopyImage":case "saveGeneratedImage":case "exportGeneratedImage":handleArtifact(op,q,r);break;
@@ -624,15 +632,39 @@ public final class MainActivity extends Activity {
         previewGrip.setContentDescription(label);
         previewGrip.bringToFront();
     }
+    private static final java.util.regex.Pattern THREE_158_TAG=java.util.regex.Pattern.compile(
+        "<script\\s+src\\s*=\\s*([\"'])https://cdn\\.jsdelivr\\.net/npm/three@0\\.158\\.0/build/three\\.min\\.js\\1\\s*>\\s*</script\\s*>");
+    private String offlineClassicScript(String html){
+        java.util.regex.Matcher tag=THREE_158_TAG.matcher(html);
+        if(!tag.find())return html;
+        String local=previewDependency("preview-three-r158.txt");
+        return local.isEmpty()?html:html.substring(0,tag.start())+local+html.substring(tag.end());
+    }
     private String previewThreeBootstrap(String html){
         if(!html.contains("https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js") &&
            !html.contains("https://unpkg.com/three@0.160.0/build/three.module.js"))return "";
-        try(InputStream asset=getAssets().open("preview-three-r160.txt");
+        return previewDependency("preview-three-r160.txt");
+    }
+    private String previewDependency(String assetName){
+        try(InputStream asset=getAssets().open(assetName);
             ByteArrayOutputStream buffer=new ByteArrayOutputStream()){
             byte[] bytes=new byte[8192];
             for(int n;(n=asset.read(bytes))!=-1;)buffer.write(bytes,0,n);
             return new String(buffer.toByteArray(),StandardCharsets.UTF_8);
         }catch(IOException ignored){return "";}
+    }
+    private static final Set<String> PREVIEW_CDNS=new HashSet<>(Arrays.asList(
+        "cdn.jsdelivr.net","unpkg.com","cdnjs.cloudflare.com","fonts.googleapis.com","fonts.gstatic.com"));
+    private static final String NO_PREVIEW_DIRECT_NETWORK="<script>(()=>{for(const key of "+
+        "['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCSctpTransport','RTCDtlsTransport',"+
+        "'WebTransport','WebSocket','EventSource','Worker','SharedWorker'])Object.defineProperty(globalThis,key,{value:undefined,configurable:false,writable:false});})();</script>";
+    private static Set<String> approvedPreviewCDNs(JSONArray values){
+        Set<String> hosts=new TreeSet<>();
+        if(values!=null)for(int i=0;i<Math.min(values.length(),10);i++){
+            String host=values.optString(i);
+            if(PREVIEW_CDNS.contains(host))hosts.add(host);
+        }
+        return hosts;
     }
     private boolean placePreview(JSONObject q,boolean show){
         String id=q.optString("id");if(!id.matches("[a-zA-Z0-9._-]{1,96}"))return false;
@@ -645,15 +677,33 @@ public final class MainActivity extends Activity {
             String html=q.optString("html");if(html.isEmpty()||html.length()>750000)return false;
             String bootstrap=previewThreeBootstrap(html);
             String localScripts=bootstrap.isEmpty()?"'unsafe-inline'":"'unsafe-inline' blob:";
-            removePreview();preview=new WebView(this);settings(preview);preview.getSettings().setBlockNetworkLoads(true);
-            preview.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest request){return true;}});
+            Set<String> hosts=approvedPreviewCDNs(q.optJSONArray("networkHosts"));
+            StringBuilder sites=new StringBuilder();
+            for(String host:hosts)sites.append(" https://").append(host);
+            String connections=hosts.isEmpty()?"'none'":sites.toString().trim();
+            removePreview();preview=new WebView(this);settings(preview);
+            preview.getSettings().setBlockNetworkLoads(hosts.isEmpty());
+            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(preview,false);
+            preview.setWebViewClient(new WebViewClient(){
+                @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest request){return true;}
+                @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest request){
+                    Uri url=request.getUrl();
+                    if("http".equals(url.getScheme())||"https".equals(url.getScheme())){
+                        if("https".equals(url.getScheme()) && hosts.contains(url.getHost()) &&
+                           (url.getPort()==-1||url.getPort()==443) && url.getUserInfo()==null &&
+                           ("GET".equals(request.getMethod())||"HEAD".equals(request.getMethod())))return null;
+                        return new WebResourceResponse("text/plain","UTF-8",new ByteArrayInputStream(new byte[0]));
+                    }
+                    return null;
+                }
+            });
             previewId=id;
             previewSurface=new FrameLayout(this);
             previewSurface.addView(preview,new FrameLayout.LayoutParams(-1,-1));
             root.addView(previewSurface);
             if(launch.getVisibility()==View.VISIBLE)launch.bringToFront();
             preview.loadDataWithBaseURL("https://preview.invalid/",
-                "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src "+localScripts+"; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'\">"+bootstrap+previewLayout()+html,"text/html","UTF-8",null);
+                "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src "+localScripts+sites+"; style-src 'unsafe-inline'"+sites+"; img-src data: blob:"+sites+"; font-src data:"+sites+"; media-src data: blob:; connect-src "+connections+"; worker-src 'none'; form-action 'none'; base-uri 'none'\">"+NO_PREVIEW_DIRECT_NETWORK+bootstrap+previewLayout()+offlineClassicScript(html),"text/html","UTF-8",null);
         }
         if(preview==null||!id.equals(previewId))return false;
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w,h);lp.leftMargin=x;lp.topMargin=y;

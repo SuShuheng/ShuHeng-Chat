@@ -18,6 +18,7 @@ const cases = [
   ['test-branch-sidebar.cjs'],
   ['test-code-pane-layout.cjs'],
   ['test-code-preview-webgl.cjs'],
+  ['test-code-preview-network.cjs'],
   ['test-animated-svg.cjs'],
   ['test-tool-loop.cjs'],
   ['test-thinking-pane.cjs'],
