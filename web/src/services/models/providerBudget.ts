@@ -20,6 +20,8 @@ export type ProviderBudget = {
   kind: 'deepseek' | 'magpie' | 'unsupported'
   status: 'available' | 'unavailable' | 'unsupported'
   scope?: 'provider' | 'gateway-key'
+  /** Explicit proof from the authenticated Magpie gateway; never inferred from empty quotas. */
+  unlimited?: true
   checkedAt?: number
   reportedAt?: number
   stale?: boolean

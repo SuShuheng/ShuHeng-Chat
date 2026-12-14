@@ -12,7 +12,9 @@ import {
 } from '../services/chat/store.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
-import { selectCodePane, useCodePreview } from '../services/chat/codePreview.js'
+import { getVisibleMessages } from '../services/chat/branches.js'
+import { visibleRenders } from '../services/chat/renderArtifacts.js'
+import { artifactTitle, closeCodePreview, selectCodePane, useCodePreview } from '../services/chat/codePreview.js'
 import { ConversationDetails, DETAILS_PANEL_ID } from '../components/details/ConversationDetails.js'
 import { useDetailsLabels } from '../components/details/detailsLabels.js'
 import { useRightEdgeSwipe } from '../components/details/useRightEdgeSwipe.js'
@@ -77,6 +79,17 @@ export const App = () => {
   const leftDrawerOpen = useMobileSider(state => state.open)
   const preview = useCodePreview(state => state.preview)
   const previewSelected = useCodePreview(state => state.active === 'preview')
+  useLayoutEffect(()=>{
+    const ref=preview?.renderRef
+    if(!preview || !ref)return
+    if(!session || session.id!==ref.sessionId){closeCodePreview();return}
+    const latest=visibleRenders(getVisibleMessages(session)).get(ref.id)
+    if(!latest){closeCodePreview();return}
+    const name=latest.title??artifactTitle(latest.kind,latest.source)
+    if(latest.revision!==ref.revision || latest.source!==preview.code || name!==preview.name)
+      useCodePreview.setState({preview:{...preview,code:latest.source,name,
+        renderRef:{...ref,revision:latest.revision}}})
+  },[session,preview])
   const [expandedArtifact, setExpandedArtifact] = useState<string | null>(null)
   const tabletHistoryOpen = isTabletDevice && leftDrawerOpen
   const pagesRef = useRef<HTMLDivElement>(null)

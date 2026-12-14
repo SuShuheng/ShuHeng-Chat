@@ -1,4 +1,5 @@
 import { MAX_APP_TOOL_CALLS, MAX_TURN_IMAGE_CANDIDATES } from '../../api/appToolLimits.js'
+import { decodeDeliveryRefs, decodeRenderTrace, decodeRevisions } from '../renderArtifacts.js'
 import { cleanResponseSummary } from '../../api/responseSummary.js'
 import { validateBillingHistory } from '../billingHistory.js'
 import { titleText } from '../turnTitleText.js'
@@ -263,6 +264,10 @@ const message: Read<ChatMessage> = (value) => {
       shuheng_billing_review:item.shuheng_billing_review===true ? true : undefined,
       shuheng_responses:item.shuheng_responses===true ? true : undefined,
       shuheng_response_summary:item.shuheng_responses===true ? cleanResponseSummary(item.shuheng_response_summary) : undefined,
+      shuheng_artifact_tools:item.shuheng_artifact_tools===true ? true : undefined,
+      shuheng_render_revisions:decodeRevisions(item.shuheng_render_revisions),
+      shuheng_render_trace:decodeRenderTrace(item.shuheng_render_trace),
+      shuheng_delivery_refs:decodeDeliveryRefs(item.shuheng_delivery_refs,MAX_TURN_IMAGE_CANDIDATES),
       shuheng_image_selection_by_model:item.shuheng_image_selection_by_model===true || undefined,
       shuheng_selected_image_indices:Array.isArray(item.shuheng_selected_image_indices)
         ? [...new Set(item.shuheng_selected_image_indices.filter((i):i is number=>typeof i==='number'&&Number.isSafeInteger(i)&&i>=0&&i<MAX_TURN_IMAGE_CANDIDATES))].slice(0,MAX_TURN_IMAGE_CANDIDATES)

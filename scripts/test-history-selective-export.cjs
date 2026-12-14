@@ -51,9 +51,12 @@ const seed=async withAttachment=>{
     const files=image?[{id:fileId,serverId:null,name:'example.png',size:bytes.length,isImage:true,mimeType:'image/png'}]:[]
     if(image)tx.objectStore('files').put({id:fileId,blob:new Blob([bytes],{type:'image/png'})})
     tx.objectStore('sessionSummaries').put({...details,fileIds:files.map(f=>f.id)})
+    const renderId='render_'+'c'.repeat(32)
+    const artifact=id==='child' ? {artifactTools:true,renderRevisions:[{id:renderId,revision:1,kind:'html',
+      source:'<!doctype html><main>Archive render specimen</main>',title:'归档网页'}],deliveryRefs:[{kind:'render',id:renderId}]} : {}
     tx.objectStore('sessions').put({...details,rootMessageId:id+'-q',messages:[
       {id:id+'-q',role:'user',content:title,parentId:null,selectedChildId:id+'-a',createdAt:time,files},
-      {id:id+'-a',role:'assistant',model:'deepseek-flash',status:'done',prefix:false,parentId:id+'-q',createdAt:time,blocks:[{type:'text',text:'示例回复'}]}
+      {id:id+'-a',role:'assistant',model:'deepseek-flash',status:'done',prefix:false,parentId:id+'-q',createdAt:time,blocks:[{type:'text',text:'示例回复'}],...artifact}
     ]})
   }
   await new Promise((yes,no)=>{tx.oncomplete=yes;tx.onerror=no})
@@ -73,7 +76,12 @@ function verify(buffer,ids,withAttachment){
     assert.equal(file.length,300_000)
     assert.equal(file[299999],2)
   }else assert.equal(file,undefined)
-  assert.equal(json('chat_sessions/child.json').shuheng_branch.parentSessionId,'root')
+  const child=json('chat_sessions/child.json')
+  assert.equal(child.shuheng_branch.parentSessionId,'root')
+  const exported=child.messages.find(m=>m.role==='ASSISTANT')
+  assert.equal(exported.shuheng_artifact_tools,true)
+  assert.equal(exported.shuheng_render_revisions[0].source,'<!doctype html><main>Archive render specimen</main>')
+  assert.deepEqual(exported.shuheng_delivery_refs,[{kind:'render',id:'render_'+'c'.repeat(32)}])
 }
 ;(async()=>{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
@@ -169,6 +177,8 @@ function verify(buffer,ids,withAttachment){
       await page.locator('[data-glass-tab=history]').click()
       await page.locator('[data-session-id=child]').waitFor()
       assert.equal(await page.locator('[data-session-id=root], [data-session-id=outside]').count(),0)
+      await page.locator('[data-session-id=child]').click()
+      await page.getByTestId('code-artifact').getByText('归档网页',{exact:true}).waitFor()
       assert.deepEqual(errors,[])
       console.log('PASS',device.name,'single/batch export excludes unselected chats and assets, keeps selection, and imports branch-only ZIP')
       await page.close()

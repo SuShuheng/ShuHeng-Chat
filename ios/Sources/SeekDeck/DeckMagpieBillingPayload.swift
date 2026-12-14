@@ -102,6 +102,11 @@ enum DeckMagpieBillingPayload {
     // Unrestricted callers would receive the server's ledger. /me returns
     // only fixed windows and no caller ID: never request a cross-key ledger.
     // A key without a budget may still be scoped by models or accounts.
+    static func fullCallerCandidate(_ limit: JSON) -> Bool {
+        boolean(limit["limited"]) == false && boolean(limit["full"]) == true &&
+            Set(limit.keys).isSubset(of: ["limited", "full", "key"])
+    }
+
     static func fallback(_ body: JSON, limit: JSON, period: String, quotas: [JSON]) -> JSON {
         let own = summary(body, period: period, quotas: quotas)
         guard period == "all", reviewedGateway(body),
@@ -113,8 +118,7 @@ enum DeckMagpieBillingPayload {
         // /magpie/limit fullCaller: an unrestricted key has no other holds,
         // including inherited caps or expiration. Only assert this for the
         // authenticated /me + the reviewed, explicit full caller wire shape.
-        let full = boolean(limit["full"]) == true && boolean(body["readOnly"]) == false &&
-            Set(limit.keys).isSubset(of: ["limited", "full", "key"]) && quotas.isEmpty
+        let full = fullCallerCandidate(limit) && boolean(body["readOnly"]) == false && quotas.isEmpty
         // A complete own-key aggregate is not a request ledger. For full
         // callers the product shows VIP instead, but never on a malformed reply.
         if usage[period] != nil {

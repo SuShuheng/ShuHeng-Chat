@@ -138,7 +138,7 @@ const server=http.createServer((req,res)=>{
       },device)
       await page.goto(origin)
       const composer=page.locator('textarea:visible').first()
-      await composer.fill('/图像生成 生成一张贴纸并附 HTML 和 SVG 示例。')
+      await composer.fill('/图像生成 生成一张贴纸并附 HTML 和 SVG 示例；只给我代码，不要渲染。')
       await composer.press('Enter')
       const reply=page.locator('[data-model-reply]').last()
       const status=reply.locator('[data-response-public-status]')
@@ -172,10 +172,13 @@ const server=http.createServer((req,res)=>{
         const preview=el.querySelector('[data-response-public-status] bdi').getBoundingClientRect()
         return preview.left>=orb.right && preview.left-orb.right<12
       }),'summary follows immediately after the orb')
+      // Expanded tool content can push the header offscreen on a short iPad viewport.
+      // The preview intentionally pauses its animation offscreen.
+      await heading.scrollIntoViewIfNeeded()
       await status.locator('bdi').evaluate(node=>{
         window.publicFrames=[node.textContent]
         const observer=new MutationObserver(()=>window.publicFrames.push(node.textContent))
-        observer.observe(node,{childList:true})
+        observer.observe(node,{childList:true,subtree:true,characterData:true})
         window.stopPublicFrames=()=>observer.disconnect()
       })
       await page.waitForFunction(()=>window.publicFrames.filter(frame=>frame.endsWith('LATEST39')).length>=2)
@@ -192,15 +195,16 @@ const server=http.createServer((req,res)=>{
       await reply.locator('[data-final-images]').waitFor()
       assert.deepEqual(await page.evaluate(()=>[window.calls.length,window.imageCount]),[2,1])
       assert.ok(await page.evaluate(()=>window.calls.every(({body})=>body.reasoning?.summary==='auto')))
-      assert.equal(await body.locator('[data-kind=html]').count(),1)
-      assert.equal(await body.locator('[data-kind=svg]').count(),1)
-      assert.ok((await body.innerText()).indexOf('贴纸和交互示例已完成。')<(await body.innerText()).indexOf('SVG'))
+      assert.equal(await body.locator('[data-testid=code-artifact]').count(),0)
+      assert.equal(await body.locator('.md-code-block-banner').getByText('html',{exact:true}).count(),1)
+      assert.equal(await body.locator('.md-code-block-banner').getByText('svg',{exact:true}).count(),1)
+      assert.ok((await body.innerText()).indexOf('贴纸和交互示例已完成。')<(await body.innerText()).toLowerCase().indexOf('svg'))
       if(device.name!=='iPhone'){
         assert.equal(await body.getByText('这些示例使用模拟数据。',{exact:true}).count(),1)
         const full=await body.innerText()
         assert.doesNotMatch(full,/临时匿名草稿/)
         assert.match(full,/数据已经核对。/)
-        assert.ok(full.indexOf('这些示例使用模拟数据。')<full.indexOf('HTML'),'terminal message order wins over arrival order')
+        assert.ok(full.indexOf('这些示例使用模拟数据。')<full.toLowerCase().indexOf('html'),'terminal message order wins over arrival order')
       }
       assert.equal(await reply.locator('[data-turn-process] [data-kind]').count(),0)
       assert.doesNotMatch(await reply.innerText(),/PRIVATE_REASONING|正在排版的草稿/)

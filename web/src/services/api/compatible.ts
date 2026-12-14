@@ -1,4 +1,5 @@
 import { ResponseSummaryStream, isPublicGPTReasoningModel, latestRelaySummary } from './responseSummary.js'
+import { maxToolArgumentLength } from '../chat/renderArtifacts.js'
 import { MAX_APP_TOOL_CALLS } from './appToolLimits.js'
 import { normalizeBillingUsage } from "../chat/billingUsage.js"
 import { readServerSentEvents } from './sse.js'
@@ -126,8 +127,9 @@ export async function* compatibleEvents(
         (format==='completions' && index>=MAX_APP_TOOL_CALLS) ||
         (!calls.has(index) && calls.size>=MAX_APP_TOOL_CALLS)) return
     const old = calls.get(index) ?? {id:'',name:'',args:''}
-    calls.set(index,{id:id || old.id, name:replace ? name || old.name : old.name+(name ?? ''),
-      args:((replace && typeof args === 'string') ? args : old.args+(args ?? '')).slice(0,16001)})
+    const toolName=replace ? name || old.name : old.name+(name ?? '')
+    calls.set(index,{id:id || old.id, name:toolName,
+      args:((replace && typeof args === 'string') ? args : old.args+(args ?? '')).slice(0,maxToolArgumentLength(toolName)+1)})
   }
   let toolBegan=false, toolTokenSeen=false
   let appeared = false
@@ -454,6 +456,7 @@ export async function* compatibleEvents(
         service_tier: format === 'responses' ? data.response?.service_tier : data.service_tier }) ?? usage
     }
     const choice = data.choices?.[0]
+    let argumentsDelta=''
     if (format === 'responses') {
       // Explicitly public summary events have their own identity space. Some
       // relays omit or reuse output indices when text and tools interleave.
@@ -495,7 +498,10 @@ export async function* compatibleEvents(
           if(type==='response.function_call_arguments.done'){
             appendCall(index,undefined,undefined,data.arguments,true)
             finishedCalls.add(index)
-          } else appendCall(index,undefined,undefined,data.delta)
+          } else {
+            appendCall(index,undefined,undefined,data.delta)
+            if(typeof data.delta==='string'&&calls.has(index))argumentsDelta=data.delta.slice(0,16000)
+          }
         }
         const part=partIndex(data.content_index)
         // A relay may omit output_item.added but still name a text/summary
@@ -515,7 +521,10 @@ export async function* compatibleEvents(
       }
     } else {
       for (const call of Array.isArray(choice?.delta?.tool_calls) ? choice.delta.tool_calls : []) {
-        appendCall(call.index ?? 0,call.id,call.function?.name,call.function?.arguments)
+        const index=call.index??0
+        appendCall(index,call.id,call.function?.name,call.function?.arguments)
+        if(typeof call.function?.arguments==='string'&&calls.has(index))
+          argumentsDelta=(argumentsDelta+call.function.arguments).slice(0,16000)
       }
     }
     const reasoning = format==='responses'?undefined:choice?.delta?.reasoning_content??choice?.delta?.reasoning
@@ -540,17 +549,18 @@ export async function* compatibleEvents(
       }
     }
     const toolToken = [...calls.values()].some(call=>call.args.length>0)
-    if (calls.size && (!toolBegan || (toolToken && !toolTokenSeen))) {
+    const newTool=Boolean(calls.size && (!toolBegan || (toolToken && !toolTokenSeen)))
+    if (newTool) {
       yield* stopPlain()
       toolBegan=true
       newRelayPart=true
       toolTokenSeen ||= toolToken
-      yield {type:'tool_stream_progress',hasToken:toolToken}
       if (thinking !== undefined) {
         yield {type:'content_block_stop',index:thinking}
         thinking=undefined
       }
     }
+    if(newTool||argumentsDelta)yield {type:'tool_stream_progress',hasToken:toolToken,...(argumentsDelta&&{argumentsDelta})}
     if (typeof answer === 'string' && answer) {
       if (thinking !== undefined) {
         yield {type:'content_block_stop',index:thinking}
@@ -710,7 +720,7 @@ export async function* compatibleEvents(
   const usedCallIds=new Set<string>()
   if (finish === 'tool_use') for (const [position,call] of (format==='responses'?[...calls].sort((a,b)=>a[0]-b[0]):calls)) {
     if(format==='responses'&&!finishedCalls.has(position))continue
-    if (!call.name || call.args.length > 16000) continue
+    if (!call.name || call.args.length > maxToolArgumentLength(call.name)) continue
     let input: unknown
     try { input = JSON.parse(call.args) } catch { continue }
     if(format==='responses'&&call.id){

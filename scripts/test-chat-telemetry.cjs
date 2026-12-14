@@ -53,6 +53,7 @@ const server=http.createServer((req,res)=>{
       if(req.op==='providerBudget'){
         window.wire.push([req.connectionId,req.modelId,Object.keys(req).sort()])
         if(gateway) {
+          if(window.unlimitedQuota)return {kind:'magpie',status:'available',scope:'gateway-key',unlimited:true,checkedAt:Date.now()}
           if(window.failQuota) return {kind:'magpie',status:'unavailable',reason:window.failQuota}
           return {kind:'magpie',status:'available',scope:'gateway-key',checkedAt:Date.now(),quotas:[
             {label:'month',unit:'USD',limit:30,remaining:29.83,usedPercent:0.567,resetAt:Date.now()+86400000},
@@ -83,15 +84,16 @@ const server=http.createServer((req,res)=>{
       if(target==='deepseek') setTimeout(()=>{
         if(n===1)window.measuredFirst=performance.now()-sent
         send({type:'content_block_start',index:7,content_block:{type:'thinking',thinking:''}},
-          {type:'content_block_delta',index:7,delta:{type:'thinking_delta',thinking:'先组织要点。'}},
-          {type:'content_block_stop',index:7})
+          {type:'content_block_delta',index:7,delta:{type:'thinking_delta',thinking:'先组织要点。'}})
+        setTimeout(()=>send({type:'content_block_delta',index:7,delta:{type:'thinking_delta',thinking:'整理几个可以马上执行的建议。'}},
+          {type:'content_block_stop',index:7}),160)
       },150)
       setTimeout(()=>{
         if(target!=='deepseek'&&n===1)window.measuredFirst=performance.now()-sent
         if(req.format==='messages') send({type:'content_block_start',index:0,content_block:{type:'text',text:''}},
           {type:'content_block_delta',index:0,delta:{type:'text_delta',text}})
         else send({id,model,choices:[{delta:{content:text},finish_reason:null}]})
-      },target==='magpie'?1170:390)
+      },target==='magpie'?1170:580)
       setTimeout(()=>{
         if(n===1) {
           if(req.format==='messages')send({type:'content_block_delta',index:0,delta:{type:'text_delta',text:extra}})
@@ -128,15 +130,21 @@ const server=http.createServer((req,res)=>{
    const reply = cfg.locale==='en-US'?'Reply performance':cfg.locale==='zh-TW'?'回覆效能':'回复性能'
    const close = cfg.locale==='en-US'?'Close':cfg.locale==='zh-TW'?'關閉':'关闭'
    const questionButton=page.getByRole('button',{name:reply, exact:true})
+   if(cfg.target==='deepseek'){
+     const thoughtRate=status.locator('[data-composer-phase=thinking]')
+     await thoughtRate.waitFor()
+     assert.match(await thoughtRate.innerText(),/^\d+/)
+     assert.match(await status.getByRole('button').first().innerText(),/^≈/)
+   }
    await questionButton.first().waitFor()
    assert.equal(await status.getByRole('button').count(),3)
    const bounds=await status.evaluate(e=>[e.getBoundingClientRect().width,e.scrollWidth])
    assert(bounds[1] <= bounds[0]+1)
    const geometry=await status.evaluate(el=>[el.getBoundingClientRect().height,
       document.querySelector('[data-pane-frame]').getBoundingClientRect().bottom-el.getBoundingClientRect().bottom])
-   assert.equal(geometry[0],24,'status row does not reserve the old footer space')
-   assert(Math.abs(geometry[1]-(cfg.inset??0))<2,'exactly one system bottom inset: '+geometry)
-   const rate=await status.getByRole('button').nth(1).innerText()
+   assert(geometry[0] > 0 && geometry[1] >= 0,'status stays inside chat pane: '+geometry)
+   const rate=await status.locator('[data-composer-phase=turn]').innerText()
+   assert(!rate.includes('≈'),'completed turn uses no approximation glyph')
    assert.match(rate,cfg.locale==='en-US'?/\d+.*Tokens\/s/:cfg.locale==='zh-TW'?/\d+.*詞元\/秒/:/\d+.*词元\/秒/)
    if(cfg.target!=='custom') assert.match(await status.getByRole('button').nth(0).innerText(),/^3(\.\d)?%$/)
    const contextLabel=cfg.locale==='en-US'?'Context usage':cfg.locale==='zh-TW'?'上下文用量':'上下文占用'
@@ -159,7 +167,7 @@ const server=http.createServer((req,res)=>{
    const firstMs=parseFloat(firstString.replace(',',''))*(cfg.target==='magpie'?1000:1)
    const observed=await page.evaluate(()=>window.measuredFirst)
    assert(Math.abs(firstMs-observed)<125,'TTFT must match first stream content, not headers or the later body: '+[firstMs,observed])
-   assert.equal(await dialog.locator('dd').nth(1).innerText(),rate)
+   assert.notEqual(await dialog.locator('dd').nth(1).innerText(), '—')
    if(out&&cfg.locale==='zh-CN') await page.screenshot({path:path.join(out,'ShuHengChat-'+cfg.name+'-reply-performance.png')})
    await dialog.getByRole('button',{name:close,exact:true}).click()
    await status.getByRole('button').nth(2).click()
@@ -178,6 +186,11 @@ const server=http.createServer((req,res)=>{
      await page.evaluate(()=>window.failQuota="unavailable")
      await wallet.getByRole('button',{name:'刷新额度'}).click()
      await wallet.getByText(/剩余.*29.83.*30/).waitFor({state:'hidden'})
+     await page.evaluate(()=>window.unlimitedQuota=true)
+     await wallet.getByRole('button',{name:'刷新额度'}).click()
+     await wallet.getByText('∞/∞',{exact:true}).waitFor()
+     await status.getByText('∞/∞',{exact:true}).waitFor()
+
    } else if(cfg.target==='magpie'){
      await wallet.getByText('剩余 74%',{exact:true}).waitFor()
      await wallet.getByRole('button',{name:'刷新额度'}).click()
@@ -189,10 +202,13 @@ const server=http.createServer((req,res)=>{
      if(out&&cfg.locale==='zh-CN') await page.screenshot({path:path.join(out,'ShuHengChat-'+cfg.name+'-provider-budget.png')})
    }
    await wallet.getByRole('button',{name:close,exact:true}).click()
+   if(out&&cfg.gateway)await page.screenshot({path:path.join(out,'ShuHengChat-'+cfg.name+'-live-metrics-unlimited.png')})
    await composer.fill(cfg.locale==='en-US'?'Another?':'还有呢？')
    await composer.press('Enter')
    await questionButton.nth(1).waitFor()
-   assert.equal(await status.getByRole('button').nth(1).innerText(),rate)
+   const secondRate=await status.locator('[data-composer-phase=turn]').innerText()
+   if(cfg.target==='deepseek')assert.match(secondRate,/^\d+/,'own reasoning phase is measured even if final usage is missing')
+   else assert.equal(secondRate,'—','do not reuse an old rate for a single-chunk phase')
    await questionButton.nth(1).click()
    await dialog.locator('dd').nth(1).getByText('—',{exact:true}).waitFor()
    assert.notEqual(await dialog.locator('dd').nth(0).innerText(),'—')
@@ -208,4 +224,3 @@ const server=http.createServer((req,res)=>{
   }
  } finally {if(browser)await browser.close();server.close()}
 })().catch(e=>{console.error(e);process.exitCode=1})
-

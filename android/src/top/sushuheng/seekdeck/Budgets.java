@@ -62,6 +62,16 @@ final class Budgets {
                 {
                     JSONObject scoped=gatewayLimit(body,model);
                     if(scoped!=null)return scoped;
+                    // /me is bound to this credential; never fetch the global ledger.
+                    if(MagpieBilling.fullCallerCandidate(body)){
+                        Object own=fetch(route(c,"magpie/me"),key);
+                        if(!(own instanceof JSONObject) || !"unrestricted".equals(MagpieBilling.fallback(
+                              (JSONObject)own,body,"all",new JSONArray()).optString("reason")))
+                            return obj("kind",kind,"status","unavailable","reason","unavailable");
+                        JSONObject unlimited=result(kind,"gateway-key",new JSONArray(),new JSONArray());
+                        unlimited.put("unlimited",true);
+                        return unlimited;
+                    }
                     JSONArray issuer=body.optJSONArray("issuerLimits");
                     if((body.has("held")&&!Boolean.FALSE.equals(body.opt("held")))
                             || !(Boolean.FALSE.equals(body.opt("limited")) || onlyUnrelated(body,model))

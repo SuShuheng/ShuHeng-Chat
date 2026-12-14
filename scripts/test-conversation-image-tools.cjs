@@ -277,7 +277,7 @@ const server = http.createServer((req,res) => {
    const stages=await page.evaluate(i=>window.chat.slice(i),from)
    assert.equal(stages.length,2,'short repeat uses one planning request and one narration; no extra loop')
    assert.ok(stages[0].available&&stages[0].toolNames.includes('shuheng_web_search'))
-   assert.deepEqual(stages[1].toolNames,[])
+   assert.deepEqual(stages[1].toolNames,['shuheng_select_images'])
    assert.equal(await page.evaluate(()=>window.images.length),12)
    if(out&&(format==='responses'||format==='messages')){
      fs.mkdirSync(out,{recursive:true})
@@ -289,7 +289,8 @@ const server = http.createServer((req,res) => {
    final=page.locator('[data-model-reply]').last()
    await final.getByText('已生成 1 张图片。',{exact:true}).waitFor()
    await final.getByText('保留这段正文。',{exact:true}).waitFor()
-   await final.locator('[data-testid="code-artifact"][data-kind="html"]').waitFor()
+   await final.locator('.md-code-block').filter({hasText:'没有可用的图片生成工具'}).waitFor()
+   assert.equal(await final.locator('[data-testid="code-artifact"]').count(),0,'ordinary markup remains code')
    assert.equal(await final.getByText(/目前无法生成第二组图片/).count(),0)
    assert.equal(await page.evaluate(()=>window.images.length),13,'duplicate proposal did not generate or charge again')
    const guarded=await page.evaluate(i=>window.chat.slice(i),secondFrom)

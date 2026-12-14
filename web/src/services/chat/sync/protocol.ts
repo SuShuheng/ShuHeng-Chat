@@ -1,3 +1,4 @@
+import { decodeDeliveryRefs, decodeRenderTrace, decodeRevisions } from '../renderArtifacts.js'
 import type {SyncAsset} from '../db.js'
 import type {Message, Session} from '../types.js'
 import {normalizeSession,pathToMessage, getVisibleMessages} from '../branches.js'
@@ -60,8 +61,13 @@ export const parseRecord=(value:unknown,id:string):WireRecord=>{
         if(!f||!safeId(f.id)||typeof f.name!=='string'||!Number.isFinite(f.size)||typeof f.mimeType!=='string')throw Error('dav-format')
         referencedFiles.add(f.id)
       }
-    }else if(m.role!=='assistant'||!Array.isArray(m.blocks)||!['stopped','done','error'].includes(m.status))
-      throw Error('dav-format')
+    }else{
+      if(m.role!=='assistant'||!Array.isArray(m.blocks)||!['stopped','done','error'].includes(m.status) ||
+         (m.artifactTools!==undefined && m.artifactTools!==true) ||
+         (m.renderRevisions!==undefined && !decodeRevisions(m.renderRevisions)) ||
+         (m.renderTrace!==undefined && !decodeRenderTrace(m.renderTrace)) ||
+         (m.deliveryRefs!==undefined && !decodeDeliveryRefs(m.deliveryRefs))) throw Error('dav-format')
+    }
   }
   for(const [fid,asset] of Object.entries(w.files))if(!referencedFiles.has(fid)||!validAsset(asset))throw Error('dav-format')
   return w

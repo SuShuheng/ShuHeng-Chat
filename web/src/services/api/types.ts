@@ -222,7 +222,7 @@ export type ContentBlockDelta =
 
 /** 流式事件：SSE 的 event 名与 JSON 的 type 相同，以 message_stop 结束，不发送 [DONE] */
 export type MessageStreamEvent =
-  | { type:'tool_stream_progress'; hasToken:boolean }
+  | { type:'tool_stream_progress'; hasToken:boolean; argumentsDelta?:string }
   | { type:'response_summary'; summary?:string; active?:boolean }
   | {
       type: 'message_start'

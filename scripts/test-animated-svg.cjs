@@ -59,15 +59,23 @@ const server = http.createServer((req,res) => {
         const end=()=>{emit([{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'end_turn'}},
           {type:'message_stop'}]);window.seekDeckReceive({type:'end',id})}
         if(body.system?.startsWith('Produce a concise chat title')){setTimeout(()=>{start();delta('代码预览验证');end()},15);return true}
+        if(body.system?.includes('"tool":"shuheng_create_render"')){
+          setTimeout(()=>{start();delta('把三个星球放在平行的轨道上，用不同的颜色区分。');end()},15)
+          return true
+        }
+        if(!body.tools?.some(tool=>tool.name==='shuheng_create_render'))throw Error('render tool must be offered')
         window.bridgeRequests.push({id})
-        window.finishCode=()=>end()
-        window.appendCode=(text)=>delta(text)
-        setTimeout(()=>{start();delta('把三个星球放在平行的轨道上，用不同的颜色区分。\n\n');window.started++},15)
+        window.submitSVG=source=>{
+          window.seekDeckReceive({type:'response',id,status:200,contentType:'text/event-stream'})
+          emit([{type:'message_start',message:{id,model}},
+            {type:'content_block_start',index:0,content_block:{type:'tool_use',name:'shuheng_create_render',id:'fixture_svg_'+window.started,input:{kind:'svg',source}}},
+            {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}])
+          window.seekDeckReceive({type:'end',id})
+        }
+        window.started++
         return true
       }}}}
     },name)
-    const fence=String.fromCharCode(96).repeat(3)
-    const block=(kind,code)=>fence+kind+'\n'+code+'\n'+fence+'\n\n'
     const svg='<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160" onload="alert(1)">'+
       '<title>星球轨迹</title><defs><linearGradient id="sky"><stop stop-color="#111b45"/><stop offset="1" stop-color="#32235b"/></linearGradient></defs>'+
       '<rect width="320" height="160" fill="url(#sky)" rx="12"/><path d="M24 40 H296 M24 80 H296 M24 120 H296" stroke="#968bcf" opacity=".38"/>'+
@@ -85,7 +93,7 @@ const server = http.createServer((req,res) => {
     await composer.fill('用 SVG 做一个三颗星球沿轨道运行的动画。')
     await composer.press('Enter')
     await page.waitForFunction(()=>window.started===1)
-    await page.evaluate(text=>{window.appendCode(text);window.finishCode()},block('svg',svg))
+    await page.evaluate(source=>window.submitSVG(source),svg)
     const card=page.locator('[data-testid=code-artifact][data-kind=svg]').last()
     const img=card.getByRole('img',{name:'SVG 预览图'})
     await img.waitFor()
@@ -167,7 +175,7 @@ const server = http.createServer((req,res) => {
     await composer.fill('再给我一张静态 SVG。')
     await composer.press('Enter')
     await page.waitForFunction(()=>window.started===2)
-    await page.evaluate(text=>{window.appendCode(text);window.finishCode()},block('svg','<svg width="120" height="40"><rect width="120" height="40" fill="#e93"/></svg>'))
+    await page.evaluate(source=>window.submitSVG(source),'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40" fill="#e93"/></svg>')
     await page.waitForFunction(()=>document.querySelectorAll('[data-testid=code-artifact][data-kind=svg]').length===2)
     await img.waitFor()
     await menu()

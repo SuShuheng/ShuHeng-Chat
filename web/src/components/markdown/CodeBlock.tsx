@@ -11,9 +11,9 @@ import artifactStyles from '../code/CodeArtifacts.module.css'
 import styles from './CodeBlock.module.css'
 
 export const CodeBlock = memo(function CodeBlock({
-  code, infostring, loading=false, sealed=false, artifacts=false, live=false,
+  code, infostring, loading=false, sealed=false, artifacts=false, live=false, explicitArtifact, autoOpenKey,
 }:{
-  code:string;infostring:string;loading?:boolean;sealed?:boolean;artifacts?:boolean;live?:boolean
+  code:string;infostring:string;loading?:boolean;sealed?:boolean;artifacts?:boolean;live?:boolean;explicitArtifact?:CodeArtifact;autoOpenKey?:string
 }) {
   const t=useTranslate()
   const id='artifact-'+useId().replace(/[^a-zA-Z0-9._-]/g,'-')
@@ -25,15 +25,15 @@ export const CodeBlock = memo(function CodeBlock({
   const [showDiagram,setShowDiagram]=useState(true)
   const firstSeal=useRef(false)
   const fits=useMemo(()=>kind&&sealed&&codeBytes(code)<=MAX_CODE_BYTES&&!!code.trim(),[sealed,kind,code])
-  const artifact=useMemo<CodeArtifact|null>(()=>kind&&fits ? {kind,code,id,name:artifactTitle(kind,code)} : null,[kind,fits,code,id])
+  const artifact=useMemo<CodeArtifact|null>(()=>kind&&fits ? explicitArtifact??{kind,code,id,name:artifactTitle(kind,code)} : null,[kind,fits,code,id,explicitArtifact])
   const writing=Boolean(kind&&loading&&!sealed)
   const previewing=artifact&&(mode==='auto'||requested)&&!sourceOnly
   const raster=useRenderedSVG(code,Boolean(previewing&&kind==='svg'))
   useEffect(()=>{
     if(!sealed || firstSeal.current)return
     firstSeal.current=true
-    if(artifact?.kind==='html'&&live&&mode==='auto'&&autoOpen)openCodePreviewOnce(artifact)
-  },[sealed,artifact,live,mode,autoOpen])
+    if(artifact?.kind==='html'&&live&&mode==='auto'&&autoOpen)openCodePreviewOnce(artifact,autoOpenKey)
+  },[sealed,artifact,live,mode,autoOpen,autoOpenKey])
   const isMermaid = infostring.trim().toLowerCase() === 'mermaid'
   const rerender = useReducer((n: number) => n + 1, 0)[1]
   const lang = getHighlightLang(infostring)
@@ -61,7 +61,7 @@ export const CodeBlock = memo(function CodeBlock({
   if(kind){
     const name=artifact?.name??kind.toUpperCase()
     const imageReady=previewing&&kind==='svg'&&raster?.svg
-    return <div className={artifactStyles.card} data-testid="code-artifact" data-kind={kind} data-state={
+    return <div className={artifactStyles.card} data-testid="code-artifact" data-render-id={artifact?.renderRef?.id} data-render-revision={artifact?.renderRef?.revision} data-kind={kind} data-state={
       writing?'writing':previewing&&kind==='svg'&&!raster?'rendering':imageReady?'image':
       previewing&&kind==='html'?'ready':'source'}>
       <div className={artifactStyles.head}>

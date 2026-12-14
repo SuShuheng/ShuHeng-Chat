@@ -128,6 +128,14 @@ import Foundation
             precondition(result["hasMore"] as? Bool == true && result["nextOffset"] == nil)
             precondition(result["partial"] as? Bool == true)
         }
+        // Exact /limit proof is required before the composer requests /me.
+        assert(DeckMagpieBillingPayload.fullCallerCandidate(["limited":false,"full":true,"key":"credential-name"]))
+        assert(!DeckMagpieBillingPayload.fullCallerCandidate(["limited":false]))
+        assert(!DeckMagpieBillingPayload.fullCallerCandidate(["limited":0,"full":1]))
+        assert(!DeckMagpieBillingPayload.fullCallerCandidate(["limited":true,"full":true]))
+        assert(!DeckMagpieBillingPayload.fullCallerCandidate(["limited":false,"full":true,"heldTo":["models"]]))
+        assert(!DeckMagpieBillingPayload.fullCallerCandidate(["limited":false,"full":true,"issuerLimits":[]]))
+        assert(!DeckMagpieBillingPayload.fullCallerCandidate(["limited":false,"full":true,"expiresAt":"2027-01-01"]))
         print("PASS iOS Magpie billing payload: scope, issuer exclusion, redaction, ownership, cache/cost, bounded snapshots")
     }
 }

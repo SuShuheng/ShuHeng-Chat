@@ -40,6 +40,20 @@ enum DeckProviderBudget {
             let limit = try await fetch(limitURL, key: key, timeout: 8, operation: .magpieKeyLimit, using: session)
             if limit.code == 200, let body = limit.content as? JSON {
                 if let result = DeckBudgetPayload.magpieKeyLimit(body, modelID: modelID) { return result }
+                // The same credential-scoped proof used by billing. Never
+                // infer infinity from a missing quota or query a global ledger.
+                typealias Billing = DeckMagpieBillingPayload
+                if Billing.fullCallerCandidate(body) {
+                    guard let ownURL = connection.endpoint("magpie/me") else {
+                        return state(kind, "unavailable", reason: "unavailable")
+                    }
+                    let own = try await fetch(ownURL, key: key, timeout: 8, operation: .magpieKeyLimit, using: session)
+                    guard own.code == 200, let proof = own.content as? JSON,
+                          Billing.fallback(proof, limit: body, period: "all", quotas: [])["reason"] as? String == "unrestricted"
+                    else { return state(kind, "unavailable", reason: billingReason(own.code)) }
+                    return ["kind": kind, "status": "available", "scope": "gateway-key", "unlimited": true,
+                            "checkedAt": Date().timeIntervalSince1970 * 1000]
+                }
                 guard DeckBudgetPayload.canShowUpstream(body, modelID: modelID) else {
                     return state(kind, "unavailable", reason: "unavailable")
                 }

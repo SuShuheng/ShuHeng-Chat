@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useCallback, useRef, useState } from 'react'
 import type { Session } from '../../services/chat/types.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
+import { useComposerMetrics } from '../../services/chat/composerMetrics.js'
 import { contextUsageForMessages } from '../../services/chat/contextUsage.js'
 import { averageReplyPerformance } from '../../services/chat/performance.js'
 import { getCatalogModel, useModelCatalog } from '../../services/models/catalog.js'
@@ -92,12 +93,20 @@ export const ChatStatus = ({ session, streaming = false }: { session?: Session, 
   const connection = catalog.connections.find(c => c.id === binding?.connectionId)
   const contextLimit = binding && (getCatalogModel(catalog, binding)?.contextLimit ?? binding.contextLimit)
   const messages = useMemo(() => session ? getVisibleMessages(session) : [], [session])
-  const { total: contextTokens, cache: contextCache } = useMemo(() => contextUsageForMessages(messages), [messages])
+  const { total: reportedContext, cache: contextCache } = useMemo(() => contextUsageForMessages(messages), [messages])
+  const sample = useComposerMetrics(session?.id)
+  const active = sample && messages.at(-1)?.id===sample.replyId ? sample : undefined
+  const contextTokens=active?.context??reportedContext
+  const estimated=active?.context!==undefined && active.estimated
   const contextCount = useMemo(() => new Intl.NumberFormat(locale), [locale])
   const average = useMemo(() => averageReplyPerformance(messages), [messages]).decodeTokensPerSecond
   const ratio = contextLimit && contextTokens !== undefined ? contextTokens / contextLimit : undefined
-  const contextValue = contextLabel(locale, ratio)
-  const rateValue = speedLabel(locale, average)
+  const contextValue = (estimated?'≈':'')+(ratio===undefined&&contextTokens!==undefined
+    ? contextCount.format(contextTokens)+' '+t.tokens : contextLabel(locale, ratio))
+  const stage=active?.latest
+  const rateValue = active?.settled ? speedLabel(locale,active.turnRate) :
+    stage ? speedLabel(locale,stage.rate) : speedLabel(locale,average)
+  const stageLabel=active?.settled?t.turnAverage:stage?t[stage.phase]:t.average
   const budgetSupported = connection?.kind === 'official' || connection?.kind === 'magpie'
   const identity = JSON.stringify([connection?.id, binding?.modelId, connection?.base, epoch])
   const budget = useBudget(connection?.id, binding?.modelId, identity, !!(budgetSupported && connection?.hasKey))
@@ -112,6 +121,7 @@ export const ChatStatus = ({ session, streaming = false }: { session?: Session, 
   const balances = budget.data?.balances ?? []
   const quotas = budget.data?.quotas ?? []
   const gateway = budget.data?.scope === 'gateway-key'
+  const unlimited = isMagpie && gateway && budget.data?.status==='available' && budget.data.unlimited===true && !budget.data.stale
   const budgetTitle = gateway ? gatewayLabel[locale] : quotas.length && balances.length ? t.budget : balances.length || connection?.kind === 'official'
     ? t.balance : isMagpie ? t.quota : t.budget
   const amount = (row: ProviderQuota, n?: number) => n === undefined ? '—'
@@ -128,7 +138,7 @@ export const ChatStatus = ({ session, streaming = false }: { session?: Session, 
     const rows = quotas.filter(row => row.unit === unit).sort((a,b) => (a.remaining ?? Number.MAX_VALUE) - (b.remaining ?? Number.MAX_VALUE))
     return rows.slice(0, 1)
   }) : quotas.slice(0, 2)
-  const budgetValue = balances.length ? balances.map(row => currencyLabel(locale, row.currency, row.total)).slice(0, 2).join(' · ')
+  const budgetValue = unlimited ? '∞/∞' : balances.length ? balances.map(row => currencyLabel(locale, row.currency, row.total)).slice(0, 2).join(' · ')
     : quotas.length ? primaryQuotas.map(row => `${periodName(locale, row)} ${quotaValue(row)}`).join(' · ') : '—'
   const checked = dateLabel(locale, budget.data?.stale ? budget.data.reportedAt ?? budget.data.checkedAt : budget.data?.checkedAt)
   const providerLabel = connection?.label ?? binding?.providerLabel
@@ -139,18 +149,18 @@ export const ChatStatus = ({ session, streaming = false }: { session?: Session, 
         aria-label={`${t.context}: ${contextValue}`} aria-haspopup="dialog" onClick={() => setDetail('context')}>
         <ContextRing ratio={ratio} /><span>{contextValue}</span>
       </button>
-      <button type="button" className={styles.metric} aria-label={`${t.average}: ${rateValue}`}
-        aria-haspopup="dialog" onClick={() => setDetail('speed')}><SpeedGlyph /><span>{rateValue}</span></button>
+      <button type="button" className={styles.metric} aria-label={`${stageLabel}: ${rateValue}`}
+        data-composer-phase={active?.settled?'turn':stage?.phase} aria-haspopup="dialog" onClick={() => setDetail('speed')}><SpeedGlyph /><span>{rateValue}</span></button>
       <button type="button" className={styles.metric} aria-label={`${budgetTitle}: ${budgetValue}`}
         aria-haspopup="dialog" onClick={() => setDetail('budget')}><WalletGlyph /><span>{budgetValue}</span></button>
     </div>
     {detail === 'context' && <Modal title={t.context} className={styles.panel} closable onClose={close}>
       <dl><div className={styles.line}><dt>{t.context}</dt><dd className={styles.value}>{contextValue}</dd></div>
-        {contextLimit !== undefined && contextTokens !== undefined && <div className={styles.line}><dt>{t.tokens}</dt>
-          <dd>{contextCount.format(contextTokens)} / {contextCount.format(contextLimit)}</dd></div>}
+        {contextTokens !== undefined && <div className={styles.line}><dt>{t.tokens}</dt>
+          <dd>{estimated?'≈':''}{contextCount.format(contextTokens)}{contextLimit!==undefined?' / '+contextCount.format(contextLimit):''}</dd></div>}
       </dl>
       <p className={styles.caption}>{t.contextHelp}</p>
-      {ratio === undefined && <p className={styles.caption}>{t.noData}</p>}
+      {contextTokens === undefined && <p className={styles.caption}>{t.noData}</p>}
       <dl className={styles.cacheMetrics} aria-label={t.cacheDetail} data-context-cache>
         <div className={styles.line}><dt>{t.cacheHit}</dt><dd>{contextCache ? contextCount.format(contextCache.hit) : '—'}</dd></div>
         <div className={styles.line}><dt>{t.cacheMiss}</dt><dd>{contextCache ? contextCount.format(contextCache.miss) : '—'}</dd></div>
@@ -158,10 +168,16 @@ export const ChatStatus = ({ session, streaming = false }: { session?: Session, 
       </dl>
       <p className={styles.caption}>{contextCache ? t.cacheHelp : t.cacheUnavailable}</p>
     </Modal>}
-    {detail === 'speed' && <Modal title={t.average} className={styles.panel} closable onClose={close}>
-      <dl><div className={styles.line}><dt>{t.average}</dt><dd className={styles.value}>{rateValue}</dd></div></dl>
-      <p className={styles.caption}>{t.averageHelp}</p>
-      {average === undefined && <p className={styles.caption}>{t.noData}</p>}
+    {detail === 'speed' && <Modal title={t.speed} className={styles.panel} closable onClose={close}>
+      <dl>
+        {active&&(['thinking','tool','body'] as const).map(phase=><div className={styles.line} key={phase}>
+          <dt>{t[phase]}</dt><dd className={styles.value}>{speedLabel(locale,active.rates[phase])}</dd>
+        </div>)}
+        {active?.settled&&<div className={styles.line}><dt>{t.turnAverage}</dt><dd className={styles.value}>{rateValue}</dd></div>}
+        <div className={styles.line}><dt>{t.average}</dt><dd className={styles.value}>{speedLabel(locale,average)}</dd></div>
+      </dl>
+      <p className={styles.caption}>{active?t.phaseHelp:t.averageHelp}</p>
+      {!active && average === undefined && <p className={styles.caption}>{t.noData}</p>}
     </Modal>}
     {detail === 'budget' && <Modal title={providerLabel && !gateway ? `${providerLabel} · ${budgetTitle}` : budgetTitle} className={styles.panel} closable onClose={close}>
       {balances.length > 0 && <dl>{balances.map(row => <div className={styles.line} key={row.currency}>
@@ -173,7 +189,8 @@ export const ChatStatus = ({ session, streaming = false }: { session?: Session, 
         <dt>{periodName(locale, row)}</dt><dd><strong className={styles.value}>{t.remaining} {quotaValue(row)}</strong>
           {dateLabel(locale, row.resetAt) && <div>{t.reset} {dateLabel(locale, row.resetAt)}</div>}</dd>
       </div>)}</dl>}
-      {!balances.length && !quotas.length && <p className={styles.caption}>{
+      {unlimited&&<dl><div className={styles.line}><dt>{t.remaining}</dt><dd className={styles.value}>∞/∞</dd></div></dl>}
+      {!unlimited && !balances.length && !quotas.length && <p className={styles.caption}>{
         !budgetSupported || budget.data?.status === 'unsupported' ? t.unsupported :
           !connection?.hasKey || budget.data?.reason === 'no-key' ? t.noKey :
             budget.checking ? t.loading : t.unavailable

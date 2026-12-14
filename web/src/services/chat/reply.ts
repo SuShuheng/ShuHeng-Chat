@@ -1,3 +1,4 @@
+import { deliveredRenderHistory, visibleRenders } from './renderArtifacts.js'
 import { cleanResponseSummary } from '../api/responseSummary.js'
 import { processSeconds } from './processDuration.js'
 import { allGeneratedImages } from './imageJobs.js'
@@ -229,7 +230,7 @@ const isUsableReply = (message: Message): message is AssistantMessage =>
   (message.status === 'done' || message.status === 'stopped') &&
   message.stopReason !== 'refusal' &&
   !message.blocks.some((block) => block.type === 'text' && block.isTemplate) &&
-  (getReplyText(message) !== '' || allGeneratedImages(message).length>0)
+  (getReplyText(message) !== '' || allGeneratedImages(message).length>0 || message.deliveryRefs?.some(ref=>ref.kind==='render')===true)
 
 /** 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用 */
 const toUserParam = ({ content, files }: UserMessage, images?: VisionInputs, budget = {remaining: 120_000}): MessageParam => {
@@ -365,6 +366,7 @@ export const toRequestMessages = (
   // The current round has its own document budget. Prior rounds share a second one
   // with priority assigned to recent attachments, while ordinary chat keeps chronological order.
   const rounds = getContextRounds(history)
+  const renderIndex=visibleRenders(history)
   const historicalBudget = {remaining: 120_000}
   const docBudgets = new Map<string,{remaining:number}>()
   for (const [user] of [...rounds].reverse()) {
@@ -380,7 +382,8 @@ export const toRequestMessages = (
     const legacyInput = images?.get(legacyImageInputKey(reply.id))
     const hasInput = user.content || user.files.some(file=>file.documentMarkdown) || Boolean(legacyInput?.length) ||
       (images?.size ? user.files.some(file=>images.has(file.id)) : false) || toFileBlocks(user.files).length > 0
-    if (!hasInput && !outputs.length) continue
+    const renderHistory=deliveredRenderHistory(reply,renderIndex)
+    if (!hasInput && !outputs.length && !renderHistory) continue
     appendReminder(reply.latestReminder)
     let input = toUserParam(user, images, docBudgets.get(user.id))
     if (input.role === 'user') {
@@ -391,9 +394,12 @@ export const toRequestMessages = (
         input = {...input,content:[...parts,{type:'text',text:'Original reference used in this historical image-tool turn:'},...legacyInput]}
       } else if (outputs.length && !hasInput) {
         input = {...input,content:'[Previous image-tool request]'}
+      } else if (renderHistory && !hasInput) {
+        input = {...input,content:'[Previous render-card request]'}
       }
     }
     const answer = toAssistantParam(reply)
+    if(renderHistory)answer.content.push({type:'text',text:renderHistory})
     const included = outputs.flatMap((_,i) => {
       const pixels = images?.get(imageOutputKey(reply.id,i))
       return pixels?.length ? [{i,pixels}] : []

@@ -2,7 +2,7 @@ import { useSettings } from '../../services/settings.js'
 import { useModelCatalog } from '../../services/models/catalog.js'
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useMemo, type CSSProperties } from 'react'
+import { memo, useEffect, useMemo, useRef, type CSSProperties } from 'react'
 import { IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
 import { describeReply } from '../../services/chat/describe.js'
 import { allowedReplyAction, regenerateReply, useChatStore } from '../../services/chat/store.js'
@@ -16,7 +16,10 @@ import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
 import { ReplyActions } from './ReplyActions.js'
-import { deliveredImageSlots, TurnTrace } from './TurnTrace.js'
+import { artifactTitle } from '../../services/chat/codePreview.js'
+import type { RenderRevision } from '../../services/chat/renderArtifacts.js'
+import { CodeBlock } from '../markdown/CodeBlock.js'
+import { deliveredImageSlots, OrderedImageDelivery, TurnTrace } from './TurnTrace.js'
 import { useReplyView } from './useReplyView.js'
 import {
   BranchSwitcher,
@@ -31,6 +34,7 @@ const TOP_UP_URL = 'https://platform.deepseek.com/top_up'
 export const AssistantMessage = memo(function AssistantMessage({
   sessionId,
   message: storedMessage,
+  renders,
   streaming,
   busy,
   versions,
@@ -38,6 +42,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 }: {
   sessionId: string
   message: AssistantMessageType
+  renders?:ReadonlyMap<string,RenderRevision>
   isLast: boolean
   streaming: boolean
   busy: boolean
@@ -58,11 +63,15 @@ export const AssistantMessage = memo(function AssistantMessage({
   const recoveryAction=useModelCatalog(()=>allowedReplyAction(sessionId,message))
   const answer = refused ? null : view.answer
   const billingAnswer = message.billingReview === true || message.billing?.some(call => call.purpose === 'prompt-assistance')
-  const slots = !refused && imageJob ? deliveredImageSlots({message,streaming,sessionId,busy,locale}) : undefined
+  const wasStreaming=useRef(streaming)
+  useEffect(()=>{if(streaming)wasStreaming.current=true},[streaming])
+  const ordered=message.deliveryRefs
+  const slots = ordered ? {'[shuheng:generated-images]':null,'[shuheng:edited-images]':null} :
+    !refused && imageJob ? deliveredImageSlots({message,streaming,sessionId,busy,locale}) : undefined
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)
     .join('\n\n')
-  const waiting = streaming && !imageJob && !answer && !message.responseSummary &&
+  const waiting = streaming && !imageJob && !answer && !message.responseSummary && !message.renderTrace?.length &&
     !message.blocks.some(block => block.type === 'server_tool_use' ||
       (block.type === 'text' && !!block.text.trim()) ||
       (block.type === 'thinking' && (!message.responses || block.responsePlainThinking) && !!block.thinking.trim()))
@@ -84,7 +93,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           loading={streaming}
           cacheKey={message.id}
           disableLink={billingAnswer===true}
-          allowCodePreview={billingAnswer===true || undefined}
+          allowCodePreview={billingAnswer===true || (message.artifactTools ? false : undefined)}
           sources={view.sources}
         />
       ) : null}
@@ -93,7 +102,20 @@ export const AssistantMessage = memo(function AssistantMessage({
           ? (locale==='en-US'?'Preparing the reply…':locale==='zh-TW'?'正在撰寫回覆…':'正在撰写回复…')
           : (locale==='en-US'?'The image is available, but the chat reply did not finish.':locale==='zh-TW'?'圖片已返回，但對話模型未完成正文回覆。':'图片已返回，但对话模型未完成正文回复。')}
       </div> : null}
-      {!answer && slots ? Object.entries(slots).map(([key,value])=><div key={key}>{value}</div>) : null}
+      {!answer && slots && !ordered ? Object.entries(slots).map(([key,value])=><div key={key}>{value}</div>) : null}
+      {!refused && !streaming && ordered?.length ? <div data-ordered-delivery>{ordered.map((ref,index)=>{
+        if(ref.kind!=='render')return <OrderedImageDelivery key={index} ids={ref.kind==='image'?[ref.id]:ref.ids}
+          message={message} sessionId={sessionId} busy={busy}/>
+        const render=renders?.get(ref.id)
+        if(!render)return null
+        const fresh=wasStreaming.current && message.status==='done' &&
+          message.renderRevisions?.some(item=>item.id===render.id&&item.revision===render.revision)
+        return <CodeBlock key={ref.id} code={render.source} infostring={render.kind} sealed artifacts live={Boolean(fresh)}
+          autoOpenKey={fresh ? message.id+':'+ref.id+':'+render.revision : undefined} explicitArtifact={{
+          id:render.id,kind:render.kind,code:render.source,name:render.title??artifactTitle(render.kind,render.source),
+          renderRef:{id:render.id,sessionId,revision:render.revision},
+        }}/>
+      })}</div> : null}
       {waiting && !billingAnswer && <div className="work-connecting" role="status" data-turn-connecting>
         <WorkOrb mode="connecting" /><span>{connecting}</span>
       </div>}

@@ -10,6 +10,7 @@ import { selectMessageVersion } from '../../services/chat/store.js'
 import type { Session } from '../../services/chat/types.js'
 import { finishBranchJump, useBranchJump } from '../details/detailsState.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
+import { visibleRenders } from '../../services/chat/renderArtifacts.js'
 import { AssistantMessage } from './AssistantMessage.js'
 import { ScrollToBottomContext } from './scrollContext.js'
 import { UserMessage } from './UserMessage.js'
@@ -50,7 +51,8 @@ export const MessageList = ({
   const stickyRef = useRef(true)
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
-  const messages = getVisibleMessages(session)
+  const messages = useMemo(()=>getVisibleMessages(session),[session])
+  const renders=useMemo(()=>visibleRenders(messages),[messages])
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
   )
@@ -181,6 +183,7 @@ export const MessageList = ({
                 />
               ) : (
                 <AssistantMessage
+                  renders={message.deliveryRefs?.some(ref=>ref.kind==='render') ? renders : undefined}
                   key={message.id}
                   sessionId={session.id}
                   message={message}

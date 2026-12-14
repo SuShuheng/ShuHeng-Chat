@@ -245,7 +245,8 @@ const server=http.createServer((req,res)=>{
           if(publicSummary){
             await page.evaluate(()=>window.endBatchedFixture())
             await prose.getByText(early,{exact:true}).waitFor()
-            await prose.locator('[data-testid=code-artifact][data-kind=html]:not([data-state=writing])').waitFor()
+            await prose.locator('.md-code-block').first().waitFor()
+            assert.equal(await prose.locator('[data-testid=code-artifact]').count(),0)
             assert.equal((await prose.innerText()).includes('```html'),false)
           } else {
             await page.evaluate(()=>window.endFixture())
@@ -280,7 +281,8 @@ const server=http.createServer((req,res)=>{
           await screenshot('magpie-early-prose')
           await page.evaluate(()=>window.endBatchedFixture())
           await prose.getByText(early,{exact:true}).waitFor()
-          await prose.locator('[data-testid=code-artifact][data-kind=html]:not([data-state=writing])').waitFor()
+          await prose.locator('.md-code-block').first().waitFor()
+            assert.equal(await prose.locator('[data-testid=code-artifact]').count(),0)
           assert.equal((await prose.innerText()).includes('```html'),false)
           await screenshot('batch-boundary')
           assert.equal(await header.count(),0)

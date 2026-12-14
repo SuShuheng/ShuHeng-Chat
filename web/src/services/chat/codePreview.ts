@@ -1,7 +1,7 @@
 import {create} from 'zustand'
 import {diagnosticFeature} from '../diagnosticActions.js'
 
-export type CodeArtifact = {id:string;kind:'html'|'svg';code:string;name:string}
+export type CodeArtifact = {id:string;kind:'html'|'svg';code:string;name:string;renderRef?:{id:string;sessionId:string;revision:number}}
 type CodePane = 'tree'|'preview'
 type CodeView = 'render'|'source'
 export const useCodePreview = create<{
@@ -38,9 +38,9 @@ export const artifactTitle=(kind:CodeArtifact['kind'],source:string)=>{
 }
 
 const openedAutomatically=new Set<string>()
-export const openCodePreviewOnce=(artifact:CodeArtifact)=>{
-  if(openedAutomatically.has(artifact.id))return
+export const openCodePreviewOnce=(artifact:CodeArtifact,onceKey=artifact.id)=>{
+  if(openedAutomatically.has(onceKey))return
   if(openedAutomatically.size>=512)openedAutomatically.delete(openedAutomatically.values().next().value!)
-  openedAutomatically.add(artifact.id)
+  openedAutomatically.add(onceKey)
   openCodePreview(artifact)
 }

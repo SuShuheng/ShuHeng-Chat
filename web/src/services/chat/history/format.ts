@@ -1,3 +1,4 @@
+import type { DeliveryRef, RenderRevision, RenderTrace } from '../renderArtifacts.js'
 import type { ImageJob } from '../imageJobs.js'
 /**
  * 历史会话导出产物（deepseek_data-*.zip）的类型定义。
@@ -66,6 +67,10 @@ export type ChatMessage = {
   shuheng_image_job?: ImageJob
   shuheng_earlier_image_jobs?: ImageJob[]
   shuheng_selected_image_indices?: number[]
+  shuheng_artifact_tools?: true
+  shuheng_render_revisions?: RenderRevision[]
+  shuheng_render_trace?: RenderTrace[]
+  shuheng_delivery_refs?: DeliveryRef[]
   shuheng_billing_review?: true
   shuheng_responses?: true
   shuheng_response_summary?: string

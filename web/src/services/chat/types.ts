@@ -1,3 +1,4 @@
+import type { DeliveryRef, RenderRevision, RenderTrace } from './renderArtifacts.js'
 import type { ImageJob } from './imageJobs.js'
 import type { ModelBinding } from '../models/catalog.js'
 import type { BillingCall } from './billing.js'
@@ -128,6 +129,11 @@ export type AssistantMessage = MessageBranch & {
   earlierImageJobs?: ImageJob[]
   /** In order of presentation, zero-based over all returned images. */
   selectedImageIndices?: number[]
+  /** New replies use explicit HTML/SVG artifacts; older inline previews remain unchanged. */
+  artifactTools?: true
+  renderRevisions?: RenderRevision[]
+  renderTrace?: RenderTrace[]
+  deliveryRefs?: DeliveryRef[]
   imageSelectionByModel?: boolean
   /** Post-tool text is a separate call to the same conversation model. */
   imageSummary?: 'pending' | 'unavailable'

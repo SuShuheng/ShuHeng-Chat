@@ -23,7 +23,7 @@ const server = http.createServer((req,res) => {
  try{
   for(const fixture of [
    {device:'iPhone',provider:'deepseek',format:'messages',w:390,h:844,limit:3},
-   {device:'iPad',provider:'magpie',format:'completions',w:1024,h:768,limit:2},
+   {device:'iPad',provider:'magpie',format:'completions',w:1024,h:768,limit:2,metrics:true},
    {device:'iPad',provider:'custom',format:'responses',w:1024,h:768,limit:3},
    {device:'iPhone',provider:'magpie',format:'completions',w:390,h:844,limit:30,parallel:true},
    {device:'iPad',provider:'custom',format:'responses',w:1024,h:768,limit:30,publicPrompt:true},
@@ -44,7 +44,7 @@ const server = http.createServer((req,res) => {
     localStorage.setItem('chat-demo:locale','zh-CN')
     const model=cfg.provider==='deepseek'?'deepseek-flash':'fixture/model'
     const binding={connectionId:cfg.provider,modelId:model}
-    localStorage.setItem('chat-demo:model-catalog-v1',JSON.stringify({defaultRef:binding,favorites:[binding],directory:{[cfg.provider]:[{id:model,efforts:['low']}]},manual:{},efforts:{}}))
+    localStorage.setItem('chat-demo:model-catalog-v1',JSON.stringify({defaultRef:binding,favorites:[binding],directory:{[cfg.provider]:[{id:model,efforts:['low'],contextLimit:10000}]},manual:{},efforts:{}}))
     window.searchCalls=[];window.modelCalls=[];window.imageCalls=[]
     const emit=(req,payload,isStream=true)=>{
       const json=isStream?payload.map(x=>'data: '+(x==='[DONE]'?x:JSON.stringify(x))+'\n\n').join(''):JSON.stringify(payload)
@@ -74,7 +74,10 @@ const server = http.createServer((req,res) => {
      if(['magpieSearch','deepSeekSearch'].includes(req.purpose)){
       const n=window.searchCalls.push({purpose:req.purpose,question:body.question})
       const url='https://example.com/result-'+n
-      if(req.purpose==='magpieSearch')emit(req,[{jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:'1. 资料 '+n+' — '+url+'\n单次独立检索结果'}]}}])
+      if(req.purpose==='magpieSearch'){
+       const run=()=>emit(req,[{jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:'1. 资料 '+n+' — '+url+'\n单次独立检索结果'}]}}])
+       if(cfg.metrics&&n===1)setTimeout(run,1400);else run()
+      }
       else emit(req,{type:'message',model:'deepseek-flash',content:[
         {type:'server_tool_use',name:'deepseek_web_search',input:{action:'search',queries:[body.question]}},
         {type:'web_search_tool_result',content:[{type:'web_search_result',url,title:'资料 '+n,snippet:'单次独立检索结果'}]},
@@ -94,6 +97,21 @@ const server = http.createServer((req,res) => {
        return true
      }
      const wants=names.includes(tool)&&!JSON.stringify(body).includes('无需搜索，只回复我收到。')
+     if(cfg.metrics&&n===1&&wants){
+      const raw=JSON.stringify(args)
+      const send=part=>window.seekDeckReceive({id:req.id,type:'data',data:btoa(String.fromCharCode(...new TextEncoder().encode(part)))})
+      const chunk=(args,finish_reason=null)=>'data: '+JSON.stringify({model,choices:[{delta:{tool_calls:[{index:0,id:'call_'+n,
+        function:{...(!finish_reason&&{name:tool}),arguments:args}}]},finish_reason}]})+'\n\n'
+      setTimeout(()=>{
+       window.seekDeckReceive({id:req.id,type:'response',status:200,contentType:'text/event-stream'})
+       send(chunk(raw.slice(0,9)))
+      },25)
+      setTimeout(()=>{
+       send(chunk(raw.slice(9),'tool_calls')+'data: [DONE]\n\n')
+       window.seekDeckReceive({id:req.id,type:'end'})
+      },330)
+      return true
+     }
      if(req.format==='messages')emit(req,[{type:'message_start',message:{id:req.id,model}},
       {type:'content_block_start',index:0,content_block:wants?{type:'tool_use',name:tool,id:'call_'+n,input:args}:{type:'text',text:'循环完成。'}},
       {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:wants?'tool_use':'end_turn'}},{type:'message_stop'}])
@@ -119,6 +137,21 @@ const server = http.createServer((req,res) => {
    const input=page.locator('textarea:visible').first()
    await input.fill(fixture.image?fixture.imagePrompt:'帮我查证绿色通勤的公开资料。')
    await input.press('Enter')
+   if(fixture.metrics){
+    const bar=page.locator('[data-chat-status]:visible')
+    const tools=bar.locator('[data-composer-phase=tool]')
+    await tools.waitFor()
+    assert.match(await tools.innerText(),/^\d+/)
+    await bar.getByRole('button').first().click()
+    const context=page.getByRole('dialog',{name:'上下文占用'})
+    const total=context.locator('dd').nth(1)
+    await total.waitFor()
+    const before=await total.innerText()
+    await page.waitForFunction(({before})=>document.querySelector('[role=dialog] dl dd:nth-child(2)')&&
+      [...document.querySelectorAll('[role=dialog] dl dd')].at(1)?.textContent!==before,{before},{timeout:12000})
+    if(out)await page.screenshot({path:path.join(out,'iPad-tool-context-update.png')})
+    await context.getByRole('button',{name:'关闭',exact:true}).click()
+   }
    await page.getByText('循环完成。',{exact:true}).waitFor()
    const counts=await page.evaluate(()=>({search:window.searchCalls,models:window.modelCalls,images:window.imageCalls.length}))
    if(fixture.image){
@@ -142,7 +175,9 @@ const server = http.createServer((req,res) => {
      assert.equal(counts.images,0)
      assert(JSON.stringify(counts.models.at(-1)).includes('https://example.com/result-'+searchCount))
    }
-   assert((counts.models.at(-1).tools??[]).every(t=>fixture.image&&['shuheng_select_images','shuheng_get_system_prompt'].includes(t.name??t.function?.name)))
+   const remaining=counts.models.at(-1).tools??[]
+   const harmless=['shuheng_select_images','shuheng_get_system_prompt','shuheng_create_render','shuheng_update_render','shuheng_check_render','shuheng_read_render']
+   assert(remaining.every(t=>fixture.image&&harmless.includes(t.name??t.function?.name)))
    if(fixture.imageCount===2)assert((counts.models.at(-1).tools??[]).some(t=>(t.name??t.function?.name)==='shuheng_select_images'))
    assert.equal((counts.models[0].tools??[]).length>0,true)
    assert(!JSON.stringify(counts.models[0]).includes('Web search references'))

@@ -11,6 +11,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -95,6 +96,15 @@ final class MagpieBilling {
     // Unrestricted callers would receive the server's ledger. /me returns
     // only fixed windows and no caller ID: never request a cross-key ledger.
     // No budget does not imply no scope: a model/account hold is sufficient.
+    static boolean fullCallerCandidate(JSONObject limit) {
+        if (!Boolean.FALSE.equals(limit.opt("limited")) || !Boolean.TRUE.equals(limit.opt("full"))) return false;
+        for (Iterator<String> keys=limit.keys(); keys.hasNext();) {
+            String field=keys.next();
+            if (!"limited".equals(field)&&!"full".equals(field)&&!"key".equals(field)) return false;
+        }
+        return true;
+    }
+
     static JSONObject fallback(JSONObject proof, JSONObject limit, String period, JSONArray quotas) throws Exception {
         JSONObject own = summary(proof, period, quotas);
         if (!"all".equals(period) || !reviewedGateway(proof)
@@ -104,8 +114,8 @@ final class MagpieBilling {
         JSONObject usage = proof.getJSONObject("usage");
         // fullCaller is explicit on /magpie/limit. Reject contradictory
         // restrictions (including inherited caps and expiry), never infer it.
-        boolean full = Boolean.TRUE.equals(limit.opt("full")) && Boolean.FALSE.equals(proof.opt("readOnly"))
-            && limit.length() == (limit.has("key") ? 3 : 2) && quotas.length() == 0;
+        boolean full = fullCallerCandidate(limit) && Boolean.FALSE.equals(proof.opt("readOnly"))
+            && quotas.length() == 0;
         // A valid own-key aggregate still isn't a request ledger.
         if (usage.has(period)) return full && "available".equals(own.optString("status"))
             ? unavailable("unrestricted", quotas) : own;

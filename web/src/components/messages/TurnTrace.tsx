@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { useSettings } from '../../services/settings.js'
 import type { ServerToolUseBlock, WebFetchToolResultBlock, WebSearchToolResultBlock } from '../../services/api/types.js'
 import { imageBatches, type ImageJob } from '../../services/chat/imageJobs.js'
+import { CHECK_RENDER_TOOL, CREATE_RENDER_TOOL, READ_RENDER_TOOL, UPDATE_RENDER_TOOL, type RenderTrace } from '../../services/chat/renderArtifacts.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
 import type { ReplyView, ThinkingStep } from '../../services/chat/view.js'
 import { IconBrowseOutline16, IconCheckOutline16, IconChevronRightOutline14, IconEditOutline16, IconLinkOutline16, IconSearchOutline16 } from '../base/icons.js'
@@ -14,6 +15,7 @@ type Line =
   | {key:string;kind:'think';step:ThinkingStep}
   | {key:string;kind:'web';call:ServerToolUseBlock;answer?:ToolOutput}
   | {key:string;kind:'image';job:ImageJob;ids:number[]}
+  | {key:string;kind:'render';trace:RenderTrace}
 const labels = {
   'zh-CN': {search:'网络搜索',open:'打开网页',find:'页内查找',read:'读取链接',generation:'生成图片',edit:'编辑图片',liveSearch:'正在搜索网页',liveBrowse:'正在浏览网页',liveGenerate:'正在生成图像',liveEdit:'正在编辑图像',
     selection:'选择交付图片',group:'已调用工具',runningGroup:'正在调用工具',times:'次',input:'输入',output:'输出',busy:'进行中',done:'完成',failed:'失败',unknown:'未确认',empty:'暂无输出',images:'张图片'},
@@ -34,6 +36,9 @@ function timeline(message:AssistantMessage,waiting:boolean):Line[] {
   for(const b of message.blocks)if(b.type==='web_fetch_tool_result'||b.type==='web_search_tool_result')output.set(b.tool_use_id,b)
   let order=0
   const putImages=(at:number)=>{
+    message.renderTrace?.forEach((trace,i)=>{
+      if(trace.order===at)entries.push({key:'render-'+i,kind:'render',trace})
+    })
     jobs.forEach(({job,ids},i)=>{
       if(job.traceOrder===at)entries.push({key:'image-'+i,kind:'image',job,ids})
     })
@@ -70,12 +75,13 @@ function ToolIcon({name}:{name:ToolIconName}) {
 }
 
 function displayToolValue(value:unknown) {
-  const brief=JSON.stringify(value)??''
+  const brief=typeof value==='string'?value:JSON.stringify(value)??''
+  if(typeof value==='string')return value
   return brief.length<=80 ? brief : JSON.stringify(value,null,2)
 }
 
 function OpenTool({kind, icon, type, state, input, output, image, sessionId, busy}:{
-  kind:'web'|'image'|'selection';icon:ToolIconName;type:string;state:string;input:unknown;output?:unknown;image?:ImageJob;sessionId:string;busy:boolean
+  kind:'web'|'image'|'selection'|'render';icon:ToolIconName;type:string;state:string;input:unknown;output?:unknown;image?:ImageJob;sessionId:string;busy:boolean
 }) {
   const [open,setOpen]=useState(false)
   const t=labels[useSettings(s=>s.locale)]
@@ -106,7 +112,10 @@ function OpenTool({kind, icon, type, state, input, output, image, sessionId, bus
 export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   message:AssistantMessage;view:ReplyView;sessionId:string;streaming:boolean;hasResponse:boolean;busy:boolean
 }) {
-  const t=labels[useSettings(s=>s.locale)]
+  const locale=useSettings(s=>s.locale)
+  const t=labels[locale]
+  const renderLabels=locale==='en-US' ? ['Create render card','Edit render card','Read render card','Check render card'] :
+    locale==='zh-TW' ? ['建立渲染卡片','編輯渲染卡片','讀取渲染卡片','檢查渲染卡片'] : ['创建渲染卡片','编辑渲染卡片','读取渲染卡片','检查渲染卡片']
   const entries=timeline(message,streaming)
   const latestWork=entries.at(-1)
   const workingThought=streaming && latestWork?.kind==='think' && latestWork.step.blocks.some(
@@ -114,9 +123,10 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
   )
   const fakeView={...view,steps:[]}
   const chosenIds=message.imageSelectionByModel ? message.selectedImageIndices?.map(i=>i+1) : undefined
+  const chosenVisuals=message.imageSelectionByModel ? message.deliveryRefs??(chosenIds?.length ? {ids:chosenIds} : undefined) : undefined
   // Public status and measured prose can show a header, but only actual
   // reasoning phases or tool records provide a disclosure body.
-  if(entries.length===0 && !chosenIds?.length) {
+  if(entries.length===0 && !chosenVisuals) {
     const finalProse = hasResponse && !(streaming && message.responseStatusActive)
     const hasPublicStatus = message.responses && !!message.responseSummary?.trim()
     if(!hasPublicStatus && !(finalProse && message.processElapsedSeconds!==undefined)) return null
@@ -137,6 +147,12 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
         output={job.state==='pending'?undefined:{imageIds:entry.ids,...(job.error&&{error:job.error})}}
         image={job} sessionId={sessionId} busy={busy}/>
     }
+    if(entry.kind==='render'){
+      const trace=entry.trace
+      const index=[CREATE_RENDER_TOOL,UPDATE_RENDER_TOOL,READ_RENDER_TOOL,CHECK_RENDER_TOOL].indexOf(trace.name)
+      return <OpenTool key={entry.key} kind="render" icon={index===1?'edit':index===3?'select':'browse'}
+        type={renderLabels[index]??t.selection} state={trace.state} input={trace.input} output={trace.output} sessionId={sessionId} busy={busy}/>
+    }
     const {call,answer}=entry
     const name=call.input.action==='search'?t.search:call.input.action==='open_page'?t.open:call.input.action==='find_in_page'?t.find:t.read
     let failed=false
@@ -152,9 +168,10 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
     return <OpenTool key={entry.key} kind="web" icon={icon} type={name+' · '+(call.name==='magpie_web_search'?'Magpie':'DeepSeek')}
       state={answer?failed?'failed':'done':streaming?'busy':'unknown'} input={call.input} output={result} sessionId={sessionId} busy={busy}/>
   })
-  if(chosenIds) rows.push(<OpenTool key="image-selection" kind="selection" icon="select" type={t.selection} state="done"
-    input={{ids:chosenIds}} output={{ids:chosenIds}} sessionId={sessionId} busy={busy}/>)
-  const isToolRow=(i:number)=>i===entries.length ? Boolean(chosenIds) : entries[i]?.kind==='web'||(entries[i]?.kind==='image' && entries[i].job.state!=='pending')
+  if(chosenVisuals) rows.push(<OpenTool key="image-selection" kind="selection" icon="select"
+    type={message.deliveryRefs ? (locale==='en-US'?'Select final visuals':locale==='zh-TW'?'選擇交付內容':'选择交付内容') : t.selection} state="done"
+    input={chosenVisuals} output={chosenVisuals} sessionId={sessionId} busy={busy}/>)
+  const isToolRow=(i:number)=>i===entries.length ? Boolean(chosenVisuals) : entries[i]?.kind==='web'||entries[i]?.kind==='render'||(entries[i]?.kind==='image' && entries[i].job.state!=='pending')
   const assembled:ReactNode[]=[]
   for(let i=0;i<rows.length;){
     if(!isToolRow(i)){assembled.push(rows[i]);i++;continue}
@@ -184,6 +201,21 @@ export function TurnTrace({message,view,sessionId,streaming,hasResponse,busy}:{
     liveStatus={liveStatus}>
     <div className="turn-trace turn-trace-inner" data-turn-trace>{assembled}</div>
   </ReplyArea>
+}
+
+export function OrderedImageDelivery({ids,message,sessionId,busy}:{
+  ids:number[];message:AssistantMessage;sessionId:string;busy:boolean
+}) {
+  const all=imageBatches(message).flatMap(job=>job.images.map(asset=>({asset,job})))
+  const group=ids.flatMap(id=>all[id-1]?[all[id-1]]:[])
+  if(!group.length)return null
+  const job=group.at(-1)!.job
+  const images=group.map(item=>item.asset)
+  const sameJob=group.length===job.images.length && group.every(({asset},i)=>asset===job.images[i])
+  return <div data-final-images data-delivery-kind={job.request.source?'edited':'generated'}>
+    <ImageReply sessionId={sessionId} busy={busy} presentationOnly={!sameJob}
+      job={sameJob?job:{...job,state:'complete',images,request:{...job.request,n:images.length,size:undefined}}}/>
+  </div>
 }
 
 export function deliveredImageSlots({message,streaming,sessionId,busy,locale}:{
