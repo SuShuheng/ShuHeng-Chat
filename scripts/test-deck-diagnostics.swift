@@ -13,7 +13,7 @@ import FoundationNetworking
             prefs.removePersistentDomain(forName:name)
             try? FileManager.default.removeItem(at:folder)
         }
-        let log=DeckDiagnostics(defaults:prefs,directory:folder,capacity:3)
+        let log=DeckDiagnostics(defaults:prefs,directory:folder)
         log.record(.mineru,.parseFailed,status:403)
         precondition(!log.status().enabled && log.status().entries.isEmpty)
         precondition(try! FileManager.default.contentsOfDirectory(atPath:folder.path).isEmpty)
@@ -22,8 +22,8 @@ import FoundationNetworking
         log.record(.mineru,.upload,detail:.uploadSignatureRejected,status:403,elapsedMs:912)
         log.record(.webview,.processTerminated,code:-1009)
         let entries=log.status().entries
-        precondition(entries.count==3 && entries[0].event == .submit)
-        precondition(entries[1].fields["status"] as? Int == 403)
+        precondition(entries.count==4 && entries[1].event == .submit)
+        precondition(entries[2].fields["status"] as? Int == 403)
         precondition(DeckDiagnostics.Detail(rawValue:"sk-private-token https://secret") == nil)
         let report=log.report(version:"0.1.8",build:"17",os:"27.2")!
         precondition(report.contains("mineru.upload detail=uploadSignatureRejected HTTP=403 elapsedMs=912"))
@@ -33,11 +33,11 @@ import FoundationNetworking
         log.setEnabled(false)
         log.record(.provider,.httpFailure,status:401)
         precondition(log.report(version:"0.1.8",build:"17",os:"27.2")==nil)
-        let reopened=DeckDiagnostics(defaults:prefs,directory:folder,capacity:3)
+        let reopened=DeckDiagnostics(defaults:prefs,directory:folder)
         precondition(!reopened.status().enabled && reopened.status().entries.isEmpty)
         reopened.setEnabled(true)
         let persisted=reopened.status().entries
-        precondition(persisted.count==3 && persisted[0].status==403 && !persisted.contains(where:{$0.status==401}))
+        precondition(persisted.count==5 && persisted[2].status==403 && !persisted.contains(where:{$0.status==401}))
         reopened.clear()
         precondition(reopened.status().enabled && reopened.status().entries.isEmpty)
         precondition(DeckDiagnostics(defaults:prefs,directory:folder).status().entries.isEmpty)
@@ -62,6 +62,43 @@ import FoundationNetworking
         let wireReport=wireLog.report(version:"0.1.8",build:"17",os:"27.2")!
         precondition(wireReport.contains("op=mineruStoragePut method=PUT trace="))
         precondition(!wireReport.contains("SECRET") && !wireReport.contains("https://") && !wireReport.contains("DO_NOT_LOG"))
+        let budgetFolder=folder.appending(path:"byte-budget")
+        try FileManager.default.createDirectory(at:budgetFolder,withIntermediateDirectories:false)
+        let budgetLog=DeckDiagnostics(defaults:prefs,directory:budgetFolder)
+        for i in 0..<8_000 {
+            budgetLog.record(.api,.streamStopped,detail:.replayJobByteLimit,status:200,code:i,bytes:8_345_678,
+                elapsedMs:439_701,operation:.chat,method:.POST,span:1234,frames:3456,lastDataAgoMs:123)
+        }
+        let snapshot=budgetLog.status()
+        precondition(snapshot.entries.count>300 && snapshot.entries.count<8_000)
+        precondition(snapshot.entries[0].code!>0 && snapshot.entries.last?.code==7_999)
+        precondition(snapshot.storedBytes <= 1_000_000 && snapshot.maxBytes==1_000_000)
+        let file=budgetFolder.appending(path:"shuheng-diagnostics-v2.jsonl")
+        let diskBytes=try Data(contentsOf:file).count
+        precondition(diskBytes == snapshot.storedBytes)
+        let reloaded=DeckDiagnostics(defaults:prefs,directory:budgetFolder)
+        precondition(reloaded.status().entries==snapshot.entries)
+        precondition(budgetLog.status(knownRevision:snapshot.revision).unchanged)
+        precondition(budgetLog.status(knownRevision:snapshot.revision).entries.isEmpty)
+        let exported=budgetLog.report(version:"0.2.0",build:"55",os:"27.2")!
+        precondition(exported.utf8.count<=1_000_000 && exported.contains("code=7999"))
+        let migration=folder.appending(path:"migration")
+        try FileManager.default.createDirectory(at:migration,withIntermediateDirectories:false)
+        let legacy=migration.appending(path:"shuheng-diagnostics-v1.json")
+        let initial=Array(snapshot.entries.suffix(2))
+        try JSONEncoder().encode(initial).write(to:legacy)
+        let migrated=DeckDiagnostics(defaults:prefs,directory:migration)
+        precondition(migrated.status().entries==initial && !FileManager.default.fileExists(atPath:legacy.path))
+        let migratedFile=migration.appending(path:"shuheng-diagnostics-v2.jsonl")
+        let handle=try FileHandle(forWritingTo:migratedFile)
+        _=try handle.seekToEnd(); try handle.write(contentsOf:Data("{truncated".utf8)); try handle.close()
+        let afterCrash=DeckDiagnostics(defaults:prefs,directory:migration)
+        afterCrash.record(.feature,.replayFailed,detail:.replayMissing,operation:.chat)
+        let afterRecover=DeckDiagnostics(defaults:prefs,directory:migration)
+        precondition(afterRecover.status().entries.count==3 && afterRecover.status().entries.last?.detail == .replayMissing)
+        afterCrash.clear()
+        precondition(!FileManager.default.fileExists(atPath:migratedFile.path))
+        print("PASS 1 MB byte retention, >300 events, reload/migration, torn-tail recovery, conditional bridge snapshots and bounded export")
         print("PASS typed API trace start, success, HTTP rejection and timeout with redacted URL, headers, payload and error")
         print("PASS diagnostics off by default, bounded persistence, sanitized report, no recording when off, and clear")
     }

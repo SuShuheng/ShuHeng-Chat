@@ -48,14 +48,14 @@ import Foundation
         jobs.removeValue(forKey: key)?.task.cancel()
     }
 
-    func stop(id: String, message: String) {
-        journal.stop(id: id, message: message)
+    func stop(id: String, message: String, diagnosticReason: DeckDiagnostics.Detail = .bridgeCancelled) {
+        journal.stop(id: id, message: message, diagnosticReason:diagnosticReason)
         if let k = key(id), let generation = jobs[k]?.generation {
             cancelTask(key: k, generation: generation)
         }
     }
 
     func stopAll(message: String) {
-        for id in Array(jobs.keys) { stop(id: id, message: message) }
+        for id in Array(jobs.keys) { stop(id: id, message: message, diagnosticReason:.providerChanged) }
     }
 }

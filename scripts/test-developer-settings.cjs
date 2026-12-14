@@ -33,7 +33,7 @@ const server = http.createServer((req,res) => {
         const data=()=>JSON.parse(localStorage.getItem('developer-mock-fixture')??'{"enabled":false,"entries":[]}')
         window.fakeEvent=(event)=>{
           const state=data()
-          if(state.enabled){state.entries.push(event);localStorage.setItem('developer-mock-fixture',JSON.stringify(state))}
+          if(state.enabled){state.entries.push(event);state.revision=(state.revision??0)+1;localStorage.setItem('developer-mock-fixture',JSON.stringify(state))}
         }
         window.webkit={messageHandlers:{seekDeck:{postMessage:async m=>{
           if(m.op==='status')return {ready:true,registry:true,officialKeyReady:true,mode:'official',model:'deepseek-flash',format:'messages',epoch:'test'}
@@ -41,9 +41,14 @@ const server = http.createServer((req,res) => {
           if(!m.op.startsWith('diagnostic'))return true
           window.calls.push(m)
           const state=data()
-          if(m.op==='diagnosticStatus') return { enabled:state.enabled, entries:state.enabled?state.entries:[] }
-          if(m.op==='diagnosticSetEnabled') {state.enabled=m.enabled; localStorage.setItem('developer-mock-fixture',JSON.stringify(state));return true}
-          if(m.op==='diagnosticClear'){state.entries=[];localStorage.setItem('developer-mock-fixture',JSON.stringify(state));return true}
+          if(m.op==='diagnosticStatus') {
+            const revision=state.revision??0
+            const unchanged=m.knownRevision===revision
+            return { enabled:state.enabled, entries:state.enabled&&!unchanged?state.entries:[], revision, unchanged,
+              storedBytes:new TextEncoder().encode(JSON.stringify(state.entries)).length, maxBytes:1000000 }
+          }
+          if(m.op==='diagnosticSetEnabled') {state.enabled=m.enabled; state.revision=(state.revision??0)+1; localStorage.setItem('developer-mock-fixture',JSON.stringify(state));return true}
+          if(m.op==='diagnosticClear'){state.entries=[];state.revision=(state.revision??0)+1;localStorage.setItem('developer-mock-fixture',JSON.stringify(state));return true}
           if(m.op==='diagnosticExport')return true
           return false
         }}}}
@@ -73,7 +78,24 @@ const server = http.createServer((req,res) => {
       })
       await logs.getByText(/HTTP 403/).waitFor()
       await logs.getByText(/mineruStoragePut.*PUT.*#172/).waitFor()
-      if(screenshots&&android)await page.screenshot({path:path.join(screenshots,phone?'android-phone-logs.png':'android-tablet-logs.png')})
+      await page.evaluate(()=>window.fakeEvent({area:'api',event:'streamStopped',operation:'chat',
+        ...(window.seekDeckAndroid?{trace:173}:{span:173}),detail:'replayJobByteLimit',frames:3021,lastDataAgoMs:124,time:Date.now()+2}))
+      await logs.getByText(/#173.*frames 3021.*last data 124/).waitFor()
+      await page.getByTestId('developer-log-group').locator('summary').getByText(/1 MB/).waitFor()
+      assert(await page.evaluate(()=>window.calls.some(x=>x.op==='diagnosticStatus'&&Number.isInteger(x.knownRevision))))
+      if(screenshots)await page.screenshot({path:path.join(screenshots,(android?(phone?'android-phone':'android-tablet'):(phone?'iPhone':'iPad'))+'-logs-1mb.png')})
+      await page.evaluate(()=>{
+        const now=Date.now()
+        for(let i=0;i<380;i++)window.fakeEvent({area:'api',event:'finished',operation:'chatSyncRead',time:now+i,code:i})
+      })
+      await logs.getByText(/code 379/).waitFor()
+      assert.equal(await logs.locator('li').count(),120)
+      for(let i=0;i<3;i++) {
+        const older=panel.getByText('加载更早的日志',{exact:true})
+        await older.evaluate(el=>el.click())
+      }
+      assert.equal(await logs.locator('li').count(),383)
+      await logs.getByText(/HTTP 403/).waitFor()
       await panel.getByText('仅看错误').click()
       assert.equal(await logs.getByText('mineru.submit').count(),0)
       await panel.getByRole('button',{name:'导出 .log'}).click()
@@ -86,6 +108,8 @@ const server = http.createServer((req,res) => {
       if (android) await page.waitForFunction(() => window.seekDeckAndroidChatReady === true)
       await settings()
       await page.getByTestId('developer-log-group').locator('summary').click()
+      // After reload only the newest page is drawn. The error filter searches all retained rows.
+      await panel.getByText('仅看错误').click()
       await logs.getByText(/HTTP 403/).waitFor()
       await panel.getByRole('button',{name:'清除日志',exact:true}).click()
       await panel.getByRole('button',{name:'确认清除'}).click()

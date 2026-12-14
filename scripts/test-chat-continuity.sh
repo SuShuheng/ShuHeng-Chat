@@ -7,5 +7,5 @@ trap 'if [[ "$tmp" == /tmp/shuheng-chat-continuity.* ]]; then rm -rf -- "$tmp"; 
 # Run the actual log implementation on Linux. Work scheduling is stubbed by
 # the fixture; iOS protection and scheduling still require a real device.
 sed '/^import UIKit$/d' ios/Sources/SeekDeck/DeckChatContinuity.swift > "$tmp/Replay.swift"
-swiftc -swift-version 6 "$tmp/Replay.swift" ios/Sources/SeekDeck/DeckDurableChat.swift scripts/test-chat-continuity.swift -o "$tmp/test"
+swiftc -swift-version 6 "$tmp/Replay.swift" ios/Sources/SeekDeck/DeckDiagnostics.swift ios/Sources/SeekDeck/DeckDurableChat.swift scripts/test-chat-continuity.swift -o "$tmp/test"
 "$tmp/test" "$tmp"

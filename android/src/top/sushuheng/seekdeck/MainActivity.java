@@ -52,7 +52,7 @@ public final class MainActivity extends Activity {
         vault=new Vault(this);
         chatDav=new ChatDav(vault);
         attachmentPicker=new AttachmentPicker(this);
-        diagnostics=new DiagnosticLog(this,vault.preferences.getBoolean("diagnostics",false));
+        diagnostics=DiagnosticLog.shared(this,vault.preferences.getBoolean("diagnostics",false));
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0);
         Transport.prune(this);
         root=new FrameLayout(this);
@@ -84,6 +84,9 @@ public final class MainActivity extends Activity {
     private void makeWeb(){
         webPainted=false;pageCommitted=false;pageFailed=false;
         web=new WebView(this);settings(web);
+        // Lock only the app shell; preview WebViews keep their own gestures.
+        web.getSettings().setBuiltInZoomControls(false);
+        web.getSettings().setSupportZoom(false);
         web.setBackgroundColor(backgroundColor(vault.preferences.getString("appearance","system")));
         if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
             WebViewCompat.addWebMessageListener(web,"AndroidSeekDeck",Collections.singleton(ORIGIN),(view,message,origin,main,reply)->{
@@ -460,7 +463,11 @@ public final class MainActivity extends Activity {
                 case "androidTurnEnd":Transport.turns.remove(q.optString("taskId"));Transport.stopWhenIdle(this);r.ok(true);break;
                 case "request":Transport.request(this,q);r.ok(true);break;
                 case "cancel":Transport.cancel(q.optString("id"));r.ok(true);break;
-                case "chatContinuityPoll":execute(r,()->Transport.poll(this,q.optString("id"),q.optInt("cursor")),"background-chat-unavailable");break;
+                case "chatContinuityPoll":
+                    Transport.replayReads.execute(()->{
+                        try{r.ok(Transport.poll(this,q.optString("id"),q.optInt("cursor")));}
+                        catch(Exception error){r.fail("background-chat-unavailable");}
+                    });break;
                 case "chatContinuityAck":String stream=q.optString("id");if(Transport.valid(stream)&&!Transport.active.contains(stream))Transport.journal(this,stream).delete();r.ok(true);break;
                 case "location":if(q.optBoolean("requestPermission")&&checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED&&resumed){
                         locationReply=r;requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},15);
@@ -500,11 +507,12 @@ public final class MainActivity extends Activity {
                 case "mineruSaveToken":vault.secret("mineru",q.optString("token").trim());r.ok(true);break;
                 case "prepareVisionFile":execute(r,()->Features.vision(this,q),"vision-unavailable");break;
                 case "cancelVisionFile":r.ok(true);break;
-                case "diagnosticStatus":r.ok(diagnostics.snapshot());break;
+                case "diagnosticStatus":r.ok(diagnostics.snapshot(q.optLong("knownRevision",-1)));break;
                 case "diagnosticSetEnabled":r.ok(diagnostics.setEnabled(q.getBoolean("enabled")));break;
                 case "diagnosticClear":r.ok(diagnostics.clear());break;
                 case "diagnosticExport":r.ok(exportDiagnostics());break;
                 case "diagnosticFeature":diagnostics.feature(q.optString("feature"),q.optString("phase"));r.ok(true);break;
+                case "diagnosticStream":diagnostics.recovery(q.optString("kind"));r.ok(true);break;
                 case "diagnosticScriptFault":diagnostics.script(q.optString("kind"));r.ok(true);break;
                 default:r.fail("功能尚未接入安卓测试版。");
             }

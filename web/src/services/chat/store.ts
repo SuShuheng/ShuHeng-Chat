@@ -1242,7 +1242,8 @@ const restorePendingWork = (session:Session) => {
     updateReply(sessionId,reply)
     if(await persist(sessionId)){
       for(const id of nativeIDs) void acknowledgeNativeChat(id).catch(()=>{})
-      if(original.chatRecovery)void acknowledgeNativeChat(original.chatRecovery.id).catch(()=>{})
+      if(original.chatRecovery&&reply.error?.localMessage?.key!=='backgroundResumeUnknown')
+        void acknowledgeNativeChat(original.chatRecovery.id).catch(()=>{})
       if(original.imageJob?.jobId && reply.imageJob?.state!=='unknown')void acknowledgeMagpieImage(original.imageJob.jobId).catch(()=>{})
     }
   })().finally(()=>{
@@ -2219,7 +2220,8 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
       ),
     }))
     const committed=await persist(sessionId)
-    if (committed && activeNativeChatId)void acknowledgeNativeChat(activeNativeChatId).catch(()=>{})
+    if(committed && activeNativeChatId && reply.error?.localMessage?.key!=='backgroundResumeUnknown')
+      void acknowledgeNativeChat(activeNativeChatId).catch(()=>{})
     if (committed) for (const id of finishedNativeChatIDs)void acknowledgeNativeChat(id).catch(()=>{})
     if (committed) for (const id of finishedNativeImageIDs)void acknowledgeMagpieImage(id).catch(()=>{})
     if (committed) for(const id of narrationIDs) void acknowledgeNativeChat(id).catch(()=>{})

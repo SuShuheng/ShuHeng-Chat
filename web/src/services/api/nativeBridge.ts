@@ -163,13 +163,36 @@ export const waitForIOSChatTurn = async (signal?:AbortSignal) => {
     await saveYield(550,signal)
   }
 }
-export const sendIOSChatOperation = async (message:object, signal?:AbortSignal):Promise<unknown> => {
+class NativeBridgeReplyTimeout extends Error {}
+
+// A stalled WebView callback is not proof a native POST was rejected. Bound the
+// wait, but reconnect by reading the same request ID, never by reposting it.
+const bridgeAnswer = <T>(request:Promise<T>, signal:AbortSignal|undefined, maxWaitMs:number) => new Promise<T>((resolve,reject)=>{
+  let finished=false
+  const complete=(receive:()=>void)=>{
+    if(finished)return
+    finished=true
+    window.clearTimeout(timer)
+    signal?.removeEventListener('abort',abort)
+    receive()
+  }
+  const abort=()=>complete(()=>reject(signal?.reason??new DOMException('Aborted','AbortError')))
+  const timer=window.setTimeout(()=>complete(()=>reject(new NativeBridgeReplyTimeout('native-bridge-reply-timeout'))),maxWaitMs)
+  request.then(value=>complete(()=>resolve(value)),error=>complete(()=>reject(error)))
+  if(signal?.aborted)abort()
+  else signal?.addEventListener('abort',abort,{once:true})
+})
+export const sendIOSChatOperation = async (message:object, signal?:AbortSignal, replyTimeoutMs?:number):Promise<unknown> => {
   const turnId=signal ? iosTurns.get(signal) : undefined
-  if(!turnId)return send(message)
+  const post=(value:object)=>{
+    const response=send(value)
+    return replyTimeoutMs===undefined?response:bridgeAnswer(response,signal,replyTimeoutMs)
+  }
+  if(!turnId)return post(message)
   for (;;) {
     await waitForIOSChatTurn(signal)
     if(signal?.aborted)throw signal.reason
-    const result=await send({...message,turnId})
+    const result=await post({...message,turnId})
     if(!result||typeof result!=='object'||!('iosTurnPaused' in result)||result.iosTurnPaused!==true)return result
     // Retry only the native pre-acceptance rejection. Transport errors or
     // missing callbacks do not imply the provider request wasn't accepted.
@@ -204,9 +227,19 @@ export const nativeFetch = async (url: string, init: RequestInit, purpose?: 'dee
 
   if (durableId) {
     // Native retains this stream when WebKit goes away. Never repeat this request here.
-    await sendIOSChatOperation({op:'request', id, route, purpose:'default', durableChat:true, method:init.method ?? 'POST',
-      format:target?.format ?? status.format, epoch:status.epoch, ...(target && {target:{connectionId:target.connectionId,modelId:target.modelId}}),
-      contentType, filesBeta:headers.has('anthropic-beta'), body}, signal ?? undefined)
+    try {
+      await sendIOSChatOperation({op:'request', id, route, purpose:'default', durableChat:true, method:init.method ?? 'POST',
+        format:target?.format ?? status.format, epoch:status.epoch, ...(target && {target:{connectionId:target.connectionId,modelId:target.modelId}}),
+        contentType, filesBeta:headers.has('anthropic-beta'), body}, signal ?? undefined, 5000)
+    } catch(error) {
+      if(signal?.aborted) {
+        void cancelNativeChat(id).catch(()=>{})
+        throw error
+      }
+      // Other bridge failures may still represent explicit rejection. Try the
+      // read-only lookup first; if there is no accepted job, show that error.
+      return recoverNativeResponse(id,signal??undefined,error)
+    }
     return recoverNativeResponse(id, signal ?? undefined)
   }
 
@@ -262,13 +295,25 @@ export const saveYield = (ms:number, signal?:AbortSignal) => new Promise<void>((
 
 export const cancelNativeChat = (id:string) => send({op:'cancel',id})
 export const acknowledgeNativeChat = (id:string) => send({op:'chatContinuityAck',id})
-export const recoverNativeResponse = (id:string, signal?:AbortSignal):Promise<Response> => new Promise((resolve,reject)=>{
+export const recoverNativeResponse = (id:string, signal?:AbortSignal, submitFailure?:unknown):Promise<Response> => new Promise((resolve,reject)=>{
   let output:ReadableStreamDefaultController<Uint8Array>|undefined
+  let readyForData:(()=>void)|undefined
   let header=false
   let ended=false
   let cursor=0
-  let failures=0
-  let missing=0
+  let retries=0
+  let reconnectSince:number|undefined
+  let paused=false
+  let reconnectNoted=false
+  const c=performance
+  const noteReplay=(kind:'replayPaused'|'replayResumed'|'replayMissing'|'replayInvalidCursor'|'replayBridgeFailed')=>{
+    void send({op:'diagnosticStream',kind}).catch(()=>{})
+  }
+  const markPause=()=>{
+    if(!paused){paused=true;noteReplay('replayPaused')}
+    reconnectSince=undefined
+    retries=0
+  }
   const turnId = signal ? iosTurns.get(signal) : undefined
   const isHidden=()=>!isAndroid && document.visibilityState==='hidden'
   const cleanup=()=>signal?.removeEventListener('abort',abort)
@@ -276,6 +321,7 @@ export const recoverNativeResponse = (id:string, signal?:AbortSignal):Promise<Re
     if(ended)return
     ended=true
     cleanup()
+    readyForData?.()
     if(error!==undefined){
       if(!header)reject(error)
       else {try{output?.error(error)}catch{/* already closed */}}
@@ -288,51 +334,109 @@ export const recoverNativeResponse = (id:string, signal?:AbortSignal):Promise<Re
   }
   const stream=new ReadableStream<Uint8Array>({
     start(c){output=c},
+    pull(){readyForData?.()},
     cancel(){/* Ending the parser after message_stop is not a cancellation of the request. */ finish()},
   })
+  // Limit the readable queue to one decoded chunk. If a terminal error follows
+  // data in the same native page, deliver every queued byte before raising it.
+  const demand=async()=>{
+    while(!ended && (output?.desiredSize??1)<=0){
+      await new Promise<void>(resume=>{readyForData=resume})
+      readyForData=undefined
+    }
+  }
+  const retry=async(reason:'replayMissing'|'replayBridgeFailed')=>{
+    if(ended)return false
+    const now=c.now()
+    if(isHidden())reconnectSince=undefined
+    else reconnectSince??=now
+    const limit=submitFailure!==undefined && !(submitFailure instanceof NativeBridgeReplyTimeout)?9_000:35_000
+    if(!isHidden() && reconnectSince!==undefined && now-reconnectSince>=limit){
+      noteReplay(reason)
+      const reasonError=submitFailure instanceof NativeBridgeReplyTimeout ? undefined : submitFailure
+      await demand()
+      finish(!header && reasonError instanceof Error?reasonError:new Error('background-chat-unavailable'))
+      return false
+    }
+    if(!reconnectNoted){reconnectNoted=true;noteReplay('replayPaused')}
+    try {await saveYield(Math.min(3000,300*2**Math.min(4,retries++)),signal)}
+    catch(error){finish(error);return false}
+    return !ended
+  }
   if(signal?.aborted){abort();return}
   signal?.addEventListener('abort',abort,{once:true})
   void (async()=>{
     while(!ended){
-      try {
-        // A hidden iOS WebView can still be executable under a user-turn
-        // background lease. Read existing frames so the next tool/pass can run.
-        // If WebKit is suspended, native transport stays independent and no
-        // request is resubmitted. Old native versions keep their old behavior.
-        if(isHidden() && !turnId){
-          failures=0
-          await saveYield(500,signal)
-          continue
-        }
-        const hidden=isHidden()
-        const page=await send({op:'chatContinuityPoll',id,cursor,...(hidden&&turnId&&{hidden,turnId})}) as {state?:string;events?:NativeEvent[];cursor?:number}|null
-        if(page?.state==='paused'){await saveYield(500,signal);continue}
+      if(isHidden() && !turnId){
+        markPause()
+        try{await saveYield(500,signal)}catch(error){finish(error)}
+        continue
+      }
+      await demand()
+      if(ended)return
+      const hidden=isHidden()
+      let page:{state?:string;events?:NativeEvent[];cursor?:number}|null
+      try{
+        page=await bridgeAnswer(send({op:'chatContinuityPoll',id,cursor,...(hidden&&turnId&&{hidden,turnId})}),signal,4000) as typeof page
+      }catch(error){
         if(ended)return
-        if(page?.state==='missing' && ++missing<=2){await saveYield(450,signal);continue}
-        if(!page || page.state==='missing' || !Array.isArray(page.events) || !Number.isSafeInteger(page.cursor) ||
-           page.cursor!==cursor+page.events.length){finish(new Error('background-chat-unavailable'));return}
-        failures=0
-        missing=0
-        cursor=page.cursor
+        if(signal?.aborted){finish(error);return}
+        if(!await retry('replayBridgeFailed'))return
+        continue
+      }
+      if(ended)return
+      if(page?.state==='paused'){
+        markPause()
+        try{await saveYield(500,signal)}catch(error){finish(error)}
+        continue
+      }
+      if(page?.state==='gap'){
+        // A rebuilt WebView cannot safely parse a stream whose earliest frames
+        // have left the replay window. Keep its locally stored partial reply.
+        noteReplay('replayMissing')
+        await demand()
+        finish(new Error('background-chat-unavailable'))
+        return
+      }
+      if(!page||page.state==='missing'){
+        if(!await retry('replayMissing'))return
+        continue
+      }
+      // Android's native journal uses "running"; iOS uses "pending".
+      if((page.state!=='pending'&&page.state!=='running'&&page.state!=='done')||!Array.isArray(page.events)||!Number.isSafeInteger(page.cursor)||
+         page.cursor!==cursor+page.events.length){
+        noteReplay('replayInvalidCursor')
+        await demand()
+        finish(new Error('background-chat-unavailable'))
+        return
+      }
+      if(paused||reconnectNoted){paused=false;reconnectNoted=false;noteReplay('replayResumed')}
+      reconnectSince=undefined
+      retries=0
+      try{
         for(const event of page.events){
           if(ended)return
           if(event.type==='response'&&typeof event.status==='number'&&!header){
             const response=new Response([204,205,304].includes(event.status)?null:stream,
               {status:event.status,headers:{'Content-Type':event.contentType??''}})
             header=true;resolve(response)
-          } else if(event.type==='data'&&header&&event.data)output?.enqueue(Uint8Array.from(atob(event.data),ch=>ch.charCodeAt(0)))
-          else if(event.type==='end')finish()
-          else if(event.type==='error')finish(new Error(event.message??'background-chat-interrupted'))
+          } else if(event.type==='data'&&header&&event.data){
+            await demand()
+            if(ended)return
+            output?.enqueue(Uint8Array.from(atob(event.data),ch=>ch.charCodeAt(0)))
+          } else if(event.type==='end')finish()
+          else if(event.type==='error'){
+            await demand()
+            finish(new Error(event.message??'background-chat-interrupted'))
+          }
         }
-        if(ended)return
-        if(page.state==='done'){finish();return}
-        if(!page.events.length)await saveYield(isHidden()?900:130,signal)
-      } catch(error){
-        if(ended)return
-        if(signal?.aborted){finish(error);return}
-        if(!isHidden() && ++failures>=5){finish(new Error('background-chat-unavailable'));return}
-        try {await saveYield(450,signal)} catch(e){finish(e);return}
-      }
+      }catch(error){await demand();finish(error);return}
+      if(ended)return
+      // A later poll confirms this offset only after local processing. Keep
+      // one ordered reader per socket even across transient bridge failures.
+      cursor=page.cursor!
+      if(page.state==='done'){finish();return}
+      if(!page.events.length)try{await saveYield(isHidden()?900:130,signal)}catch(error){finish(error)}
     }
   })()
 })

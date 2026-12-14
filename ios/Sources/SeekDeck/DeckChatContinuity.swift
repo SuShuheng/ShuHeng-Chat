@@ -47,10 +47,18 @@ import UIKit
         let id: String
         let generation = UUID()
         var events: [Event] = []
+        // Request-local event indices never change when the acknowledged prefix
+        // is trimmed. The header is retained even if index zero is evicted.
+        var baseCursor = 0
+        var deliveredThrough = 0
+        var acknowledgedThrough = 0
+        var header: Event?
+        var endCursor: Int { baseCursor + events.count }
         var bytes = DeckChatContinuity.entryBytes
         var completed: TimeInterval?
         var workWindow: DeckWorkWindow?
         var callback: (@MainActor () -> Void)?
+        var diagnosticTrace: DeckDiagnostics.Trace?
         init(id: String, callback: (@MainActor () -> Void)?) {
             self.id = id
             self.callback = callback
@@ -60,6 +68,8 @@ import UIKit
         let id: String
         let completed: Date
         let events: [Event]
+        let baseCursor: Int?
+        let header: Event?
     }
     private static let maxFileBytes = 10 * 1024 * 1024
     private static let maxDiskBytes = 16 * 1024 * 1024
@@ -125,14 +135,17 @@ import UIKit
     private func saveTerminal(_ entry: Entry) {
         guard let k = key(entry.id), let url = terminalURL(k) else { return }
         let events: [Event]
-        if case let .response(status, mime) = entry.events.first, !(200...299).contains(status) {
+        var baseCursor = entry.baseCursor
+        if case let .response(status, mime) = entry.header, !(200...299).contains(status) {
             // An HTTP error can echo the input or provider diagnostics. Never
             // persist its body; the foreground recovery log retains normal behavior.
             events = [.response(status:status,contentType:mime),.error(Self.interrupted)]
+            baseCursor = 0
         } else {
             events = entry.events
         }
-        guard let blob = try? JSONEncoder().encode(SavedReplay(id:entry.id,completed:Date(),events:events)),
+        guard let blob = try? JSONEncoder().encode(SavedReplay(id:entry.id,completed:Date(),events:events,
+            baseCursor:baseCursor == 0 ? nil : baseCursor,header:baseCursor == 0 ? nil : entry.header)),
               blob.count <= Self.maxFileBytes, pruneDisk(requiredBytes:blob.count,addingFile:true) else { return }
         // First unlock protection permits finishing the user-started task while
         // the screen is locked. The entire recovery directory is out of backup.
@@ -155,7 +168,15 @@ import UIKit
               !result.events.dropLast().contains(where:{ $0.terminal }),
               (-30...Self.finishedLifetime).contains(Date().timeIntervalSince(result.completed))
         else { return nil }
+        let base = result.baseCursor ?? 0
+        guard (0...(Int.max-Self.maxEvents)).contains(base) else { return nil }
         let entry = Entry(id:result.id,callback:nil)
+        entry.baseCursor = base
+        let retainedHeader = base == 0 ? result.events.first : result.header
+        if case .response = retainedHeader {
+            entry.header = retainedHeader
+        } else if base > 0 { return nil }
+        if base > 0, let header = entry.header { entry.bytes += header.estimatedBytes }
         for event in result.events.dropLast() {
             entry.bytes += event.estimatedBytes
             guard entry.bytes <= Self.maxJobBytes else { return nil }
@@ -163,6 +184,9 @@ import UIKit
         makeRoom(bytes:entry.bytes,addingEntry:true)
         guard totalBytes + entry.bytes <= Self.maxTotalBytes, entries.count < Self.maxEntries else { return nil }
         entry.events = result.events
+        // The native transport is over; a live WebView may continue reading
+        // a valid suffix even if this entry was temporarily evicted from RAM.
+        entry.deliveredThrough = entry.endCursor
         entry.completed = ProcessInfo.processInfo.systemUptime - max(0,Date().timeIntervalSince(result.completed))
         entries[k] = entry
         totalBytes += entry.bytes
@@ -203,6 +227,26 @@ import UIKit
             remove(oldest)
         }
     }
+    /// A poll response being sent is not enough to compact anything. Only a
+    /// subsequent valid poll confirms that this reader owns the returned bytes.
+    /// Keep recent history until pressure, so reattachment can replay short jobs.
+    @discardableResult private func compactAcknowledged(_ entry: Entry) -> Bool {
+        let count = min(entry.events.count, entry.acknowledgedThrough-entry.baseCursor)
+        guard count > 0, entry.completed == nil else { return false }
+        var released = 0
+        for event in entry.events.prefix(count) {
+            // Header is also retained separately to sanitize terminal snapshots.
+            if case .response = event { continue }
+            released += event.estimatedBytes
+        }
+        entry.events.removeFirst(count)
+        entry.baseCursor += count
+        entry.bytes -= released
+        totalBytes -= released
+        entry.diagnosticTrace?.note(.replayCompacted,bytes:released,frames:count)
+        return true
+    }
+
     func begin(id: String, title: String = "ShuHeng Chat", subtitle: String = "Generating a reply",
                continued: Bool = true, onExpire: @escaping @MainActor () -> Void) -> Bool {
         guard let key = key(id) else { return false }
@@ -217,14 +261,23 @@ import UIKit
         let generation = entry.generation
         entry.workWindow = DeckWorkWindow.begin(id:id,title:title,subtitle:subtitle,keepsChatRequest:true,continued:continued) { [weak self] in
             guard let self, let current = self.entries[key], current.generation == generation else { return }
-            self.finish(current, as: .error(Self.interrupted), cancel: true)
+            self.finish(current, as: .error(Self.interrupted), cancel: true, diagnosticReason:.workWindowExpired)
         }
         entry.workWindow?.progress(completedUnits:0,totalUnits:3)
         return true
     }
 
-    private func finish(_ entry: Entry, as event: Event, cancel: Bool) {
+    func setDiagnosticTrace(_ trace: DeckDiagnostics.Trace?, id: String) {
+        guard let key = key(id), let entry = entries[key] else { return }
+        entry.diagnosticTrace = trace
+    }
+
+    private func finish(_ entry: Entry, as event: Event, cancel: Bool, diagnosticReason: DeckDiagnostics.Detail? = nil) {
         guard entry.completed == nil else { return }
+        if let diagnosticReason {
+            entry.diagnosticTrace?.note(.streamStopped,bytes:entry.bytes,detail:diagnosticReason,frames:entry.events.count)
+        }
+        entry.diagnosticTrace = nil
         entry.events.append(event) // space for a terminal is reserved at begin()
         entry.completed = ProcessInfo.processInfo.systemUptime
         let callback = entry.callback
@@ -244,7 +297,7 @@ import UIKit
         let event: Event
         switch type {
         case "response":
-            guard entry.events.isEmpty, let status = value["status"] as? Int,
+            guard entry.header == nil, let status = value["status"] as? Int,
                   (100...599).contains(status) else { return }
             let offered = value["contentType"] as? String ?? ""
             let mime = offered.utf8.count <= 256 &&
@@ -252,9 +305,9 @@ import UIKit
                 ? offered : "application/octet-stream"
             event = .response(status: status, contentType: mime)
         case "data":
-            guard !entry.events.isEmpty, let data = value["data"] as? String, !data.isEmpty else { return }
+            guard entry.header != nil, let data = value["data"] as? String, !data.isEmpty else { return }
             guard data.utf8.count <= Self.maxDataBytes else {
-                finish(entry, as: .error(Self.interrupted), cancel: true)
+                finish(entry, as: .error(Self.interrupted), cancel: true, diagnosticReason:.replayOversizedChunk)
                 return
             }
             event = .data(data)
@@ -272,35 +325,54 @@ import UIKit
         }
 
         let size = event.estimatedBytes
+        if entry.events.count >= Self.maxEvents - 1 || entry.bytes + size > Self.maxJobBytes {
+            compactAcknowledged(entry)
+        }
         guard entry.events.count < Self.maxEvents - 1, entry.bytes + size <= Self.maxJobBytes else {
-            finish(entry, as: .error(Self.interrupted), cancel: true)
+            let reason: DeckDiagnostics.Detail = entry.events.count >= Self.maxEvents - 1 ? .replayEventLimit : .replayJobByteLimit
+            finish(entry, as: .error(Self.interrupted), cancel: true, diagnosticReason:reason)
             return
         }
         makeRoom(bytes: size, addingEntry: false, protecting: key)
+        if totalBytes + size > Self.maxTotalBytes {
+            compactAcknowledged(entry)
+            for candidate in entries.values where candidate !== entry {
+                if totalBytes + size <= Self.maxTotalBytes { break }
+                compactAcknowledged(candidate)
+            }
+        }
         guard totalBytes + size <= Self.maxTotalBytes else {
-            finish(entry, as: .error(Self.interrupted), cancel: true)
+            finish(entry, as: .error(Self.interrupted), cancel: true, diagnosticReason:.replayTotalByteLimit)
             return
         }
         entry.events.append(event)
         entry.bytes += size
         totalBytes += size
         switch event {
-        case .response: entry.workWindow?.progress(completedUnits:1,totalUnits:3)
+        case .response:
+            entry.header = event
+            entry.workWindow?.progress(completedUnits:1,totalUnits:3)
         case .data: entry.workWindow?.progress(completedUnits:2,totalUnits:3)
         default: break
         }
     }
 
-    /// Cursor is the next zero-based index, not an offset into the SSE bytes.
+    /// Cursor is an absolute, zero-based event index, not a byte offset.
+    /// An older/rebuilt reader receives an explicit gap rather than silently
+    /// skipping data or retrying the provider POST.
     /// A caller must keep polling after a nonempty "pending" batch.
     func poll(id: String, cursor: Int) -> [String: Any] {
         prune()
         guard let key = key(id), let entry = entries[key] ?? restoreTerminal(key),
-              cursor >= 0, cursor <= entry.events.count else {
+              cursor >= 0, cursor <= entry.deliveredThrough else {
             return ["state":"missing", "events":[[String: Any]](), "cursor":0]
         }
+        guard cursor >= entry.baseCursor else {
+            return ["state":"gap", "events":[[String: Any]](), "cursor":cursor]
+        }
+        entry.acknowledgedThrough = max(entry.acknowledgedThrough,cursor)
 
-        var index = cursor
+        var index = cursor-entry.baseCursor
         var bytes = 0
         var values: [[String: Any]] = []
         while index < entry.events.count, values.count < Self.replayBatchEvents {
@@ -310,21 +382,24 @@ import UIKit
             bytes += event.estimatedBytes
             index += 1
         }
+        let next = entry.baseCursor+index
+        entry.deliveredThrough = max(entry.deliveredThrough,next)
         return ["state":entry.completed != nil && index == entry.events.count ? "done" : "pending",
-                "events":values, "cursor":index]
+                "events":values, "cursor":next]
     }
 
     /// An in-flight entry cannot be acknowledged and discarded early.
-    func ack(id: String) {
-        guard let key = key(id) else { return }
-        if let entry = entries[key], entry.completed == nil { return }
+    @discardableResult func ack(id: String) -> Bool {
+        guard let key = key(id) else { return false }
+        if let entry = entries[key], entry.completed == nil { return false }
         remove(key)
         if let path = terminalURL(key) { try? FileManager.default.removeItem(at:path) }
+        return true
     }
 
     /// User cancellation leaves a terminal in the recovery log and cancels native I/O.
-    func stop(id: String, message: String = DeckChatContinuity.interrupted) {
+    func stop(id: String, message: String = DeckChatContinuity.interrupted, diagnosticReason: DeckDiagnostics.Detail = .bridgeCancelled) {
         guard let key = key(id), let entry = entries[key] else { return }
-        finish(entry, as: .error(boundedError(message)), cancel: true)
+        finish(entry, as: .error(boundedError(message)), cancel: true, diagnosticReason:diagnosticReason)
     }
 }

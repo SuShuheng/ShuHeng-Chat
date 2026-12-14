@@ -63,7 +63,71 @@ import Foundation
         b.record(["type":"response","status":200],for:oversized)
         b.record(["type":"data","data":String(repeating:"X",count:200_000)],for:oversized)
         precondition(cancelled == 2 && b.poll(id:oversized,cursor:0)["state"] as? String == "done")
+        let suite = "stream-cancel-diagnostics-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName:suite)!
+        defer {defaults.removePersistentDomain(forName:suite)}
+        let diagnostics = DeckDiagnostics(defaults:defaults,directory:nil)
+        diagnostics.setEnabled(true)
+        let trace = diagnostics.begin(.api,.chat,method:.POST)!
+        let tall = UUID().uuidString
+        precondition(b.begin(id:tall){ cancelled += 1 })
+        b.setDiagnosticTrace(trace,id:tall)
+        b.record(["type":"response","status":200],for:tall)
+        let chunk = String(repeating:"private-body-not-for-log",count:4800)
+        for _ in 0..<90 { b.record(["type":"data","data":chunk],for:tall) }
+        precondition(cancelled == 3)
+        let stops=diagnostics.status().entries.filter {$0.event == .streamStopped}
+        precondition(stops.count == 1 && stops[0].span == trace.id && stops[0].detail == .replayJobByteLimit)
+        precondition((stops[0].bytes ?? 0) > 7 * 1024 * 1024 && (stops[0].frames ?? 0) > 40)
+        trace.note(.cancelled,code:-999,bytes:42,frames:2,lastDataAgoMs:100)
+        let report = diagnostics.report(version:"0.2.0",build:"55",os:"27.2")!
+        precondition(report.contains("detail=replayJobByteLimit") && report.contains("frames=2 lastDataAgoMs=100"))
+        precondition(!report.contains("private-body-not-for-log") && !report.contains(tall))
+        b.ack(id:tall)
+        print("PASS correlated replay limit and transport cancellation counters are redacted")
         print("PASS terminal replay: recover across instance restart, exclude raw errors, cursor offsets, ACK delete, TTL, no active disk snapshot")
+
+        // The request's live reader keeps catching up while raw SSE exceeds
+        // the original per-job (and global) byte budgets several times.
+        let rolling=DeckChatContinuity(storageDirectory:dir)
+        let windowID=UUID().uuidString
+        var healthyCancelled=false
+        precondition(rolling.begin(id:windowID){healthyCancelled=true})
+        rolling.setDiagnosticTrace(diagnostics.begin(.api,.chat,method:.POST),id:windowID)
+        rolling.record(["type":"response","status":200,"contentType":"text/event-stream"],for:windowID)
+        let headers=rolling.poll(id:windowID,cursor:0)
+        precondition(headers["cursor"] as? Int==1)
+        precondition((headers["events"] as! [[String:Any]]).first?["status"] as? Int==200)
+        // Never trust a cursor beyond anything already delivered.
+        precondition(rolling.poll(id:windowID,cursor:2)["state"] as? String=="missing")
+        let payload=String(repeating:"A",count:100_000)
+        var cursor=1
+        for index in 0..<260 {
+            let chunk=String(index)+":"+payload
+            rolling.record(["type":"data","data":chunk],for:windowID)
+            let received=rolling.poll(id:windowID,cursor:cursor)
+            let rows=received["events"] as! [[String:Any]]
+            precondition(received["state"] as? String=="pending" && rows.count==1 && rows[0]["data"] as? String==chunk)
+            cursor+=1
+            precondition(received["cursor"] as? Int==cursor)
+            if index==180 {
+                let cold=rolling.poll(id:windowID,cursor:0)
+                precondition(cold["state"] as? String=="gap" && cold["cursor"] as? Int==0)
+                precondition((cold["events"] as! [[String:Any]]).isEmpty)
+                precondition(!rolling.ack(id:windowID))
+            }
+        }
+        precondition(!healthyCancelled && diagnostics.status().entries.filter {$0.event == .replayCompacted}.count>=3)
+        rolling.record(["type":"end"],for:windowID)
+        let done=rolling.poll(id:windowID,cursor:cursor)
+        precondition(done["state"] as? String=="done" && done["cursor"] as? Int==cursor+1)
+        let diskReplay=DeckChatContinuity(storageDirectory:dir)
+        precondition(diskReplay.poll(id:windowID,cursor:0)["state"] as? String=="gap")
+        let diskDone=diskReplay.poll(id:windowID,cursor:cursor)
+        precondition((diskDone["events"] as! [[String:Any]]).first?["type"] as? String=="end")
+        precondition(diskDone["cursor"] as? Int==cursor+1)
+        precondition(diskReplay.ack(id:windowID))
+        print("PASS 26 MB consumed without cancellation, stale-reader gap, absolute cursors and terminal replay")
 
         // A transient document goes away while a process-owned I/O task awaits.
         // A reattached document polls the very same journal and cannot duplicate it.

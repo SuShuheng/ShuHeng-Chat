@@ -32,6 +32,7 @@ const cases = [
   ['test-conversation-image-tools.cjs', {IMAGE_CHAT_ANDROID:'0'}],
   ['test-conversation-image-tools.cjs', {IMAGE_CHAT_ANDROID:'1'}],
   ['test-background-recovery.cjs'],
+  ['test-android-durable-reconnect.cjs'],
   ['test-chat-sync-unified.cjs'],
   ['test-billing-settings.cjs', {BILLING_HISTORY_ONLY:'1', BILLING_THEME_ONLY:'0'}],
   ['test-app-update-ui.cjs'],

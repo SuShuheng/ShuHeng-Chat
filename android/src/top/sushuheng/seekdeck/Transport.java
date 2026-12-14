@@ -12,9 +12,11 @@ import java.util.regex.Pattern;
 
 final class Transport {
     static final ExecutorService pool=Executors.newFixedThreadPool(4);
+    // Readbacks must not wait behind long provider requests on the network pool.
+    static final ExecutorService replayReads=Executors.newSingleThreadExecutor();
     static final ConcurrentHashMap<String,HttpURLConnection> sockets=new ConcurrentHashMap<>();
     static final Set<String> active=ConcurrentHashMap.newKeySet();
-    static final Set<String> cancelled=ConcurrentHashMap.newKeySet();
+    static final ConcurrentHashMap<String,String> cancelled=new ConcurrentHashMap<>();
     static final Set<String> turns=ConcurrentHashMap.newKeySet();
     static boolean wholeTurn(){return !turns.isEmpty();}
     static final int MAX=20*1024*1024;
@@ -102,20 +104,41 @@ final class Transport {
                 }
                 if(events.length()==0&&i<cursor)return obj("state","missing");
             }
-        }
-        if(!terminal&&events.length()<32&&!active.contains(id)){
-            events.put(obj("type","error","message","background-chat-interrupted"));terminal=true;
+            // The writer appends terminal frames under this same monitor. Do
+            // not infer an interruption after unlocking between read and check.
+            if(!terminal&&events.length()<32&&!active.contains(id)){
+                events.put(obj("type","error","message","background-chat-interrupted"));terminal=true;
+            }
         }
         return obj("state",terminal?"done":"running","cursor",cursor+events.length(),"events",events);
     }
     static void record(File f,JSONObject event)throws Exception{
-        synchronized(Transport.class){if(!f.exists()||f.length()>32L*1024*1024)throw new IOException();
-            try(FileOutputStream out=new FileOutputStream(f,true)){out.write((event+"\n").getBytes(StandardCharsets.UTF_8));}}
+        synchronized(Transport.class){
+            if(!f.exists())throw new StreamFailure("replayWriteFailed");
+            if(f.length()>32L*1024*1024)throw new StreamFailure("replayByteLimit");
+            try(FileOutputStream out=new FileOutputStream(f,true)){out.write((event+"\n").getBytes(StandardCharsets.UTF_8));}
+            catch(IOException failure){throw new StreamFailure("replayWriteFailed");}
+        }
     }
-    static void cancel(String id){if(active.contains(id)){cancelled.add(id);HttpURLConnection h=sockets.get(id);if(h!=null)h.disconnect();}}
-    static void interrupt(){turns.clear();for(String id:active)cancel(id);}
+    static void cancel(String id){cancel(id,"bridgeCancelled");}
+    private static void cancel(String id,String reason){
+        if(active.contains(id)){cancelled.putIfAbsent(id,reason);HttpURLConnection h=sockets.get(id);if(h!=null)h.disconnect();}
+    }
+    static void interrupt(){turns.clear();for(String id:active)cancel(id,"serviceStopped");}
     static void stopWhenIdle(Context c){
         if(!wholeTurn()&&active.isEmpty())c.stopService(new Intent(c,GenerationService.class));
+    }
+    private static final class StreamFailure extends IOException{
+        final String reason;
+        StreamFailure(String reason){this.reason=reason;}
+    }
+    private static String failureReason(Exception error){
+        if(error instanceof StreamFailure)return ((StreamFailure)error).reason;
+        if(error instanceof SocketTimeoutException)return "readOrConnectTimeout";
+        if(error instanceof javax.net.ssl.SSLException)return "tlsFailed";
+        if(error instanceof ConnectException||error instanceof UnknownHostException)return "connectionFailed";
+        if(error instanceof EOFException)return "unexpectedEOF";
+        return error instanceof IOException?"ioFailure":"internalFailure";
     }
     static void request(MainActivity ui,JSONObject q)throws Exception{
         String id=q.getString("id");
@@ -181,28 +204,40 @@ final class Transport {
         final byte[] body=payload;final String ct=type;
         final String diagOp=purpose.equals("turnTitle")?"turnTitle":purpose.equals("deepSeekSearch")||purpose.equals("magpieSearch")?"webSearch":
             chat?"chat":path.endsWith("/asr")?"speechToText":path.endsWith("/tts")?"textToSpeech":method.equals("DELETE")?"fileDelete":"fileUpload";
-        final int trace=ui.diagnostics.ticket();
+        final int ticket=ui.diagnostics.ticket(),trace=ui.diagnostics.networkTrace();
         pool.execute(()->{
-            sockets.put(id,h);int total=0;
-            long started=SystemClock.elapsedRealtime();
-            ui.diagnostics.addIfCurrent(trace,"network","started",diagOp,method,0,-1);
+            sockets.put(id,h);
+            int total=0,frames=0,status=0;
+            long started=SystemClock.elapsedRealtime(),last=-1;
+            ui.diagnostics.stream(ticket,"started",diagOp,method,0,-1,"",trace,-1,-1,-1);
             try{
-                if(cancelled.contains(id))throw new InterruptedIOException();
+                if(cancelled.containsKey(id))throw new InterruptedIOException();
                 write(h,body,ct);
-                int status=h.getResponseCode();
-                ui.diagnostics.addIfCurrent(trace,"network",status>=300?"httpFailure":"response",diagOp,method,status,SystemClock.elapsedRealtime()-started);
+                status=h.getResponseCode();
+                ui.diagnostics.stream(ticket,status>=300?"httpFailure":"response",diagOp,method,status,SystemClock.elapsedRealtime()-started,"",trace,-1,-1,-1);
                 if(status>=300&&status<400)throw new IOException();
                 send(ui,id,log,obj("type","response","status",status,"contentType",h.getContentType()));
                 InputStream stream=status>=400?h.getErrorStream():h.getInputStream();
                 if(stream!=null)try(InputStream in=stream){
                     byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1){
-                        total+=n;if(total>MAX||cancelled.contains(id))throw new IOException();
+                        if(n==0)continue;
+                        last=SystemClock.elapsedRealtime();
+                        if(frames==0&&durable)ui.diagnostics.stream(ticket,"streamFirstBytes",diagOp,method,status,last-started,"",trace,-1,-1,-1);
+                        frames++;total+=n;
+                        if(total>MAX)throw new StreamFailure("responseByteLimit");
+                        if(cancelled.containsKey(id))throw new InterruptedIOException();
                         send(ui,id,log,obj("type","data","data",Base64.encodeToString(buf,0,n,Base64.NO_WRAP)));
                     }
                 }
                 send(ui,id,log,obj("type","end"));
-            }catch(Exception e){ui.diagnostics.addIfCurrent(trace,"network",cancelled.contains(id)?"cancelled":"transportFailure",diagOp,method,0,SystemClock.elapsedRealtime()-started);
-                try{send(ui,id,log,obj("type","error","message",cancelled.contains(id)?"请求已停止。":"网络请求中断。"));}catch(Exception ignored){}}
+                long now=SystemClock.elapsedRealtime();
+                ui.diagnostics.stream(ticket,"finished",diagOp,method,status,now-started,"",trace,total,frames,last<0?-1:now-last);
+            }catch(Exception e){
+                long now=SystemClock.elapsedRealtime();
+                String reason=cancelled.get(id);
+                ui.diagnostics.stream(ticket,reason==null?"transportFailure":"cancelled",diagOp,method,status,now-started,
+                    reason==null?failureReason(e):reason,trace,total,frames,last<0?-1:now-last);
+                try{send(ui,id,log,obj("type","error","message",reason!=null?"请求已停止。":"网络请求中断。"));}catch(Exception ignored){}}
             finally{h.disconnect();sockets.remove(id);cancelled.remove(id);active.remove(id);stopWhenIdle(app);}
         });
     }

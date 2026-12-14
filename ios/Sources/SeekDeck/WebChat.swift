@@ -196,7 +196,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private let location = ApproximateLocation()
     private var providerEpoch = UUID().uuidString
     private var downloadFiles = [ObjectIdentifier: URL]()
-    private static func makeNetwork(timeout: TimeInterval, resource: TimeInterval) -> URLSession {
+    private static func makeNetwork(timeout: TimeInterval, resource: TimeInterval, waitForConnection: Bool = false) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
@@ -204,6 +204,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = resource
+        config.waitsForConnectivity = waitForConnection
         return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     }
     private let network = DeckBridge.makeNetwork(timeout:180,resource:600)
@@ -211,7 +212,8 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     // URLSession's resource deadline counts the whole stream even while data
     // keeps arriving. Give model replies a longer, bounded lifetime without
     // changing the idle timeout or the policy for titles, searches and files.
-    private lazy var chatNetwork = Self.makeNetwork(timeout:180,resource:1800)
+    // When starting offline, let URLSession wait before transmitting this POST.
+    private lazy var chatNetwork = Self.makeNetwork(timeout:180,resource:1800,waitForConnection:true)
 
     private lazy var previewCDN = Self.makeNetwork(timeout:4,resource:6)
 
@@ -450,8 +452,10 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                   let value = obj["png"] as? String else { replyHandler(false,nil); return }
             replyHandler(CodeArtifactShare.copyPNG(value),nil)
         case "diagnosticStatus":
-            let snapshot=DeckDiagnostics.shared.status()
-            replyHandler(["enabled":snapshot.enabled,"entries":snapshot.entries.map(\.fields)],nil)
+            let snapshot=DeckDiagnostics.shared.status(knownRevision:obj["knownRevision"] as? Int)
+            replyHandler(["enabled":snapshot.enabled,"entries":snapshot.entries.map(\.fields),
+                          "storedBytes":snapshot.storedBytes,"maxBytes":snapshot.maxBytes,
+                          "revision":snapshot.revision,"unchanged":snapshot.unchanged],nil)
         case "diagnosticSetEnabled":
             guard let enabled=obj["enabled"] as? Bool else { replyHandler(false,nil); return }
             DeckDiagnostics.shared.setEnabled(enabled)
@@ -467,6 +471,19 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                let phase=obj["phase"] as? String, ["started","completed","failed","cancelled"].contains(phase),
                let event=DeckDiagnostics.Event(rawValue:phase) {
                 DeckDiagnostics.shared.record(.feature,event,operation:feature)
+            }
+            replyHandler(true,nil)
+        case "diagnosticStream":
+            if let kind=obj["kind"] as? String {
+                switch kind {
+                case "replayPaused": DeckDiagnostics.shared.record(.feature,.replayPaused,operation:.chat)
+                case "replayResumed": DeckDiagnostics.shared.record(.feature,.replayResumed,operation:.chat)
+                case "replayMissing","replayInvalidCursor","replayBridgeFailed":
+                    if let detail=DeckDiagnostics.Detail(rawValue:kind) {
+                        DeckDiagnostics.shared.record(.feature,.replayFailed,detail:detail,operation:.chat)
+                    }
+                default: break
+                }
             }
             replyHandler(true,nil)
         case "diagnosticScriptFault":
@@ -902,9 +919,8 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
             }
             replyHandler(chatContinuity.poll(id: id, cursor: cursor), nil)
         case "chatContinuityAck":
-            if let id = obj["id"] as? String, let transport = UUID(uuidString:id) {
+            if let id = obj["id"] as? String, let transport = UUID(uuidString:id), chatContinuity.ack(id:id) {
                 turnTransportOwners.removeValue(forKey:transport)
-                chatContinuity.ack(id:id)
             }
             replyHandler(true, nil)
         case "request":
@@ -1307,6 +1323,18 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         }
         var trace:DeckDiagnostics.Trace?
         var didReceiveHeaders=false
+        var streamingStatus:Int?
+        var streamingSSE=false
+        var buffer=Data()
+        var total=0
+        var frames=0
+        let frameClock=ContinuousClock()
+        var lastBurst: ContinuousClock.Instant?
+        func lastDataAgoMs() -> Int? {
+            guard let lastBurst else { return nil }
+            let age = lastBurst.duration(to:frameClock.now).components
+            return Int(clamping:age.seconds * 1_000 + age.attoseconds / 1_000_000_000_000_000)
+        }
         do {
             let transport: URLSession
             switch operation {
@@ -1315,22 +1343,40 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
             default: transport = network
             }
             let method = request.httpMethod.flatMap(DeckDiagnostics.Method.init(rawValue:))
-            let (bytes, response) = try await DeckDiagnostics.network(operation,method:method,onTrace:{trace=$0}) {try await transport.bytes(for:request)}
+            func openHeaders(probe: DeckChatPreflightMetrics? = nil) async throws -> (URLSession.AsyncBytes,URLResponse) {
+                try await DeckDiagnostics.network(operation,method:method,onTrace:{trace=$0}) {try await transport.bytes(for:request,delegate:probe)}
+            }
+            let (bytes, response): (URLSession.AsyncBytes,URLResponse)
+            if durable && operation == .chat && request.httpMethod == "POST" {
+                (bytes,response) = try await DeckChatPreflight.open(isCurrent:isCurrent,onRetry:{ error in
+                    trace?.note(.reconnectAttempt,code:(error as? URLError)?.code.rawValue,detail:.noConnection)
+                }) {
+                    let probe = DeckChatPreflightMetrics()
+                    do { return try await openHeaders(probe:probe) }
+                    catch {
+                        guard DeckChatPreflight.candidate(error) else { throw error }
+                        let notSubmitted=try await probe.provenUnsent()
+                        throw DeckChatPreflight.Failure(original:error,provenUnsent:notSubmitted)
+                    }
+                }
+            } else {
+                (bytes,response) = try await openHeaders()
+            }
+            if durable {chatContinuity.setDiagnosticTrace(trace,id:id)}
             didReceiveHeaders=true
             guard let http = response as? HTTPURLResponse,
                   isCurrent(), !Task.isCancelled else { throw URLError(.badServerResponse) }
             let type = http.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"
             await emit(["id": id, "type": "response", "status": http.statusCode, "contentType": type])
-            var buffer = Data()
-            var total = 0
-            let frameClock = ContinuousClock()
-            var lastBurst: ContinuousClock.Instant?
             let sse = type.lowercased().contains("text/event-stream")
             let isError = !(200..<300).contains(http.statusCode)
+            streamingStatus=http.statusCode
+            streamingSSE=sse
             for try await byte in bytes {
                 try Task.checkCancellation()
                 buffer.append(byte)
                 total += 1
+                if total == 1 && durable {trace?.note(.streamFirstBytes)}
                 if total > (isError ? 64_000 : 64_000_000) { throw URLError(.dataLengthExceedsMaximum) }
                 // A model emits many SSE lines for a long code response. For
                 // recoverable chats, batch them to avoid exhausting the bounded
@@ -1338,7 +1384,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 if !isError && (buffer.count >= 8192 || (sse && byte == 10 &&
                     (!durable || (lastBurst.map { $0.duration(to:frameClock.now) >= .milliseconds(65) } ?? true)))) {
                     await emit(["id": id, "type": "data", "data": buffer.base64EncodedString()])
-                    if durable { lastBurst = frameClock.now }
+                    if durable { frames += 1; lastBurst = frameClock.now }
                     buffer.removeAll(keepingCapacity: true)
                 }
             }
@@ -1349,18 +1395,30 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                     if let key, !key.isEmpty { message = message.replacingOccurrences(of: key, with: "[redacted]") }
                     buffer = Data(message.utf8)
                 }
+                if durable { frames += 1; lastBurst = frameClock.now }
                 await emit(["id": id, "type": "data", "data": buffer.base64EncodedString()])
             }
             if !Task.isCancelled {
-                trace?.note(.finished,status:http.statusCode,bytes:total)
+                trace?.note(.finished,status:http.statusCode,bytes:total,frames:durable ? frames : nil,lastDataAgoMs:lastDataAgoMs())
                 await emit(["id": id, "type": "end"])
+            } else {
+                trace?.note(.cancelled,bytes:total,frames:durable ? frames : nil,lastDataAgoMs:lastDataAgoMs())
             }
         } catch {
+            // A 2xx SSE socket can fail between flushes. Deliver already
+            // received bytes before the terminal; never replay a raw HTTP error body.
+            if DeckChatPreflight.canDrainInterruptedTail(durable:durable,status:streamingStatus,sse:streamingSSE,
+                                                          current:isCurrent(),cancelled:Task.isCancelled,bytes:buffer.count) {
+                frames += 1
+                lastBurst=frameClock.now
+                await emit(["id":id,"type":"data","data":buffer.base64EncodedString()])
+            }
             if !Task.isCancelled {
                 let code = (error as? URLError)?.code.rawValue ?? -1
-                if didReceiveHeaders {trace?.note(.transportFailure,code:code)}
+                if didReceiveHeaders {trace?.note(.transportFailure,code:code,bytes:total,frames:durable ? frames : nil,lastDataAgoMs:lastDataAgoMs())}
                 await emit(["id": id, "type": "error", "message": "网络请求失败或中断（\(code)）。"])
-            } else if didReceiveHeaders {trace?.note(.cancelled)}
+            } else if didReceiveHeaders {trace?.note(.cancelled,code:(error as? URLError)?.code.rawValue,bytes:total,
+                frames:durable ? frames : nil,lastDataAgoMs:lastDataAgoMs())}
         }
     }
 

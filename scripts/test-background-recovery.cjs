@@ -30,7 +30,7 @@ const server = http.createServer((req,res) => {
   await page.addInitScript(()=>{
    const nativeKey='fixture-background-journal'
    const blank={chats:{},pictures:{},chatPosts:0,imagePosts:0,acks:[],turns:[],hiddenPolls:0,
-     cancellations:[],imageRejections:0,hiddenImagePosts:0}
+     cancellations:[],imageRejections:0,hiddenImagePosts:0,recoveryNotes:[],reconnectFaults:0}
    const read=()=>JSON.parse(sessionStorage.getItem(nativeKey)??JSON.stringify(blank))
    const write=x=>sessionStorage.setItem(nativeKey,JSON.stringify(x))
    window.mockJournal=read
@@ -52,6 +52,7 @@ const server = http.createServer((req,res) => {
     if(req.op==='location')return{status:'denied'}
     if(req.op==='publicPricing')throw Error('offline')
     const book=read()
+    if(req.op==='diagnosticStream'){book.recoveryNotes.push(req.kind);write(book);return true}
     if(req.op==='magpieImageCancel'||req.op==='cancel'){
       book.cancellations.push({op:req.op,id:req.jobId??req.id})
       write(book)
@@ -73,7 +74,9 @@ const server = http.createServer((req,res) => {
       const narration=JSON.stringify(latest).includes('[App image tool result:')
       const planner=!narration&&JSON.stringify(latest).includes('User explicitly requests')
       if(!planner&&!narration) book.chatPosts++
-      book.chats[req.id]={started:Date.now(),id:req.id,planner,narration,turnId:req.turnId};write(book)
+      const scenario=JSON.stringify(latest).includes('RECONNECT_BRIDGE')?'reconnect':JSON.stringify(latest).includes('TERMINAL_WITH_TAIL')?'terminal':undefined
+      book.chats[req.id]={started:Date.now(),id:req.id,planner,narration,turnId:req.turnId,scenario};write(book)
+      if(scenario==='reconnect')throw Error('The native request was accepted, but its callback was lost')
       return true
     }
     if(req.op==='chatContinuityPoll'){
@@ -84,8 +87,23 @@ const server = http.createServer((req,res) => {
       if(!window.leaseAvailable)return {state:'paused'}
      }
      const job=book.chats[req.id]
-     if(!job||job.purged)return {state:'missing',events:[],cursor:0}
+     if(job?.purged||req.id==='9427c762-ab20-4ee0-a8af-2e8751d8c001')return {state:'gap',events:[],cursor:req.cursor}
+     if(!job)return {state:'missing',events:[],cursor:0}
      const id=req.id
+     if(job.scenario==='reconnect'&&req.cursor>0&&book.reconnectFaults<5){
+      book.reconnectFaults++;write(book)
+      if(book.reconnectFaults===3)return {state:'missing',events:[],cursor:0}
+      throw Error('simulated WebView bridge dropout after first bytes')
+     }
+     if(job.scenario==='terminal'){
+      const result=[{type:'response',id,status:200,contentType:'text/event-stream'},
+       sse(id,{type:'message_start',message:{id,model:'deepseek-flash'}},
+        {type:'content_block_start',index:0,content_block:{type:'text',text:''}},
+        {type:'content_block_delta',index:0,delta:{type:'text_delta',text:'TAIL_PART_ONE'}}),
+       sse(id,{type:'content_block_delta',index:0,delta:{type:'text_delta',text:'_TAIL_PART_TWO'}}),
+       {type:'error',id,message:'chat-background-interrupted'}]
+      return {state:'done',events:result.slice(req.cursor),cursor:result.length}
+     }
      if(job.planner){
       if(window.hideBeforeImage){
        window.hideBeforeImage=false
@@ -299,18 +317,41 @@ const server = http.createServer((req,res) => {
   await page.reload()
   await page.locator('[data-glass-tab=history]').click()
   await page.getByText('图片总结中断诊断',{exact:true}).first().click()
-  await page.waitForFunction(n=>window.mockJournal().acks.filter(a=>a==='chatContinuityAck').length>n,previousAckCount)
-  const msg=await page.evaluate(async()=>{
+  const readRecovered=()=>page.evaluate(async()=>{
     const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('chat-demo',12);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})
     const row=await new Promise((resolve,reject)=>{const r=db.transaction('sessions').objectStore('sessions').get('missing-narration');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})
     db.close();return row.messages.find(m=>m.id==='a')
   })
+  let msg
+  for(let i=0;i<40;i++){
+    msg=await readRecovered()
+    if(msg.status==='stopped')break
+    await page.waitForTimeout(250)
+  }
+  assert.equal(await page.evaluate(()=>window.mockJournal().acks.filter(a=>a==='chatContinuityAck').length),previousAckCount)
   assert.equal(msg.status,'stopped')
   assert.equal(msg.error.kind,'interrupted')
   assert.equal(msg.imageSummary,'unavailable')
   assert.equal(msg.imageJob.state,'complete')
   assert.equal(await page.evaluate(()=>window.mockJournal().imagePosts),4)
+  // Use a fresh official Messages conversation for this fixture.
+  await openSidebar()
+  await page.locator('[data-mobile-drawer="left"]').getByRole('button',{name:'开启新对话',exact:true}).click()
+  const beforeRetry=await page.evaluate(()=>window.mockJournal().chatPosts)
+  await input.fill('RECONNECT_BRIDGE')
+  await input.press('Enter')
+  const expected=page.locator('[data-model-reply]').last()
+  await page.waitForFunction(()=>window.mockJournal().reconnectFaults===5,{},{timeout:25000})
+  await page.waitForFunction(()=>window.mockJournal().recoveryNotes.includes('replayResumed'))
+  await expected.locator('.ds-assistant-message-main-content').getByText(/完成/).waitFor({timeout:12000})
+  assert.equal(await page.evaluate(()=>window.mockJournal().chatPosts),beforeRetry+1)
+  await input.fill('TERMINAL_WITH_TAIL')
+  await input.press('Enter')
+  await page.locator('[data-model-reply]').last().getByText('TAIL_PART_ONE_TAIL_PART_TWO',{exact:true}).waitFor()
+  await page.locator('[data-model-reply]').last().getByText(/后台结果无法确认/).waitFor()
+  assert.equal(await page.evaluate(()=>window.mockJournal().chatPosts),beforeRetry+2)
   assert.deepEqual(errors,[])
+  console.log('PASS reconnect: lost submit callback, five temporary read failures, recovered original request without duplicate POST, preserved tail before terminal error')
   console.log('PASS background: hidden tool turn, paused lease, live stream replay without duplicate POST, durable recovery and draft restore')
  }finally{await browser.close();server.close()}
 })().catch(error=>{console.error(error);process.exitCode=1})

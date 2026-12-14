@@ -15,8 +15,25 @@ enum DeckWebPresentation: Equatable {
     var visibilityChanged: (() -> Void)?
     private var lastSize = CGSize.zero
 
+    private func disablePagePinch() {
+        // The chat shell stays at its configured layout scale. Image zoom
+        // is handled by pointer gestures inside the image viewer.
+        if let pinch = scrollView.pinchGestureRecognizer, pinch.isEnabled {
+            pinch.isEnabled = false
+        }
+    }
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        disablePagePinch()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        disablePagePinch()
         lastSize = .zero
         visibilityChanged?()
     }

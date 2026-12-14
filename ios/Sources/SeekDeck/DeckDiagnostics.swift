@@ -11,6 +11,7 @@ final class DeckDiagnostics: @unchecked Sendable {
         case started, response, redirectAllowed, redirectBlocked, completed, recoveredWork, enabled, submit, upload, poll, download, parsed, parseFailed, stageFailed
         case httpFailure, transportFailure, rejectedRequest, finished, failed, cancelled
         case pageFailed, processTerminated, recovered, scriptError, unhandledRejection
+        case streamFirstBytes, streamStopped, replayPaused, replayResumed, replayFailed, replayCompacted, reconnectAttempt
     }
     enum Operation: String, Codable {
         case chat, turnTitle, deepSeekSearch, magpieSearch, speechRecognition, speechReadAloud, fileUpload, fileDelete, providerRequest
@@ -33,6 +34,9 @@ final class DeckDiagnostics: @unchecked Sendable {
         case locked, pageRange, cannotCompress, tooManyParts, preciseTooLarge, precisePages, tokenRequired, tokenRejected, invalidResult
         case uploadSignatureRejected, uploadExpired, uploadRedirect, uploadForbidden, uploadServerError, uploadNotConfirmed, uploadEndpoint, uploadHTTP
         case foregroundLeaseEnded, backgroundLeaseExpired
+        case replayOversizedChunk, replayEventLimit, replayJobByteLimit, replayTotalByteLimit
+        case bridgeCancelled, providerChanged, workWindowExpired
+        case replayMissing, replayInvalidCursor, replayBridgeFailed
         case image, imageOCR, pdf, pdfUnreadable, pdfLocked, pdfSplit, pdfNoText, pdfTextLimit, pdfRange, pdfTimeout
         case imageBusy = "image-busy", imageInvalid = "image-invalid", imageQuota = "image-quota"
         case imageUnknown = "image-outcome-uncertain", imageGateway = "image-gateway", imageTimeout = "image-timeout"
@@ -50,6 +54,8 @@ final class DeckDiagnostics: @unchecked Sendable {
         let operation: Operation?
         let method: Method?
         let span: Int?
+        let frames: Int?
+        let lastDataAgoMs: Int?
         var fields: [String:Any] {
             var value: [String:Any] = ["time":time, "area":area.rawValue, "event":event.rawValue]
             if let detail { value["detail"]=detail.rawValue }
@@ -60,6 +66,8 @@ final class DeckDiagnostics: @unchecked Sendable {
             if let operation { value["operation"]=operation.rawValue }
             if let method { value["method"]=method.rawValue }
             if let span { value["span"]=span }
+            if let frames { value["frames"]=frames }
+            if let lastDataAgoMs { value["lastDataAgoMs"]=lastDataAgoMs }
             return value
         }
     }
@@ -69,67 +77,155 @@ final class DeckDiagnostics: @unchecked Sendable {
     private let defaults: UserDefaults
     private let file: URL?
     private let enabledKey = "shc.diagnostics.enabled"
-    private let capacity: Int
+    static let defaultMaxBytes = 1_000_000
+    private let maxBytes: Int
     private var items: [Entry] = []
+    private var encoded: [Data] = []
+    private var storedBytes = 0
+    private var needsRewrite = false
+    private var revision = Int.random(in:1...900_000_000)
     private var nextSpan = Int.random(in:1...900_000_000)
+    private let encoder = JSONEncoder()
+    private let legacyFile: URL?
 
     init(defaults: UserDefaults = .standard,
          directory: URL? = FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first,
-         capacity: Int = 300) {
+         maxBytes: Int = DeckDiagnostics.defaultMaxBytes) {
         self.defaults = defaults
-        self.capacity = min(300,max(1,capacity))
-        file = directory?.appendingPathComponent("shuheng-diagnostics-v1.json")
-        if let file, let size = (try? file.resourceValues(forKeys:[.fileSizeKey]))?.fileSize, size <= 256_000,
-           let data = try? Data(contentsOf:file), let decoded = try? JSONDecoder().decode([Entry].self,from:data) {
-            items = Array(decoded.suffix(self.capacity))
+        self.maxBytes = max(256,min(Self.defaultMaxBytes,maxBytes))
+        file = directory?.appendingPathComponent("shuheng-diagnostics-v2.jsonl")
+        legacyFile = directory?.appendingPathComponent("shuheng-diagnostics-v1.json")
+        let decoder = JSONDecoder()
+        func read(_ path: URL?, limit: Int) -> Data? {
+            guard let path, let size=(try? path.resourceValues(forKeys:[.fileSizeKey]))?.fileSize,
+                  size <= limit, let handle=try? FileHandle(forReadingFrom:path) else { return nil }
+            defer {try? handle.close()}
+            guard let data=try? handle.read(upToCount:limit+1), data.count <= limit else { return nil }
+            return data
         }
+        if let data=read(file,limit:Self.defaultMaxBytes) {
+            for row in data.split(separator:10) {
+                if let entry=try? decoder.decode(Entry.self,from:Data(row)) { stage(entry) }
+            }
+            // Discard torn/unknown lines before another append, so a partial
+            // last line can never swallow a new valid event on restart.
+            needsRewrite = storedBytes != data.count || data.last != 10
+        } else if let data=read(legacyFile,limit:Self.defaultMaxBytes),
+                  let decoded=try? decoder.decode([Entry].self,from:data) {
+            for entry in decoded { stage(entry) }
+            needsRewrite = true
+            if rewrite(), let legacyFile {try? FileManager.default.removeItem(at:legacyFile)}
+        }
+    }
+
+    private func advanceRevision() {
+        revision = revision == 1_000_000_000 ? 1 : revision + 1
+    }
+
+    @discardableResult private func stage(_ item: Entry) -> Data? {
+        guard var line=try? encoder.encode(item) else { return nil }
+        line.append(10)
+        guard line.count <= maxBytes else {return nil}
+        items.append(item)
+        encoded.append(line)
+        storedBytes += line.count
+        if storedBytes > maxBytes {
+            let keep = max(maxBytes * 9 / 10,line.count)
+            var remove = 0
+            while storedBytes > keep {
+                storedBytes -= encoded[remove].count
+                remove += 1
+            }
+            items.removeFirst(remove)
+            encoded.removeFirst(remove)
+            needsRewrite = true
+        }
+        return line
+    }
+
+    @discardableResult private func rewrite() -> Bool {
+        guard let file else { return false }
+        var data=Data()
+        data.reserveCapacity(storedBytes)
+        for line in encoded {data.append(line)}
+        do {
+            #if os(iOS)
+            try data.write(to:file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try data.write(to:file,options:.atomic)
+            #endif
+            needsRewrite=false
+            return true
+        } catch { needsRewrite=true; return false }
+    }
+
+    private func persist(_ line: Data) {
+        guard let file else {return}
+        if needsRewrite || !FileManager.default.fileExists(atPath:file.path) {
+            _=rewrite()
+            return
+        }
+        do {
+            let handle=try FileHandle(forWritingTo:file)
+            defer {try? handle.close()}
+            let end=try handle.seekToEnd()
+            if end != UInt64(storedBytes-line.count) {
+                _=rewrite()
+                return
+            }
+            try handle.write(contentsOf:line)
+        } catch {needsRewrite=true}
     }
 
     func setEnabled(_ value: Bool) {
         lock.withLock {
             let changed = defaults.bool(forKey:enabledKey) != value
             defaults.set(value,forKey:enabledKey)
+            if changed { advanceRevision() }
             if changed && value { append(.app,.enabled,detail:nil,status:nil,code:nil,bytes:nil,elapsedMs:nil) }
         }
     }
 
-    func status() -> (enabled: Bool, entries: [Entry]) {
+    func status(knownRevision: Int? = nil) -> (enabled: Bool, entries: [Entry], storedBytes: Int, maxBytes: Int, revision: Int, unchanged: Bool) {
         lock.withLock {
             let enabled = defaults.bool(forKey:enabledKey)
-            return (enabled, enabled ? items : [])
+            let unchanged = knownRevision == revision
+            return (enabled, enabled && !unchanged ? items : [], enabled ? storedBytes : 0, maxBytes, revision, unchanged)
         }
     }
 
     func clear() {
         lock.withLock {
             items.removeAll()
+            encoded.removeAll()
+            storedBytes=0
+            needsRewrite=false
+            advanceRevision()
             if let file { try? FileManager.default.removeItem(at:file) }
+            if let legacyFile { try? FileManager.default.removeItem(at:legacyFile) }
         }
     }
 
     func record(_ area: Area, _ event: Event, detail: Detail? = nil, status: Int? = nil,
                 code: Int? = nil, bytes: Int? = nil, elapsedMs: Int? = nil,
-                operation: Operation? = nil, method: Method? = nil, span: Int? = nil) {
+                operation: Operation? = nil, method: Method? = nil, span: Int? = nil,
+                frames: Int? = nil, lastDataAgoMs: Int? = nil) {
         lock.withLock {
             guard defaults.bool(forKey:enabledKey) else { return }
-            append(area,event,detail:detail,status:status,code:code,bytes:bytes,elapsedMs:elapsedMs,operation:operation,method:method,span:span)
+            append(area,event,detail:detail,status:status,code:code,bytes:bytes,elapsedMs:elapsedMs,operation:operation,method:method,span:span,frames:frames,lastDataAgoMs:lastDataAgoMs)
         }
     }
 
-    private func append(_ area: Area, _ event: Event, detail: Detail?, status: Int?, code: Int?, bytes: Int?, elapsedMs: Int?, operation: Operation? = nil, method: Method? = nil, span: Int? = nil) {
+    private func append(_ area: Area, _ event: Event, detail: Detail?, status: Int?, code: Int?, bytes: Int?, elapsedMs: Int?, operation: Operation? = nil, method: Method? = nil, span: Int? = nil, frames: Int? = nil, lastDataAgoMs: Int? = nil) {
         func bounded(_ value: Int?, _ allowed: ClosedRange<Int>) -> Int? { value.flatMap { allowed.contains($0) ? $0 : nil } }
-        items.append(Entry(time:Int64(Date().timeIntervalSince1970 * 1000),area:area,event:event,detail:detail,
+        let entry = Entry(time:Int64(Date().timeIntervalSince1970 * 1000),area:area,event:event,detail:detail,
                            status:bounded(status,100...599),code:bounded(code,-100_000...100_000),
                            bytes:bounded(bytes,0...200_000_000),elapsedMs:bounded(elapsedMs,0...86_400_000),
-                           operation:operation,method:method,span:bounded(span,1...1_000_000_000)))
-        if items.count > capacity { items.removeFirst(items.count-capacity) }
-        if let file, let data=try? JSONEncoder().encode(items) {
-#if os(iOS)
-            try? data.write(to:file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
-#else
-            try? data.write(to:file,options:.atomic)
-#endif
-        }
+                           operation:operation,method:method,span:bounded(span,1...1_000_000_000),
+                           frames:bounded(frames,0...1_000_000),lastDataAgoMs:bounded(lastDataAgoMs,0...86_400_000))
+        guard let line=stage(entry) else {return}
+        advanceRevision()
+        persist(line)
     }
 
     struct Trace: Sendable {
@@ -140,10 +236,12 @@ final class DeckDiagnostics: @unchecked Sendable {
         let method: Method?
         let started: UInt64
 
-        func note(_ event: Event, status: Int? = nil, code: Int? = nil, bytes: Int? = nil) {
+        func note(_ event: Event, status: Int? = nil, code: Int? = nil, bytes: Int? = nil,
+                  detail: Detail? = nil, frames: Int? = nil, lastDataAgoMs: Int? = nil) {
             let elapsed = (DispatchTime.now().uptimeNanoseconds &- started)/1_000_000
-            journal.record(area,event,status:status,code:code,bytes:bytes,
-                elapsedMs:Int(min(elapsed,86_400_000)),operation:operation,method:method,span:id)
+            journal.record(area,event,detail:detail,status:status,code:code,bytes:bytes,
+                elapsedMs:Int(min(elapsed,86_400_000)),operation:operation,method:method,span:id,
+                frames:frames,lastDataAgoMs:lastDataAgoMs)
         }
     }
 
@@ -197,10 +295,21 @@ final class DeckDiagnostics: @unchecked Sendable {
             if let operation=entry.operation { line += " op=\(operation.rawValue)" }
             if let method=entry.method { line += " method=\(method.rawValue)" }
             if let span=entry.span { line += " trace=\(span)" }
+            if let frames = entry.frames { line += " frames=\(frames)" }
+            if let lastDataAgoMs = entry.lastDataAgoMs { line += " lastDataAgoMs=\(lastDataAgoMs)" }
             return line
         }
-        return (["ShuHeng Chat diagnostic log",
-                 "App \(safeVersion(version)) (build \(safeVersion(build))); iOS/iPadOS \(safeVersion(os))",
-                 "Local structured events. No credentials, URLs, document content or chat text.", ""]+entries).joined(separator:"\n")+"\n"
+        let header=["ShuHeng Chat diagnostic log",
+                    "App \(safeVersion(version)) (build \(safeVersion(build))); iOS/iPadOS \(safeVersion(os))",
+                    "Local structured events. No credentials, URLs, document content or chat text.", "", ""].joined(separator:"\n")
+        var room=snapshot.maxBytes-header.utf8.count
+        var kept:[String]=[]
+        for line in entries.reversed() {
+            let size=line.utf8.count+1
+            if size > room {break}
+            kept.append(line)
+            room -= size
+        }
+        return header+kept.reversed().map {$0+"\n"}.joined()
     }
 }
