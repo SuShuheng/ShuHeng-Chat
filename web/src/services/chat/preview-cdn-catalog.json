@@ -1,0 +1,66 @@
+{
+  "three-r128": {
+    "sha256": "9274bbcec8d96168626c732b5d31c775aa8cfb7eaa0599bec0c175908a2c1ce2",
+    "origins": [
+      "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"
+    ],
+    "mirrors": [
+      "https://registry.npmmirror.com/three/0.128.0/files/build/three.min.js",
+      "https://cdn.jsdmirror.com/npm/three@0.128.0/build/three.min.js",
+      "https://cdn.bootcdn.net/ajax/libs/three.js/r128/three.min.js",
+      "https://cdn.staticfile.net/three.js/r128/three.min.js",
+      "https://lib.baomitu.com/three.js/r128/three.min.js"
+    ]
+  },
+  "three-r128-orbit": {
+    "sha256": "02bb4ade710f3e607329e37a21f098bc3ac70eb6e33daf8a65e79f4db785e7b2",
+    "origins": [
+      "https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js",
+      "https://unpkg.com/three@0.128.0/examples/js/controls/OrbitControls.js"
+    ],
+    "mirrors": [
+      "https://registry.npmmirror.com/three/0.128.0/files/examples/js/controls/OrbitControls.js",
+      "https://cdn.jsdmirror.com/npm/three@0.128.0/examples/js/controls/OrbitControls.js"
+    ]
+  },
+  "jquery-3.7.1": {
+    "sha256": "fc9a93dd241f6b045cbff0481cf4e1901becd0e12fb45166a8f17f95823f0b1a",
+    "origins": [
+      "https://code.jquery.com/jquery-3.7.1.min.js",
+      "https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js",
+      "https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js",
+      "https://unpkg.com/jquery@3.7.1/dist/jquery.min.js"
+    ],
+    "mirrors": [
+      "https://registry.npmmirror.com/jquery/3.7.1/files/dist/jquery.min.js",
+      "https://cdn.jsdmirror.com/npm/jquery@3.7.1/dist/jquery.min.js",
+      "https://cdn.bootcdn.net/ajax/libs/jquery/3.7.1/jquery.min.js",
+      "https://cdn.staticfile.net/jquery/3.7.1/jquery.min.js"
+    ]
+  },
+  "d3-7.9.0": {
+    "sha256": "f2094bbf6141b359722c4fe454eb6c4b0f0e42cc10cc7af921fc158fceb86539",
+    "origins": [
+      "https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js",
+      "https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js",
+      "https://unpkg.com/d3@7.9.0/dist/d3.min.js"
+    ],
+    "mirrors": [
+      "https://registry.npmmirror.com/d3/7.9.0/files/dist/d3.min.js",
+      "https://cdn.jsdmirror.com/npm/d3@7.9.0/dist/d3.min.js",
+      "https://cdn.bootcdn.net/ajax/libs/d3/7.9.0/d3.min.js",
+      "https://lib.baomitu.com/d3/7.9.0/d3.min.js"
+    ]
+  },
+  "chartjs-4.4.1": {
+    "sha256": "74401d738dd3e03ee5dfb3b6841210fe2c4ead8a960c4011ca4ba0b78a9fd8f3",
+    "origins": [
+      "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js",
+      "https://unpkg.com/chart.js@4.4.1/dist/chart.umd.js"
+    ],
+    "mirrors": [
+      "https://registry.npmmirror.com/chart.js/4.4.1/files/dist/chart.umd.js",
+      "https://cdn.jsdmirror.com/npm/chart.js@4.4.1/dist/chart.umd.js"
+    ]
+  }
+}

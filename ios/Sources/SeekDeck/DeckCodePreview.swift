@@ -23,7 +23,7 @@ final class DeckCodePreview: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     @discardableResult
     func show(in owner: WKWebView, id: String, html: String, frame: CGRect, networkHosts: [String] = []) -> Bool {
-        guard !id.isEmpty, id.utf8.count <= 128, html.utf8.count <= 1_048_576,
+        guard !id.isEmpty, id.utf8.count <= 128, html.utf8.count <= 3_000_000,
               let frame = clipped(frame, in: owner) else {
             hide()
             return false

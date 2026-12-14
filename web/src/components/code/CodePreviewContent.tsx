@@ -5,7 +5,7 @@ import {useTranslate} from '../../i18n/index.js'
 import {isNative,sendNativeMessage} from '../../services/api/nativeBridge.js'
 import {selectCodeView,useCodePreview} from '../../services/chat/codePreview.js'
 import {CodeShare,SVGImage} from './CodeTools.js'
-import {previewFingerprint,previewGrant,previewNetworkHosts,setPreviewGrant} from '../../services/chat/previewNetwork.js'
+import {needsPreviewCDNMirror,prepareAuthorizedHTML,previewCDNs,previewFingerprint,previewGrant,previewNetworkHosts,setPreviewGrant} from '../../services/chat/previewNetwork.js'
 import {showToast} from '../base/toastState.js'
 import {PreviewNetworkDialog,usePreviewNetworkCopy} from './PreviewNetworkDialog.js'
 import styles from './CodeArtifacts.module.css'
@@ -55,6 +55,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
   const networkText=usePreviewNetworkCopy()
   const anchor=useRef<HTMLDivElement>(null)
   const [failure,setFailure]=useState<string|null>(null)
+  const [retry,retryPreview]=useReducer((n:number)=>n+1,0)
   const native=Boolean(isNative && preview?.kind==='html')
   const code=preview?.kind==='html'?preview.code:''
   const hosts=useMemo(()=>native?previewNetworkHosts(code):[],[native,code])
@@ -99,6 +100,12 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
     if(!native || !visible || view!=='render' || !preview || !element || networkWaiting)return
     let disposed=false
     let shown=false
+    const useMirror=authorized&&needsPreviewCDNMirror(preview.code)
+    const browserHosts=hosts.filter(host=>previewCDNs.some(cdn=>cdn===host))
+    let preparedHtml=useMirror?undefined:preview.code
+    let preparing=false
+    let preparationFailed=false
+    setFailure(null)
     let frame=0
     let last=''
     const hide=()=>{
@@ -118,6 +125,20 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
       const covered=element.closest('[inert]') || Array.from(document.querySelectorAll('dialog[open], [role="dialog"]:not([hidden]), [role="menu"], [role="listbox"]'))
         .some(other=>!other.contains(element)&&other.getClientRects().length>0)
       if(covered || width<8 || height<8 || getComputedStyle(element).visibility==='hidden'){hide();return}
+      if(preparedHtml===undefined){
+        if(preparing||preparationFailed)return
+        preparing=true
+        void prepareAuthorizedHTML(preview.code,()=>!disposed&&!document.hidden&&!!hash&&previewGrant(hash,hosts)).then(html=>{
+          if(disposed)return
+          preparedHtml=html
+          schedule()
+        }).catch(()=>{
+          if(disposed)return
+          preparationFailed=true
+          setFailure(preview.id)
+        })
+        return
+      }
       // Native always draws its own accessible handle at the left of its
       // preview. Only forward the localized action, never CSS grip geometry.
       const gripLabel=element.closest('#conversation-details')?.querySelector('[data-right-pane-grip]')?.getAttribute('aria-label')??'Back'
@@ -126,7 +147,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
       last=next
       const show=!shown
       shown=true
-      void sendNativeMessage(show ? {op:'codePreviewShow',id:preview.id,html:preview.code,x,y,width,height,gripLabel,...(authorized&&{networkHosts:hosts})} :
+      void sendNativeMessage(show ? {op:'codePreviewShow',id:preview.id,html:preview.code,...(useMirror&&{renderHtml:preparedHtml}),x,y,width,height,gripLabel,...(authorized&&{networkHosts:browserHosts})} :
         {op:'codePreviewMove',id:preview.id,x,y,width,height,gripLabel}).then(result=>{
           if(disposed||!shown||last!==next)return
           if(!show && result===false){
@@ -171,7 +192,7 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
       document.removeEventListener('transitionend',schedule,true)
       hide()
     }
-  },[native,preview,visible,view,networkWaiting,authorized,hosts])
+  },[native,preview,visible,view,networkWaiting,authorized,hosts,hash,retry])
   if(!preview)return null
   return <section className={styles.side} data-testid="code-preview-content" aria-label={preview.name}>
     <div className={styles.sideHeader} hidden={expanded}>
@@ -199,10 +220,11 @@ export function CodePreviewContent({visible,expanded,onExpand,expandLabel}:{
     {view==='source' ? <PreviewSource code={preview.code} language={preview.kind} /> :
       preview.kind==='svg' ? <SVGImage code={preview.code} /> :
         native ? <div ref={anchor} className={styles.nativeSlot} data-testid="native-code-preview">
-          {failure===preview.id ? <p role="status">{t('codePreviewFailed')}</p> : <span className={styles.placeholder}>{t('codeRendering')}</span>}
+          {failure===preview.id ? <div role="status"><p>{authorized&&needsPreviewCDNMirror(code)?networkText.loadError:t('codePreviewFailed')}</p>
+            <button type="button" className={styles.action} onClick={retryPreview}>{networkText.retry}</button></div> : <span className={styles.placeholder}>{t('codeRendering')}</span>}
         </div> :
         <iframe title={preview.name} className={styles.frame} sandbox="" referrerPolicy="no-referrer" srcDoc={source} />}
-    {native&&visible&&view==='render'&&needsConsent&&<PreviewNetworkDialog hosts={hosts} onAllow={allowNetwork}
+    {native&&visible&&view==='render'&&needsConsent&&<PreviewNetworkDialog hosts={hosts} mirror={needsPreviewCDNMirror(code)} onAllow={allowNetwork}
       onDecline={()=>setDeferred(openSignal)}/>}
   </section>
 }

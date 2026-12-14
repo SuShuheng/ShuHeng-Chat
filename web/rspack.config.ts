@@ -90,6 +90,7 @@ export const createConfig = ({
           toType: 'file' as const,
         })),
         { from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' },
+        { from: path.resolve(root, 'src/services/chat/preview-cdn-catalog.json'), to: 'preview-cdn-catalog.json', toType: 'file' },
         { from: path.resolve(root, 'src/components/code/preview-fit.txt'), to: 'preview-fit.txt', toType: 'file' },
         {
           from: path.resolve(root, 'src/components/code/vendor/three-r160.module.js'),

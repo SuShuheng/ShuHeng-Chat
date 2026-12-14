@@ -26,7 +26,8 @@ const server=http.createServer((req,res)=>{
       {name:'iPhone',width:390,height:844,phone:true},
       {name:'iPad',width:1024,height:768},
       {name:'Android',width:412,height:915,phone:true},
-    ])for(const format of ['completions','responses','magpie-gpt','responses-interleaved','completions-interleaved','messages','deepseek-responses','magpie-deepseek-responses']){
+    ])for(const format of ['completions','responses','magpie-gpt','responses-interleaved','completions-interleaved','messages','deepseek-responses','magpie-deepseek-responses','magpie-qwen-responses']){
+      if(process.env.THINKING_FORMATS && !process.env.THINKING_FORMATS.split(',').includes(format))continue
       const config={...device,format,display:device.name==='Android'?'collapsed':'expanded'}
       const page=await browser.newPage({viewport:{width:device.width,height:device.height},locale:'zh-CN',colorScheme:device.phone?'dark':'light',hasTouch:true,isMobile:!!device.phone,
         userAgent:'Mozilla/5.0 ('+device.name+') AppleWebKit/605.1.15'})
@@ -36,10 +37,10 @@ const server=http.createServer((req,res)=>{
       await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
       await page.addInitScript(({name,format,display})=>{
         if(name==='Android'){window.seekDeckAndroid=true;window.seekDeckAndroidSmallestWidth=412}
-        const plain=format.endsWith('deepseek-responses')
+        const plain=/(?:deepseek|qwen)-responses$/.test(format)
         const magpie=format.startsWith('magpie-')
         const wire=plain?'responses':magpie?'completions':format.replace('-interleaved','')
-        const model=plain?'opencode/deepseek-v4.1-flash':magpie?'codex/gpt-6.3-astra':wire==='responses'?'codex/gpt-5.4':wire==='messages'?'claude-sonnet-4-6':'deepseek-v4-pro'
+        const model=plain?(format==='magpie-qwen-responses'?'ollama/Qwen4-Flash':'opencode/deepseek-v4.1-flash'):magpie?'codex/gpt-6.3-astra':wire==='responses'?'codex/gpt-5.4':wire==='messages'?'claude-sonnet-4-6':'deepseek-v4-pro'
         const ref={connectionId:magpie?'magpie':'other',modelId:model}
         localStorage.setItem('chat-demo:locale','zh-CN')
         localStorage.setItem('chat-demo:thinking-display',display)
@@ -121,6 +122,16 @@ const server=http.createServer((req,res)=>{
               const part=magpie?{summary:[{type:'summary_text',text:'第二段明文：已经核对。'}]}:{content:[{type:'reasoning_text',text:'第二段明文：已经核对。'}]}
               send({type:'response.output_item.done',output_index:2,item:{type:'reasoning',id:'think-1',...part}})
             }
+            window.endBatchedFixture=()=>{
+              const parts=['`','``html\n','<p>动画','设计已完成。</p>','\n```']
+              if(responses){
+                // On iPad simulate a gateway that sends the entire next batch only at completion.
+                if(name!=='iPad')for(const delta of parts)send({type:'response.output_text.delta',output_index:1,item_id:'message',content_index:0,delta})
+              }else{
+                for(const content of parts)send({id,model,choices:[{delta:{content}}]})
+              }
+              finish(responses?parts.join(''):'')
+            }
             window.endFixture=()=>finish('动画设计已完成。')
           },30)
           return true
@@ -135,7 +146,7 @@ const server=http.createServer((req,res)=>{
         const area=page.locator('[data-turn-process]').last()
         const heading=area.locator(':scope > button')
         const pane=area.getByTestId('thinking-steps')
-        const header=heading.locator((!format.endsWith('deepseek-responses')&&/responses|magpie/.test(format))?'[data-response-public-status]':'[data-testid=turn-thought-preview]')
+        const header=heading.locator((!/(?:deepseek|qwen)-responses$/.test(format)&&/responses|magpie/.test(format))?'[data-response-public-status]':'[data-testid=turn-thought-preview]')
         const screenshot=async label=>{
           if(!out)return
           fs.mkdirSync(out,{recursive:true})
@@ -163,7 +174,7 @@ const server=http.createServer((req,res)=>{
         const phase=area.locator('[data-narrow-thinking] > button')
         const summary=format==='responses'
         assert.equal(await phase.count(),0)
-        if(format.endsWith('deepseek-responses')){
+        if(/(?:deepseek|qwen)-responses$/.test(format)){
           const prose=page.locator('[data-model-reply]').last().locator('.ds-assistant-message-main-content')
           // Metadata and whitespace alone must not create an empty disclosure.
           await page.evaluate(()=>window.pushThinking(' '))
@@ -231,8 +242,15 @@ const server=http.createServer((req,res)=>{
           assert.doesNotMatch(await prose.innerText(),/第一阶段|第二阶段|PRIVATE_MARKER/)
           assert.doesNotMatch(await area.innerText(),/PRIVATE_MARKER/)
           await screenshot('interleaved')
-          await page.evaluate(()=>window.endFixture())
-          await prose.getByText(early+'动画设计已完成。',{exact:true}).waitFor()
+          if(publicSummary){
+            await page.evaluate(()=>window.endBatchedFixture())
+            await prose.getByText(early,{exact:true}).waitFor()
+            await prose.locator('[data-testid=code-artifact][data-kind=html]:not([data-state=writing])').waitFor()
+            assert.equal((await prose.innerText()).includes('```html'),false)
+          } else {
+            await page.evaluate(()=>window.endFixture())
+            await prose.getByText(early+'动画设计已完成。',{exact:true}).waitFor()
+          }
           assert.equal(await area.getByText(/我先说明/).count(),0)
           assert.equal(await heading.locator('[data-work-paused]').count(),1)
           assert.deepEqual(errors,[])
@@ -260,9 +278,11 @@ const server=http.createServer((req,res)=>{
           assert.equal(await heading.locator('[data-work-orb=working]:not([data-work-paused])').count(),1)
           assert.equal(await area.getByText(early,{exact:true}).count(),0)
           await screenshot('magpie-early-prose')
-          await page.evaluate(()=>window.endFixture())
-          await prose.getByText(/动画设计已完成/).waitFor()
-          assert.match(await prose.innerText(),/我会把场景和交互代码放在同一个页面。动画设计已完成。/)
+          await page.evaluate(()=>window.endBatchedFixture())
+          await prose.getByText(early,{exact:true}).waitFor()
+          await prose.locator('[data-testid=code-artifact][data-kind=html]:not([data-state=writing])').waitFor()
+          assert.equal((await prose.innerText()).includes('```html'),false)
+          await screenshot('batch-boundary')
           assert.equal(await header.count(),0)
           assert.equal(await heading.isDisabled(),true)
           // Recreate the structure of the attached legacy export without

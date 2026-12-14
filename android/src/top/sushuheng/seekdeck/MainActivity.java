@@ -473,6 +473,12 @@ public final class MainActivity extends Activity {
                     for(byte b:digest)hex.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));
                     r.ok(hex.toString());break;
                 }
+                case "codePreviewPinnedLibrary":{
+                    if(!resumed){r.ok(false);break;}
+                    final String library=q.optString("id");
+                    final String source=q.optString("source");
+                    execute(r,()->pinnedPreviewLibrary(library,source),"preview-cdn-unavailable");break;
+                }
                 case "codePreviewShow":case "codePreviewMove":r.ok(placePreview(q,op.endsWith("Show")));break;
                 case "codePreviewReset":case "codePreviewHide":removePreview();r.ok(true);break;
                 case "codeArtifactShare":case "codeArtifactCopyImage":case "saveGeneratedImage":case "exportGeneratedImage":handleArtifact(op,q,r);break;
@@ -632,6 +638,46 @@ public final class MainActivity extends Activity {
         previewGrip.setContentDescription(label);
         previewGrip.bringToFront();
     }
+    // The caller can choose only an exact URL from the packaged metadata for this ID.
+    private static boolean containsURL(JSONArray candidates,String source){
+        if(candidates!=null)for(int i=0;i<candidates.length();i++)
+            if(source.equals(candidates.optString(i)))return true;
+        return false;
+    }
+    private Object pinnedPreviewLibrary(String id,String source){
+        final String hash;
+        try{
+            JSONObject entry=new JSONObject(previewDependency("preview-cdn-catalog.json")).optJSONObject(id);
+            if(entry==null||!(containsURL(entry.optJSONArray("origins"),source)||
+               containsURL(entry.optJSONArray("mirrors"),source)))return false;
+            URL url=new URL(source);
+            if(!"https".equals(url.getProtocol())||url.getUserInfo()!=null||url.getPort()!=-1||
+               url.getQuery()!=null||url.getRef()!=null)return false;
+            hash=entry.getString("sha256");
+        }catch(Exception ignored){return false;}
+        HttpURLConnection conn=null;
+        try{
+            long expires=SystemClock.elapsedRealtime()+6000;
+            conn=(HttpURLConnection)new URL(source).openConnection();
+            conn.setInstanceFollowRedirects(false);conn.setUseCaches(false);
+            conn.setConnectTimeout(4000);conn.setReadTimeout(4000);
+            conn.setRequestProperty("Cache-Control","no-store");
+            if(conn.getResponseCode()!=200||conn.getContentLengthLong()>700_000)return false;
+            try(InputStream input=conn.getInputStream();ByteArrayOutputStream buffer=new ByteArrayOutputStream()){
+                byte[] piece=new byte[8192];
+                for(int n;(n=input.read(piece))!=-1;){
+                    if(buffer.size()+n>700_000 || SystemClock.elapsedRealtime()>expires)throw new IOException();
+                    buffer.write(piece,0,n);
+                }
+                byte[] bytes=buffer.toByteArray();
+                byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+                StringBuilder hex=new StringBuilder(64);
+                for(byte b:digest)hex.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));
+                if(hash.contentEquals(hex))return new String(bytes,StandardCharsets.UTF_8);
+            }
+        }catch(Exception ignored){}finally{if(conn!=null)conn.disconnect();}
+        return false;
+    }
     private static final java.util.regex.Pattern THREE_158_TAG=java.util.regex.Pattern.compile(
         "<script\\s+src\\s*=\\s*([\"'])https://cdn\\.jsdelivr\\.net/npm/three@0\\.158\\.0/build/three\\.min\\.js\\1\\s*>\\s*</script\\s*>");
     private String offlineClassicScript(String html){
@@ -674,7 +720,8 @@ public final class MainActivity extends Activity {
         w=Math.min(w,web.getWidth()-x);h=Math.min(h,web.getHeight()-y);
         if(w<=0||h<=0||x<0||y<0){removePreview();return false;}
         if(show){
-            String html=q.optString("html");if(html.isEmpty()||html.length()>750000)return false;
+            String original=q.optString("html");if(original.isEmpty()||original.length()>750000)return false;
+            String html=q.optString("renderHtml",original);if(html.isEmpty()||html.length()>2_500_000)return false;
             String bootstrap=previewThreeBootstrap(html);
             String localScripts=bootstrap.isEmpty()?"'unsafe-inline'":"'unsafe-inline' blob:";
             Set<String> hosts=approvedPreviewCDNs(q.optJSONArray("networkHosts"));

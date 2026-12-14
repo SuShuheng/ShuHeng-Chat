@@ -99,6 +99,19 @@ type Chunk = {
 
 // Use an explicit model-family match, not a claim buried in an event body.
 const deepSeekPlain = (model:string) => /(?:^|[/:])deepseek[-_](?:r1|reasoner|flash|v[34])(?=[._:@-]|$)/i.test(model)
+const qwen4Plain = (model:string) => /(?:^|[/:])qwen[-_]?4[-_](?:flash|35b[-_]a3b)(?=[._:@-]|$)/i.test(model)
+const plaintextFamily = (model:string) => deepSeekPlain(model)?'deepseek':qwen4Plain(model)?'qwen4':undefined
+
+// Markdown treats a single LF as a soft break. Use a paragraph boundary at
+// known batch boundaries, without editing the text or inserting extra
+// blank lines when the model already sent a paragraph break.
+const bodyBreak = (left:string,right:string):string => {
+  const existing=(left.match(/(?:\r?\n[ \t]*)+$/)?.[0].match(/\n/g)?.length??0)
+    +(right.match(/^(?:[ \t]*\r?\n)+/)?.[0].match(/\n/g)?.length??0)
+  return '\n'.repeat(Math.max(0,2-existing))
+}
+const joinBody = (parts:string[]):string => parts.filter(part=>part.trim()).reduce(
+  (body,part)=>body?body+bodyBreak(body,part)+part:part,'')
 
 export async function* compatibleEvents(
   format: Exclude<Format, 'messages'>,
@@ -123,12 +136,15 @@ export async function* compatibleEvents(
   let finish: StopReason | undefined
   let usage: ReturnType<typeof normalizeBillingUsage>
   const responseItems=new Map<number,ResponseItem>()
-  const responseTexts=new Map<number,{parts:Map<number,string>}>()
+  const responseTexts=new Map<number,{parts:Map<number,string>;breaks:Map<number,number[]>}>()
+  let bodyAfterSummary=false
+  let lastBodyPart:{index:number;part:number}|undefined
   const finishedCalls=new Set<number>()
   let reconcilingTerminal=false
   let terminalTextReady=false
   let phaseAware=isPublicGPTReasoningModel(model)
-  let plainResponses=format==='responses' && deepSeekPlain(model) && !phaseAware
+  const requestedPlain=plaintextFamily(model)
+  let plainResponses=format==='responses' && !!requestedPlain && !phaseAware
   let confirmedPlain=false
   type Plain = {id?:string; slot?:number; index?:number; raw:boolean; closed:boolean; parts:Map<number,string>; shown:string}
   const plaintextById=new Map<string,Plain>()
@@ -194,7 +210,7 @@ export async function* compatibleEvents(
   }
   let responseTextIndex:number|undefined
   let shownResponseText=''
-  type PublicSummary = { order:number; slot?:number; part?:number; stream?:ResponseSummaryStream }
+  type PublicSummary = { order:number; slot?:number; part?:number; streamed?:boolean; stream?:ResponseSummaryStream }
   const summaries=new Map<string,PublicSummary>()
   let latestSummary:PublicSummary|undefined
   let lastSummary:string|undefined
@@ -202,6 +218,7 @@ export async function* compatibleEvents(
   let relaySummary = new ResponseSummaryStream()
   let newRelayPart = false
   let hadRelaySummary = false
+  let relayBodyTail=''
   const findItem=(id:string)=>{
     for(const [index,item] of responseItems)if(item.id===id)return index
     return undefined
@@ -217,6 +234,29 @@ export async function* compatibleEvents(
   const partIndex=(n:number|undefined)=>n===undefined?0:
     Number.isSafeInteger(n)&&n>=0&&n<=4096?n:undefined
   const joinParts=(parts:Map<number,string>)=>[...parts].sort(([a],[b])=>a-b).map(([,v])=>v).join('')
+  const sortedBodyParts=(parts:Map<number,string>)=>[...parts].sort(([a],[b])=>a-b)
+  function splitBody(raw:string,offsets: number[] = []):string[] {
+    return [...offsets,raw.length].map((end,i)=>raw.slice(offsets[i-1]??0,end))
+  }
+  function bodyPartSnapshot(current:NonNullable<ReturnType<typeof responseTexts.get>>, liveParts:Map<number,string>) {
+    // A relay may collapse several streamed parts to one terminal snapshot.
+    // When its prefix is byte-for-byte identical, map the known boundaries
+    // onto the new part rather than letting the snapshot glue them together.
+    if(liveParts.size!==1 || current.parts.size<=1)return
+    const [part,raw]=liveParts.entries().next().value!
+    const previous=joinParts(current.parts)
+    if(!previous.trim() || !raw.startsWith(previous))return
+    let start=0
+    const breaks:number[]=[]
+    for(const [id,value] of sortedBodyParts(current.parts)){
+      if(start>0 && value.trim())breaks.push(start)
+      for(const cut of current.breaks.get(id)??[])breaks.push(start+cut)
+      start+=value.length
+    }
+    current.parts=new Map([[part,previous]])
+    current.breaks=new Map([[part,breaks]])
+    return part
+  }
   function* emitText(index:number,part:number,raw:unknown,snapshot=false):Generator<MessageStreamEvent> {
     const item=responseItems.get(index)
     if(item&&(item.type!=='message'||(item.role&&item.role!=='assistant')))return
@@ -226,16 +266,40 @@ export async function* compatibleEvents(
     let current=responseTexts.get(index)
     if(!current) {
       if(!raw.length)return
-      current={parts:new Map()}
+      current={parts:new Map(),breaks:new Map()}
       responseTexts.set(index,current)
     }
-    current.parts.set(part,snapshot?raw:(current.parts.get(part)??'')+raw)
+    const prior=current.parts.get(part)??''
+    const samePart=lastBodyPart?.index===index && lastBodyPart.part===part
+    const isAppend=snapshot?raw.startsWith(prior)&&raw.slice(prior.length).trim():raw.trim()
+    // A provider may deliver the *first* visible body part only as a
+    // done snapshot. Track its identity too, without letting late snapshots
+    // of earlier parts steal the current streaming position.
+    const startsLaterPart=!prior && (!lastBodyPart || index>lastBodyPart.index ||
+      (index===lastBodyPart.index && part>lastBodyPart.part))
+    if(isAppend && (!snapshot || samePart || startsLaterPart)){
+      if(bodyAfterSummary && samePart && prior.trim()){
+        const breaks=current.breaks.get(part)??[]
+        if(breaks.at(-1)!==prior.length)current.breaks.set(part,[...breaks,prior.length])
+      }
+      bodyAfterSummary=false
+      lastBodyPart={index,part}
+    }
+    if(snapshot){
+      const breaks=(current.breaks.get(part)??[]).filter(cut=>cut<=raw.length && raw.slice(0,cut)===prior.slice(0,cut))
+      if(breaks.length)current.breaks.set(part,breaks)
+      else current.breaks.delete(part)
+    }
+    current.parts.set(part,snapshot?raw:prior+raw)
     if(!reconcilingTerminal)yield* emitCombinedText()
   }
   function* emitCombinedText(order=[...responseTexts.keys()].sort((a,b)=>a-b)):Generator<MessageStreamEvent> {
     // An unclassified GPT delta might later be marked as progress; do not flash it in the answer.
     const visible=phaseAware&&!terminalTextReady?order.filter(i=>responseItems.get(i)?.phase==='final_answer'):order
-    const merged=visible.map(i=>joinParts(responseTexts.get(i)!.parts)).filter(Boolean).join('\n\n')
+    const merged=joinBody(visible.flatMap(i=>{
+      const {parts,breaks}=responseTexts.get(i)!
+      return sortedBodyParts(parts).flatMap(([part,raw])=>splitBody(raw,breaks.get(part)))
+    }))
     const old=shownResponseText
     if(old===merged)return
     if(merged.trim())yield* stopPlain()
@@ -258,7 +322,7 @@ export async function* compatibleEvents(
     summaries.set(key,item)
     return item
   }
-  function* emitSummary(key:string,slot:number|undefined,part:number,raw:unknown,snapshot=false):Generator<MessageStreamEvent> {
+  function* emitSummary(key:string,slot:number|undefined,part:number,raw:unknown,snapshot=false,wireDone=false):Generator<MessageStreamEvent> {
     if(typeof raw!=='string'||!raw.length)return
     const item=summaryItem(key,slot)
     if(!item)return
@@ -275,11 +339,16 @@ export async function* compatibleEvents(
     const stream=!snapshot && item.part===part && item.stream ? item.stream : new ResponseSummaryStream()
     const summary=stream.append(raw)
     if(snapshot&&!summary)return
+    const newSummaryPart=latestSummary!==item||item.part!==part
+    const completionOnly=wireDone && (!item.streamed||newSummaryPart) && (newSummaryPart||summary!==lastSummary)
+    if(newSummaryPart)item.streamed=false
     item.part=part
     item.stream=stream
+    if(!snapshot)item.streamed=true
     if(!summary) { return }
     if(latestSummary && item!==latestSummary) { latestSummary.stream=undefined }
     latestSummary=item
+    if((!snapshot||completionOnly)&&lastBodyPart)bodyAfterSummary=true
     if(summary!==lastSummary) {
       lastSummary=summary
       yield {type:'response_summary',summary,...(!snapshot&&{active:true})}
@@ -300,21 +369,25 @@ export async function* compatibleEvents(
     if(item.type==='message'&&Array.isArray(item.content)) {
       const priorReconciling=reconcilingTerminal
       if(authoritative)reconcilingTerminal=true
-      const liveParts=new Set<number>()
+      const liveParts=new Map<number,string>()
       for(const [part,value] of item.content.entries()){
-        if(value?.type==='output_text'&&typeof value.text==='string'){
-          liveParts.add(part)
-          yield* emitText(index,part,value.text,true)
-        }else if(value?.type==='refusal'&&typeof value.refusal==='string'){
-          liveParts.add(part)
-          yield* emitText(index,part,value.refusal,true)
-        }
+        if(value?.type==='output_text'&&typeof value.text==='string')liveParts.set(part,value.text)
+        else if(value?.type==='refusal'&&typeof value.refusal==='string')liveParts.set(part,value.refusal)
       }
+      const prior=responseTexts.get(index)
+      if(authoritative&&prior){
+        const part=bodyPartSnapshot(prior,liveParts)
+        if(part!==undefined&&lastBodyPart?.index===index)lastBodyPart={index,part}
+      }
+      for(const [part,raw] of liveParts)yield* emitText(index,part,raw,true)
       // Some relays consolidate deltas into a single final part. Keep a
       // nonempty authoritative list, not both that list and its old parts.
       const existing=responseTexts.get(index)
       if(authoritative&&liveParts.size&&existing){
-        for(const part of existing.parts.keys())if(!liveParts.has(part))existing.parts.delete(part)
+        for(const part of existing.parts.keys())if(!liveParts.has(part)){
+          existing.parts.delete(part)
+          existing.breaks.delete(part)
+        }
 
       }
       reconcilingTerminal=priorReconciling
@@ -362,7 +435,7 @@ export async function* compatibleEvents(
         plainResponses=false
         confirmedPlain=false
         phaseAware=true
-      }else if(plainResponses&&deepSeekPlain(observed))confirmedPlain=true
+      }else if(plainResponses&&plaintextFamily(observed)===requestedPlain)confirmedPlain=true
     }
     if (!appeared) {
       appeared = true
@@ -395,7 +468,7 @@ export async function* compatibleEvents(
             (data.type==='response.reasoning_summary_part.added'||data.type==='response.reasoning_summary_part.done')&&
             data.part?.type==='summary_text'?data.part.text:undefined
           if(plainResponses && magpieRelay)yield* emitPlain(plainItem(data.item_id??(item?.type==='reasoning'?item.id:undefined),idx),part,payload,false,!delta)
-          else yield* emitSummary(key,idx,part,payload,!delta)
+          else yield* emitSummary(key,idx,part,payload,!delta,data.type.endsWith('.done'))
         }
       }
       const rawPart=data.type==='response.reasoning_text.delta'||data.type==='response.reasoning_text.done'||
@@ -452,6 +525,7 @@ export async function* compatibleEvents(
         if(newRelayPart){relaySummary=new ResponseSummaryStream();newRelayPart=false}
         const raw=relaySummary.append(reasoning)
         const summary=raw&&latestRelaySummary(raw)
+        if(summary && relayBodyTail.trim())bodyAfterSummary=true
         if(summary && summary!==lastSummary){
           lastSummary=summary
           hadRelaySummary=true
@@ -486,9 +560,14 @@ export async function* compatibleEvents(
       if(relayPublic)newRelayPart=true
       if (text === undefined) {
         text = next++
-        yield {type:'content_block_start',index:text,content_block:{type:'text',text:''},...(responseProgress&&{responseProgress:true})}
+        yield {type:'content_block_start',index:text,content_block:{type:'text',text:''},...(relayPublic&&{responseStart:true}),...(responseProgress&&{responseProgress:true})}
       }
-      yield {type:'content_block_delta',index:text,delta:{type:'text_delta',text:answer},...(responseProgress&&{responseProgress:true})}
+      const separator=relayPublic&&bodyAfterSummary&&answer.trim()?bodyBreak(relayBodyTail,answer):''
+      if(relayPublic){
+        if(answer.trim())bodyAfterSummary=false
+        relayBodyTail=(relayBodyTail+separator+answer).slice(-128)
+      }
+      yield {type:'content_block_delta',index:text,delta:{type:'text_delta',text:separator+answer},...(responseProgress&&{responseProgress:true})}
     }
     if (format === 'responses' && (data.type === 'response.completed' || data.type === 'response.incomplete')) {
       const terminalTextOrder=new Set<number>()

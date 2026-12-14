@@ -48,4 +48,43 @@ const lateGpt=await readReasoning(deepModel,[
 ])
 assert.equal(starts(lateGpt),0)
 assert.equal(lateGpt.filter(e=>e.type==='response_summary').at(-1).summary,'Public status')
+const qwen='ollama/Qwen4-Flash'
+const qwenRelay=await readReasoning(qwen,[
+ {type:'response.created',response:{model:qwen}},
+ {type:'response.reasoning_summary_text.delta',item_id:'qwen-reason',output_index:0,delta:'First Qwen line\\n'},
+ {type:'response.reasoning_summary_text.delta',item_id:'qwen-reason',output_index:0,delta:'Second Qwen line'},
+ {type:'response.output_item.done',output_index:0,item:{id:'qwen-reason',type:'reasoning',
+   summary:[{type:'summary_text',text:'First Qwen line\\nSecond Qwen line'}]}},
+ {type:'response.output_text.delta',item_id:'answer',output_index:1,delta:'QWEN ANSWER'},
+ {type:'response.completed',response:{output:[]}},
+])
+assert.equal(starts(qwenRelay),1)
+assert.equal(allText(qwenRelay),'First Qwen line\\nSecond Qwen line')
+assert.equal(generated(qwenRelay),'QWEN ANSWER')
+assert.equal(qwenRelay.filter(e=>e.type==='response_summary').length,0)
+assert.equal(qwenRelay.find(e=>e.content_block?.type==='thinking').responsePlainThinking,true)
+const qwenRaw=await readReasoning(qwen,[
+ {type:'response.created',response:{model:'Qwen4-35B-A3B'}},
+ {type:'response.reasoning_text.delta',item_id:'direct',output_index:0,delta:'Qwen raw'},
+ {type:'response.completed',response:{output:[]}},
+],false)
+assert.equal(allText(qwenRaw),'Qwen raw')
+const qwenAliasGpt=await readReasoning(qwen,[
+ {type:'response.created',response:{}},
+ {type:'response.reasoning_text.delta',output_index:0,delta:'NEVER EXPOSE UNVERIFIED RAW'},
+ {type:'response.in_progress',response:{model:'gpt-6.3'}},
+ {type:'response.reasoning_text.delta',output_index:0,delta:'NEVER EXPOSE GPT RAW'},
+ {type:'response.reasoning_summary_text.delta',output_index:0,delta:'GPT public status'},
+ {type:'response.completed',response:{output:[]}},
+])
+assert.equal(starts(qwenAliasGpt),0)
+assert.equal(qwenAliasGpt.find(e=>e.type==='response_summary').summary,'GPT public status')
+const unrelatedAlias=await readReasoning('ollama/not-qwen4-flash',[
+ {type:'response.created',response:{model:'not-qwen4-flash'}},
+ {type:'response.reasoning_summary_text.delta',output_index:0,delta:'Unclassified public status'},
+ {type:'response.completed',response:{output:[]}},
+])
+assert.equal(starts(unrelatedAlias),0)
+assert.equal(unrelatedAlias.find(e=>e.type==='response_summary').summary,'Unclassified public status')
+console.log('PASS Ollama/Qwen4 Flash relay, direct 35B alias, raw privacy, and unknown-model guard')
 console.log('PASS plaintext Responses identity, late snapshots, body isolation, and late GPT guard')

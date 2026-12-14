@@ -208,6 +208,12 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     }
     private let network = DeckBridge.makeNetwork(timeout:180,resource:600)
     private lazy var titleNetwork = Self.makeNetwork(timeout:14,resource:22)
+    // URLSession's resource deadline counts the whole stream even while data
+    // keeps arriving. Give model replies a longer, bounded lifetime without
+    // changing the idle timeout or the policy for titles, searches and files.
+    private lazy var chatNetwork = Self.makeNetwork(timeout:180,resource:1800)
+
+    private lazy var previewCDN = Self.makeNetwork(timeout:4,resource:6)
 
     init(state: DeckState) { self.state = state }
 
@@ -394,6 +400,13 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
             guard let html = obj["html"] as? String, !html.isEmpty,
                   html.utf8.count <= CodeArtifactShare.maximumSourceBytes else { replyHandler(false,nil); return }
             replyHandler(SHA256.hash(data: Data(html.utf8)).map { String(format:"%02x",$0) }.joined(),nil)
+        case "codePreviewPinnedLibrary":
+            guard UIApplication.shared.applicationState == .active,
+                  let id = obj["id"] as? String, let source = obj["source"] as? String else { replyHandler(false,nil); return }
+            Task { @MainActor in
+                if let text = await loadPinnedPreviewLibrary(id, source: source) { replyHandler(text,nil) }
+                else { replyHandler(false,nil) }
+            }
         case "codePreviewShow", "codePreviewMove":
             guard let owner = web, owner.window != nil, let id = codePreviewID(obj["id"]),
                   UIApplication.shared.applicationState == .active else { replyHandler(false,nil); return }
@@ -406,7 +419,9 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 guard let html = obj["html"] as? String, !html.isEmpty, html.utf8.count <= CodeArtifactShare.maximumSourceBytes else {
                     replyHandler(false,nil); return
                 }
-                let shown = codePreview.show(in:owner,id:id,html:html,frame:frame,networkHosts:obj["networkHosts"] as? [String] ?? [])
+                let rendered = obj["renderHtml"] as? String ?? html
+                guard !rendered.isEmpty, rendered.utf8.count <= 3_000_000 else { replyHandler(false,nil); return }
+                let shown = codePreview.show(in:owner,id:id,html:rendered,frame:frame,networkHosts:obj["networkHosts"] as? [String] ?? [])
                 if shown { activeCodePreviewID = id; codePreview.placeGrip(label: gripLabel) }
                 replyHandler(shown,nil)
             } else {
@@ -1241,6 +1256,44 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         return request
     }
 
+    private struct PreviewCDNEntry: Decodable {
+        let sha256: String
+        let origins: [String]
+        let mirrors: [String]
+    }
+    private static let previewCDNCatalog: [String: PreviewCDNEntry] = {
+        guard let root = Bundle.module.url(forResource: "Web", withExtension: nil),
+              let data = try? Data(contentsOf: root.appendingPathComponent("preview-cdn-catalog.json")),
+              let catalog = try? JSONDecoder().decode([String:PreviewCDNEntry].self, from:data)
+        else { return [:] }
+        return catalog
+    }()
+
+    /// The requested URL must be in the immutable app catalog for this library.
+    private func loadPinnedPreviewLibrary(_ id: String, source: String) async -> String? {
+        guard UIApplication.shared.applicationState == .active, !Task.isCancelled,
+              let entry = Self.previewCDNCatalog[id],
+              entry.origins.contains(source) || entry.mirrors.contains(source),
+              let candidate = URLComponents(string: source), candidate.scheme == "https",
+              candidate.user == nil, candidate.password == nil, candidate.port == nil,
+              candidate.query == nil, candidate.fragment == nil, let url = candidate.url
+        else { return nil }
+        do {
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+            let (bytes, response) = try await previewCDN.bytes(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  response.expectedContentLength <= 700_000 else { return nil }
+            var data = Data()
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count > 700_000 { return nil }
+            }
+            guard SHA256.hash(data:data).map({String(format:"%02x",$0)}).joined() == entry.sha256
+            else { return nil }
+            return String(data:data,encoding:.utf8)
+        } catch { return nil }
+    }
+
     private func stream(_ request: URLRequest, id: String, gen: UUID, durable: Bool, operation:DeckDiagnostics.Operation) async {
         func isCurrent() -> Bool {
             durable ? durableChat.isCurrent(id: id, generation: gen) : jobs[id]?.gen == gen
@@ -1255,7 +1308,12 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         var trace:DeckDiagnostics.Trace?
         var didReceiveHeaders=false
         do {
-            let transport = operation == .turnTitle ? titleNetwork : network
+            let transport: URLSession
+            switch operation {
+            case .chat: transport = chatNetwork
+            case .turnTitle: transport = titleNetwork
+            default: transport = network
+            }
             let method = request.httpMethod.flatMap(DeckDiagnostics.Method.init(rawValue:))
             let (bytes, response) = try await DeckDiagnostics.network(operation,method:method,onTrace:{trace=$0}) {try await transport.bytes(for:request)}
             didReceiveHeaders=true
