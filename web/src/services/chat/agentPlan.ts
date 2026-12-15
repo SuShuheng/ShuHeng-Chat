@@ -1,3 +1,4 @@
+import {canonicalAgentTool} from '../api/appToolLimits.js'
 import type {ClientFunctionTool} from '../api/types.js'
 
 export type Proof={action?:string;target?:string;kind?:'html'|'svg'}
@@ -73,7 +74,8 @@ export function planStep(plan:AgentPlan|undefined,name:string,input:unknown,tool
     if(!keys(input,['version','items','reviewed'])||input.reviewed!==true||!Array.isArray(input.items)||
       !input.items.length||input.items.length>24)return invalid('invalid_plan')
     const items:Todo[]=[]
-    for(const row of input.items){
+    for(const supplied of input.items){
+      const row=record(supplied)&&typeof supplied.tool==='string'?{...supplied,tool:canonicalAgentTool(supplied.tool)}:supplied
       if(!validItem(row)||!keys(row,['title','accept','tool','action','kind','target'])||!verifiable(row)||row.tool&&!tools.has(row.tool)||
         items.some(i=>i.title===row.title.trim()))return invalid('invalid_item_or_unavailable_tool')
       items.push({...row,title:row.title.trim(),state:items.length?'pending':'active'})

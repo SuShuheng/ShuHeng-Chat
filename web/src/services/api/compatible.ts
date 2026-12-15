@@ -1,3 +1,4 @@
+import {canonicalAgentTool} from './appToolLimits.js'
 import { ResponseSummaryStream, isPublicGPTReasoningModel, latestRelaySummary } from './responseSummary.js'
 import { trackedAppTool, maxPartialToolArgumentLength, maxToolArgumentLength } from '../chat/renderArtifacts.js'
 import { MAX_APP_TOOL_CALLS } from './appToolLimits.js'
@@ -151,7 +152,7 @@ export async function* compatibleEvents(
     const old = calls.get(index) ?? {id:'',name:'',args:''}
     const toolName=(replace || (name && name===old.name) ? name || old.name : old.name+(name ?? '')).slice(0,96)
     calls.set(index,{id:id || old.id, name:toolName,
-      args:((replace && typeof args === 'string') ? args : old.args+(args ?? '')).slice(0,maxPartialToolArgumentLength(toolName)+1)})
+      args:((replace && typeof args === 'string') ? args : old.args+(args ?? '')).slice(0,maxPartialToolArgumentLength(canonicalAgentTool(toolName))+1)})
   }
   let toolBegan=false, toolTokenSeen=false
   let appeared = false
@@ -583,7 +584,7 @@ export async function* compatibleEvents(
       }
     }
     const renderCalls=[...calls].flatMap(([slot,call])=>{
-      if(renderStarted.has(slot)||!trackedAppTool(call.name))return []
+      if(renderStarted.has(slot)||!trackedAppTool(canonicalAgentTool(call.name)))return []
       if(format==='responses'&&call.id){
         const existing=responseToolProgress.get(call.id)
         if(existing!==undefined&&existing!==slot)return []
@@ -756,10 +757,10 @@ export async function* compatibleEvents(
     if(format==='responses'&&!finishedCalls.has(position))continue
     if(!call.name)continue
     let input: unknown
-    if(call.args.length<=maxToolArgumentLength(call.name)){
+    if(call.args.length<=maxToolArgumentLength(canonicalAgentTool(call.name))){
       try{input=JSON.parse(call.args)}catch{/* leave invalid input for the tool layer */}
     }
-    if(input===undefined&&!trackedAppTool(call.name))continue
+    if(input===undefined&&!trackedAppTool(canonicalAgentTool(call.name)))continue
     if(format==='responses'&&call.id){
       if(usedCallIds.has(call.id))continue
       usedCallIds.add(call.id)

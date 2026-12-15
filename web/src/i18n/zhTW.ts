@@ -210,6 +210,7 @@ export const zhTW = {
   imageInvalidSize: "模型不支援這個尺寸，請換一個尺寸。",
   imageInvalidCount: "Magpie 單次最多請求 4 張圖片，目前模型可能更少。",
   agentNoFinal: '模型未回傳最終正文。已停止工具呼叫，並保留已完成的結果。',
+  agentRenderRepairIncomplete: '渲染卡片檢查未通過，自動修復未完成。已保留已通過的結果，未交付有問題的卡片。',
   imageInvalidCall: "未執行生圖：模型沒有給出一個有效的圖片工具請求。你可以用輸入框的生圖入口重試。",
 
   welcomeMessageChat250808: '今天有什麼可以幫你？',

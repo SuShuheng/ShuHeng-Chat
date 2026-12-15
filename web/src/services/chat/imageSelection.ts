@@ -1,3 +1,4 @@
+import {canonicalAgentTool} from '../api/appToolLimits.js'
 import type { ClientFunctionTool, MessageStreamEvent } from '../api/types.js'
 import { MAX_APP_TOOL_CALLS, MAX_TURN_IMAGE_CANDIDATES as MAX_CANDIDATES } from '../api/appToolLimits.js'
 
@@ -54,14 +55,15 @@ export const latestBatchSelection = (batches:readonly {images:readonly unknown[]
   return last
 }
 
-export type CapturedTool = { name:string; input:unknown; json:string; complete:boolean; slot?:number; id?:string; conflicted?:true }
-export const captureAppTool = (calls:Map<number,CapturedTool>,event:MessageStreamEvent) => {
+export type CapturedTool = { name:string; input:unknown; json:string; complete:boolean; slot?:number; id?:string; wireName?:string; conflicted?:true }
+export const captureAppTool = (calls:Map<number,CapturedTool>,event:MessageStreamEvent,agent=false) => {
   if (event.type==='content_block_start' && event.content_block.type==='tool_use' && (calls.has(event.index)||calls.size<MAX_APP_TOOL_CALLS)) {
     const old=calls.get(event.index)
-    const {name,id,input}=event.content_block
+    const {name:wireName,id,input}=event.content_block
+    const name=agent?canonicalAgentTool(wireName):wireName
     if(old){
-      if(name!==old.name||id!==old.id)old.conflicted=true
-    } else calls.set(event.index,{name,id,input,json:'',complete:false,slot:event.clientToolSlot??event.index})
+      if(name!==old.name||id!==old.id||wireName!==(old.wireName??old.name))old.conflicted=true
+    } else calls.set(event.index,{name,id,input,...(agent&&{wireName}),json:'',complete:false,slot:event.clientToolSlot??event.index})
   }
   if (event.type==='content_block_delta' && event.delta.type==='input_json_delta') {
     const call=calls.get(event.index)

@@ -1,4 +1,4 @@
-import { MAX_APP_TOOL_CALLS, MAX_TURN_IMAGE_CANDIDATES } from '../api/appToolLimits.js'
+import { agentToolInstruction, shortAgentTool, MAX_APP_TOOL_CALLS, MAX_TURN_IMAGE_CANDIDATES } from '../api/appToolLimits.js'
 import type { ClientFunctionTool } from '../api/types.js'
 
 export const MAX_ARTIFACT_SOURCE_BYTES = 192 * 1024
@@ -23,7 +23,7 @@ export const maxToolArgumentLength = (name: string) =>
 
 export function maxPartialToolArgumentLength(name:string){
   return Math.max(maxToolArgumentLength(name),...[WRITE_RENDER_TOOL,CREATE_RENDER_TOOL,UPDATE_RENDER_TOOL,CHECK_RENDER_TOOL]
-    .filter(tool=>tool.startsWith(name)).map(maxToolArgumentLength))
+    .filter(tool=>tool.startsWith(name)||shortAgentTool(tool).startsWith(name)).map(maxToolArgumentLength))
 }
 
 /** Deliberately narrow overrides: ambiguous prompts still leave the choice to the model. */
@@ -284,6 +284,11 @@ const missing=()=>fail('artifact_not_found_in_visible_branch','Use a visible car
 export const staleRender=()=>fail('target_changed','Search the current card again before editing.')
 export const sameRender=(a:RenderRevision|undefined,b:RenderRevision|undefined)=> Boolean(a&&b&&a.id===b.id&&a.kind===b.kind&&a.source===b.source&&a.title===b.title)
 const failedCheck=(x:RenderDiagnostics)=>x.syntax.status!=='passed'||x.launch.status==='runtime-error'
+const checkVerdict=(outcome:{check?:RenderDiagnostics;cdn?:unknown})=>{
+  const cdn=toRecord(outcome.cdn)?.status
+  return cdn==='unsupported'||outcome.check&&failedCheck(outcome.check)?'blocked':
+    outcome.check?.launch.status==='passed'&&(cdn==='supported'||cdn==='none_detected')?'passed':'unverified'
+}
 
 /** Drafts and locations belong to one turn. Never store them in message history. */
 export function createRenderToolSession(
@@ -327,8 +332,8 @@ export function createRenderToolSession(
     }
     if(result.error==='card_already_reserved'||result.reused||
       (result.unchanged&&!edit&&(name===WRITE_RENDER_TOOL||name===CREATE_RENDER_TOOL)))blockedCreates++
-    if(result.unchanged||result.reused||(!result.ok&&result.error!=='code_check_failed')){stalls++;return}
-    if(!result.ok&&edit){stalls++;return}
+    if(result.unchanged||result.reused||(!result.ok&&name!==CHECK_RENDER_TOOL)){stalls++;return}
+    if(!result.ok&&(edit||name===CHECK_RENDER_TOOL&&!result.verdict)){stalls++;return}
     if(name===READ_RENDER_TOOL||name===SEARCH_RENDER_TOOL||name===CHECK_RENDER_TOOL){
       const key=name===READ_RENDER_TOOL?JSON.stringify([name,result.line,result.column,result.nextOffset,typeof result.source==='string'?result.source.length:0]):
         name===SEARCH_RENDER_TOOL?JSON.stringify([name,obj?.query,obj?.startLine,obj?.endLine,obj?.offset]):
@@ -373,9 +378,10 @@ export function createRenderToolSession(
     const locate=(value:unknown)=>typeof value==='string'&&value.length===32?locations.get(value):undefined
     const publish=async(next:RenderRevision,prior:RenderRevision):Promise<RenderExecution>=>{
       if(sameRender(next,prior)&&!draft)return {result:{ok:true,id:next.id,unchanged:true}}
-      const outcome=await inspect(next,'offline')
-      if(outcome.check&&failedCheck(outcome.check))return {result:{ok:false,error:'code_check_failed',id:next.id,...outcome}}
-      return {result:{ok:true,id:next.id,kind:next.kind,...outcome},write:{next,...(!draft&&{current:prior})}}
+      const outcome=await inspect(next,'both')
+      const verdict=checkVerdict(outcome)
+      if(verdict==='blocked')return {result:{ok:false,error:outcome.check&&failedCheck(outcome.check)?'code_check_failed':'cdn_unsupported',id:next.id,...outcome,verdict}}
+      return {result:{ok:true,id:next.id,kind:next.kind,...outcome,verdict},write:{next,...(!draft&&{current:prior})}}
     }
     if(name===WRITE_RENDER_TOOL||name===CREATE_RENDER_TOOL){
       if(!fields(['id','slot','kind','location','source','title'])||!isRenderSource(obj.source)||
@@ -411,7 +417,7 @@ export function createRenderToolSession(
       const next:RenderRevision={id:renderId(),kind:obj.kind,source:obj.source,revision:1,...(title&&{title})}
       // Prime the bounded offline parser only. If a later request is interrupted,
       // salvage the accepted card without invoking any further tools or network.
-      await inspect(next,'offline')
+      await inspect(next,'both')
       return {result:{...receipt(next.id),slot:selected.slot},write:{next,draft:true,slot:selected.slot}}
     }
     if(name===CHECK_RENDER_TOOL){
@@ -420,10 +426,12 @@ export function createRenderToolSession(
       if(obj.id!==undefined){
         if(!id||obj.kind!==undefined||obj.source!==undefined)return invalid()
         if(!card)return missing()
-        const outcome=await inspect(card,mode)
-        const failed=Boolean(outcome.check&&failedCheck(outcome.check))
-        return {result:{ok:!failed,id,kind:card.kind,...outcome,...(failed&&{error:'code_check_failed'}),...(draft&&!outcome.check&&{draft:true})},
-          ...(draft&&outcome.check&&!failed&&{write:{next:draft}})}
+        const outcome=await inspect(card,draft&&mode==='offline'?'both':mode)
+        const verdict=checkVerdict(outcome)
+        const error=verdict==='blocked'?(outcome.check&&failedCheck(outcome.check)?'code_check_failed':'cdn_unsupported'):undefined
+        return {result:{ok:!error,id,kind:card.kind,...outcome,verdict,...(error&&{error,hint:error==='cdn_unsupported'?'Find the unsupported dependency at the listed line, replace it on this same card, and recheck. Do not call it playable.':'Fix the reported code error on this card before delivery.'}),
+          ...(draft&&(!outcome.check||error)&&{draft:true})},
+          ...(draft&&outcome.check&&!error&&{write:{next:draft}})}
       }
       if(!isRenderKind(obj.kind)||!isRenderSource(obj.source)||sourceBytes(obj.source)>8192)return invalid()
       const source=obj.source
@@ -432,10 +440,11 @@ export function createRenderToolSession(
       const adjust=(section:RenderDiagnostics['syntax'])=>({...section,diagnostics:section.diagnostics?.map(item=>{
         const d=toRecord(item);return d&&typeof d.line==='number'?{...d,line:Math.max(1,d.line-1)}:item
       })})
-      const failed=Boolean(raw&&failedCheck(raw))
-      return {result:{ok:!failed,fragment:true,...(failed&&{error:'snippet_check_failed'}),
-        ...(raw&&{check:wrap?{syntax:adjust(raw.syntax),launch:adjust(raw.launch)}:raw}),
-        ...(mode!=='offline'&&{cdn:cdn(obj.kind,source)})}}
+      const outcome={...(raw&&{check:wrap?{syntax:adjust(raw.syntax),launch:adjust(raw.launch)}:raw}),
+        ...(mode!=='offline'&&{cdn:cdn(obj.kind,source)})}
+      const verdict=checkVerdict(outcome)
+      const error=verdict==='blocked'?(raw&&failedCheck(raw)?'snippet_check_failed':'cdn_unsupported'):undefined
+      return {result:{ok:!error,fragment:true,...outcome,verdict,...(error&&{error})}}
     }
     if(!id)return invalid()
     if(!card)return missing()
@@ -463,17 +472,20 @@ export function createRenderToolSession(
       return {result:{ok:true,id,kind:card.kind,matches,...(nextOffset!==undefined&&{nextOffset})}}
     }
     if(name===READ_RENDER_TOOL){
-      if(!fields(['id','location','startLine','endLine','mode','offset'])||
+      if(!fields(['id','location','startLine','endLine','mode','offset','lineLimit'])||
+        (obj.lineLimit!==undefined&&(!positiveInt(obj.lineLimit)||obj.lineLimit>200))||
         (obj.mode!==undefined&&obj.mode!=='full'&&obj.mode!=='range'))return invalid()
       const offsets=lines(source)
       const hit=locate(obj.location)
       if(obj.location!==undefined&&(!hit||!sameRender(hit.card,card)))return staleRender()
       if(((hit||obj.mode==='full')&&(obj.startLine!==undefined||obj.endLine!==undefined))||(hit&&obj.mode==='full'))return invalid()
-      const range=obj.mode==='full'?{start:0,end:source.length}:hit?
+      const range=obj.mode==='full'||obj.offset!==undefined&&obj.mode===undefined&&!hit&&obj.startLine===undefined&&obj.endLine===undefined?
+        {start:0,end:source.length}:hit?
         {start:safeOffset(source,Math.max(0,hit.start-1200)),end:safeOffset(source,Math.min(source.length,hit.end+1200))}:
-        lineRange(obj,offsets,source.length,24)
+        lineRange(obj,offsets,source.length,typeof obj.lineLimit==='number'?obj.lineLimit:24)
       const start=obj.offset??range?.start
-      if(!range||!validOffset(source,start)||start<range.start||start>range.end)return invalid()
+      if(!range||!validOffset(source,start)||start<range.start||start>range.end)
+        return fail('invalid_read_range','Read with id and offset from nextOffset, or choose a valid startLine/endLine.')
       let end=safeOffset(source,Math.min(start+pageSize,range.end))
       if(end<range.end){
         const newline=source.lastIndexOf('\n',end-1)
@@ -487,9 +499,10 @@ export function createRenderToolSession(
       const edits:Array<Location&{replacement:string}>=[]
       for(const raw of obj.changes){
         const change=toRecord(raw)
-        if(!change||!onlyKeys(change,['location','replacement'])||typeof change.replacement!=='string'||change.replacement.length>8192)return invalid()
+        if(!change||!onlyKeys(change,['location','expected','replacement'])||typeof change.replacement!=='string'||change.replacement.length>8192)return invalid()
         const hit=locate(change.location)
         if(!hit||!sameRender(hit.card,card))return staleRender()
+        if(change.expected!==undefined&&(typeof change.expected!=='string'||source.slice(hit.start,hit.end)!==change.expected))return staleRender()
         edits.push({...hit,replacement:change.replacement})
       }
       edits.sort((a,b)=>a.start-b.start)
@@ -506,8 +519,8 @@ export function createRenderToolSession(
     return invalid()
   }
   const recoverableDrafts=()=>[...drafts.values()].filter(card=>{
-    const check=checks.get(card)?.check
-    return check&&!failedCheck(check)
+    const result=checks.get(card)
+    return result?.check&&checkVerdict(result)!=='blocked'
   })
   return {run,commitWrite,slotGuide,order,draftIDs:()=>[...drafts.keys()],recoverableDrafts,tools,full,observe,endTools}
 }
@@ -536,4 +549,48 @@ export function traceRenderResult(result:RenderExecution['result']):string {
   }
   return JSON.stringify({...meta,...(details&&{check:{...details,syntax:simplify(details.syntax),launch:simplify(details.launch)}}),...(typeof source==='string'&&{sourceUnits:source.length}),
     ...(Array.isArray(matches)&&{matches:matches.map((m:{line:number;column:number})=>({line:m.line,column:m.column}))})}).slice(0,4096)
+}
+
+const cardPath={type:'string',description:'Existing render card ID (render_...), never a real file or URL.'}
+export function agentWireTool(tool:ClientFunctionTool):ClientFunctionTool {
+  const name=shortAgentTool(tool.name)
+  const base={...tool,name,description:agentToolInstruction(tool.description)}
+  const schema=(properties:Record<string,unknown>,required:string[])=>({type:'object',properties,required,additionalProperties:false})
+  const line={type:'integer',minimum:1}
+  if(name==='read')return {...base,description:'Read bounded, line-numbered source from one visible render card. Offset is the 1-based line. Pass returned nextOffset as cursor; omit offset and limit when using cursor.',
+    input_schema:schema({file_path:cardPath,offset:line,limit:{...line,maximum:200},cursor:{type:'integer',minimum:0}},['file_path'])}
+  if(name==='grep')return {...base,description:'Find literal text in one visible render card; returns exact match location tokens for edit. Not regex. Pass returned nextOffset as cursor to find more matches.',
+    input_schema:schema({path:cardPath,pattern:{type:'string',minLength:1,maxLength:512},cursor:{type:'integer',minimum:0}},['path','pattern'])}
+  if(name==='write'){
+    const prior=tool.input_schema.properties as Record<string,unknown>
+    const required=Array.isArray(tool.input_schema.required)?tool.input_schema.required as string[]:[]
+    const props={...prior,file_path:cardPath,content:prior.source};delete (props as Record<string,unknown>).id;delete (props as Record<string,unknown>).source
+    return {...base,input_schema:schema(props,required.map(key=>key==='id'?'file_path':key==='source'?'content':key))}
+  }
+  if(name==='edit')return {...base,description:'Replace one exact match found with grep. Preserve card ID; location is required and must be current.',
+    input_schema:schema({file_path:cardPath,location:{type:'string'},old_string:{type:'string'},new_string:{type:'string',maxLength:8192}},
+      ['file_path','location','old_string','new_string'])}
+  return base
+}
+export function agentRenderInput(wireName:string|undefined,value:unknown):unknown{
+  const args=toRecord(value)
+  if(!args)return value
+  if(wireName==='read'&&onlyKeys(args,['file_path','offset','limit','cursor'])&&isRenderId(args.file_path)){
+    const {offset,limit,cursor}=args
+    if(cursor!==undefined)return offset===undefined&&limit===undefined?{id:args.file_path,offset:cursor}:undefined
+    const startLine=offset??1
+    if(!positiveInt(startLine)||limit!==undefined&&(!positiveInt(limit)||limit>200))return
+    return {id:args.file_path,startLine,lineLimit:limit??24}
+  }
+  if(wireName==='grep'&&onlyKeys(args,['path','pattern','cursor'])&&isRenderId(args.path))
+    return {id:args.path,query:args.pattern,...(args.cursor!==undefined&&{offset:args.cursor})}
+  if(wireName==='write'&&onlyKeys(args,['file_path','content','slot','kind','title','location'])&&
+    (args.file_path===undefined||isRenderId(args.file_path))){
+    const {file_path,content,...rest}=args
+    return {...rest,...(file_path!==undefined&&{id:file_path}),source:content}
+  }
+  if(wireName==='edit'&&onlyKeys(args,['file_path','location','old_string','new_string'])&&isRenderId(args.file_path)&&
+    typeof args.old_string==='string'&&args.old_string.length>0&&args.old_string.length<=512)
+    return {id:args.file_path,changes:[{location:args.location,expected:args.old_string,replacement:args.new_string}]}
+  return value
 }

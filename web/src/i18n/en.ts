@@ -210,6 +210,7 @@ export const en = {
   imageInvalidSize: "This size isn't supported. Try another size.",
   imageInvalidCount: "Magpie accepts up to four images per request; this model may accept fewer.",
   agentNoFinal: 'The model did not finish with a text answer. The tool loop stopped; completed results have been retained.',
+  agentRenderRepairIncomplete: 'A render card did not pass validation and could not be repaired. Validated results were retained; the failed card was not delivered.',
   imageInvalidCall: "No image request was sent: the chat model did not produce one valid tool call. Try the image tool in the composer.",
 
   welcomeMessageChat250808: 'How can I help you?',

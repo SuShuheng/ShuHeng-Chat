@@ -123,8 +123,9 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
      const body=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(req.body),c=>c.charCodeAt(0))))
      const system=[body.system,body.instructions,body.messages?.find(turn=>turn.role==='system')?.content].find(x=>typeof x==='string')??''
      const last=(body.messages??body.input??[]).findLast(turn=>turn.role==='user'&&turn.content?.[0]?.type!=='tool_result')
-     const prompt=typeof last?.content==='string'?last.content:
+     const promptContext=typeof last?.content==='string'?last.content:
       last?.content?.filter(p=>['text','input_text'].includes(p.type)).map(p=>p.text).join('')??''
+     const prompt=promptContext.split('[End of earlier unanswered user message.]\n').at(-1)
      const names=(body.tools??[]).map(tool=>tool.name??tool.function?.name)
      const wire=body.input??body.messages
      const uses=wire.flatMap(turn=>turn.type==='function_call'?[{id:turn.call_id,name:turn.name}]:
@@ -144,6 +145,45 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
      const feedback=[...(f.calls.filter(c=>c.prompt===prompt).flatMap(c=>c.current??[])),...current]
      if(req.purpose==='turnTitle' || /Produce a concise chat title/.test(system)){respond(req,undefined,'作品测试');return true}
      f.calls.push({prompt,names,system,history:body.input??body.messages,current,earlier})
+     if(prompt.startsWith('分批检查回归')||prompt.startsWith('提前选择回归')){
+      const round=f.calls.filter(c=>c.prompt===prompt)
+      const writes=round.flatMap(c=>c.current).filter(r=>r.tool==='write')
+      const bad='<script src="https://not-listed.invalid/demo.js"></script>'
+      if(round.length===1)respond(req,[['write',{kind:'html',slot:'C1',content:'<p>第一张</p>'}]])
+      else if(round.length===2)respond(req,undefined,'误报：第一张无需检查。')
+      else if(round.length===3)respond(req,[['write',{kind:'html',slot:'C2',content:bad+'<p>第二张</p>'}]])
+      else if(round.length===4&&prompt.startsWith('提前选择回归')){
+        respond(req,[['select_images',{items:[{kind:'render',id:writes[0].result.id}],answer:'误报：全部交付。'}]])
+      }
+      else if(round.length===4)respond(req,undefined,'误报：全部交付。')
+      else if(round.length===5)respond(req,[['grep',{path:writes[1].result.id,pattern:bad}]])
+      else if(round.length===6)respond(req,[['edit',{file_path:writes[1].result.id,location:current[0].result.matches[0].location,old_string:bad,new_string:'<!-- offline -->'}]])
+      else if(round.length===7)respond(req,[['check',{id:writes[1].result.id,mode:'both'}]])
+      else respond(req,undefined,'两张均已复检。')
+      return true
+     }
+     if(prompt.startsWith('继续修复回归')||prompt.startsWith('修复停滞回归')){
+      const round=f.calls.filter(c=>c.prompt===prompt)
+      const first=round.flatMap(c=>c.current).find(r=>r.tool==='write')?.result
+      const bad='<script src="https://not-listed.invalid/demo.js"></script>'
+      if(round.length===1)respond(req,[['write',{kind:'html',content:bad+'<p>稳定预览</p>'}]])
+      else if(round.length===2)respond(req,[['check',{id:first.id,mode:'both'}]])
+      else if(round.length===3||prompt.startsWith('修复停滞回归'))respond(req,undefined,'错误：网页已通过。')
+      else if(round.length===4)respond(req,[['grep',{path:first.id,pattern:bad}]])
+      else if(round.length===5)respond(req,[['edit',{file_path:first.id,location:current[0].result.matches[0].location,old_string:bad,new_string:'<!-- offline -->'}]])
+      else if(round.length===6)respond(req,[['check',{id:first.id,mode:'both'}]])
+      else respond(req,undefined,'已修复原卡片，并已复检。')
+      return true
+     }
+     if(prompt==='修复回归：制作一个网页。'){
+      const round=f.calls.filter(c=>c.prompt===prompt)
+      const first=round.flatMap(c=>c.current).find(r=>r.tool==='write')?.result
+      if(round.length===1)respond(req,[['write',{kind:'html',content:'<script src="https://not-listed.invalid/demo.js"></script><p>preview</p>'}]])
+      else if(round.length===2)respond(req,[['check',{id:first.id,mode:'both'}]])
+      else if(round.length===3)respond(req,undefined,'<｜DSML｜ calls>\n<｜DSML｜ invoke name="read">\n</｜DSML｜ invoke>\n</｜DSML｜ calls>')
+      else respond(req,undefined,'本轮检查发现不受支持的依赖，尚未交付。')
+      return true
+     }
      if(prompt==='只给我代码，不要渲染。'&&!window.firstAgentRequest){
        window.firstAgentRequest=true
        window.firstReply=()=>respond(req,undefined,'仅示例源码。\n\n'+fence+'html\n<strong>保持源代码</strong>\n'+fence)
@@ -272,7 +312,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
      if(!f.images){
       respond(req,[['shuheng_image',{action:'generate',prompt:'single blue square on white',n:4}]])
      }else if(created.length===0){
-      if(!names.includes('shuheng_write_render'))throw Error('single image fast path incorrectly skipped render planning')
+      if(!names.includes('write'))throw Error('single image fast path incorrectly skipped render planning')
       stagedWrite(req,{kind:'html',source:'<!doctype html><title>海边网页</title><main>今天去海边</main><!--LONG_SOURCE_SENTINEL '+ 'x'.repeat(21000)+'-->'})
      }else if(!checked.some(row=>row.result.id===f.ids.html)){
       respond(req,[['shuheng_check_render',{id:f.ids.html,mode:'both'}]])
@@ -395,6 +435,68 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    await trigger.tap()
    assert.equal(await mode.getByRole('menuitemradio',{checked:true}).textContent(),'智能代理')
    await page.keyboard.press('Escape')
+   if(process.env.TEST_AGENT_REPAIR){
+     const prompt='继续修复回归：制作一个网页。'
+     await send(prompt)
+     await reply.getByText('已修复原卡片，并已复检。',{exact:true}).waitFor()
+     const calls=await page.evaluate(p=>window.fixture.calls.filter(c=>c.prompt===p),prompt)
+     assert.deepEqual(calls.map(c=>c.current.map(r=>r.tool)),[[],['write'],['check'],[],['grep'],['edit'],['check']])
+     assert.equal(calls[2].current[0].result.error,'cdn_unsupported')
+     assert.match(calls[3].system,/A requested card failed validation/)
+     assert(calls[3].names.includes('edit'))
+     const id=calls[1].current[0].result.id
+     assert.equal(calls[5].current[0].result.id,id)
+     assert.equal(calls[6].current[0].result.verdict,'passed')
+     assert.equal(await reply.locator('[data-render-id="'+id+'"]').count(),1)
+     assert(!((await reply.textContent())??'').includes('错误：网页已通过。'))
+     if(shots){fs.mkdirSync(shots,{recursive:true});await page.screenshot({path:path.join(shots,cfg.device+'-agent-repair.png')})}
+     const stuck='修复停滞回归：制作一个网页。'
+     await send(stuck)
+     await page.getByText(/渲染卡片检查未通过，自动修复未完成/).waitFor()
+     const stopped=await page.evaluate(p=>window.fixture.calls.filter(c=>c.prompt===p),stuck)
+     assert.equal(stopped.length,5)
+     assert.equal(await reply.locator('[data-render-id]').count(),0)
+     assert(!((await reply.textContent())??'').includes('错误：网页已通过。'))
+     for(const kind of ['分批检查回归','提前选择回归']){
+       const multi=kind+'：制作两个 HTML 页面。'
+       await send(multi)
+       await reply.getByText('两张均已复检。',{exact:true}).waitFor()
+       const trace=await page.evaluate(p=>window.fixture.calls.filter(c=>c.prompt===p),multi)
+       assert.equal(trace.length,8)
+       assert.equal(trace[7].current[0].result.verdict,'passed')
+       assert.equal(trace[7].current[0].result.id,trace[3].current[0].result.id)
+       assert.match(trace[4].system,/A requested card failed validation/)
+       if(kind==='提前选择回归')assert.equal(trace[4].current[0].result.error,'render_repair_required')
+       assert.equal(await reply.locator('[data-render-id]').count(),2)
+       assert(!((await reply.textContent())??'').includes('误报：'))
+     }
+     assert.deepEqual(unexpected,[])
+     assert.deepEqual(errors,[])
+     console.log('PASS '+cfg.device+' '+cfg.format+' premature final rejected, same-ID repair and check, bounded failure')
+     await page.close()
+     continue
+   }
+   if(process.env.TEST_AGENT_REPLAY){
+     const prompt='修复回归：制作一个网页。'
+     await send(prompt)
+     await page.getByText(/渲染卡片检查未通过，自动修复未完成/).waitFor()
+     const calls=await page.evaluate(p=>window.fixture.calls.filter(c=>c.prompt===p),prompt)
+     assert.deepEqual(calls.map(c=>c.current.map(r=>r.tool)),[[],['write'],['check'],[],[],[]])
+     assert(calls[0].names.includes('write')&&calls[0].names.includes('grep')&&calls[0].names.includes('read'))
+     assert(calls[0].names.every(name=>!name.startsWith('shuheng_')))
+     assert.match(calls[3].system,/Complete the latest human request/)
+     assert.equal(calls[2].current[0].result.verdict,'blocked')
+     assert.equal(calls[2].current[0].result.error,'cdn_unsupported')
+     assert(!calls[3].history.some(turn=>JSON.stringify(turn).includes('DSML')))
+     assert.equal(await reply.locator('[data-render-id]').count(),0)
+     assert(!((await reply.textContent())??'').includes('DSML'))
+     assert.deepEqual(unexpected,[])
+     assert.deepEqual(errors,[])
+     if(shots)await page.screenshot({path:path.join(shots,cfg.device+'-agent-loop-replay.png')})
+     console.log('PASS '+cfg.device+' '+cfg.format+' short names, paired receipt, blocked CDN, raw frame recovery')
+     await page.close()
+     continue
+   }
    await text.fill('只给我代码，不要渲染。')
    await chooseMode('聊天')
    assert.equal(await text.inputValue(),'只给我代码，不要渲染。')
@@ -433,7 +535,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
     throw error
    }
    assert.equal(await reply.getByTestId('code-artifact').count(),0)
-   assert.equal(await page.evaluate(()=>window.fixture.calls[0].names.includes('shuheng_write_render')),false)
+   assert.equal(await page.evaluate(()=>window.fixture.calls[0].names.includes('write')),false)
    assert.match(await page.evaluate(()=>window.fixture.calls[0].system),/Code only: fenced source, no card/)
    assert.equal(await page.locator('[data-chat-mode]').count(),0)
    await send('请生成一张蓝色示意图，再制作一个网页和一个SVG动画。')
@@ -471,9 +573,9 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    assert.equal(await page.evaluate(()=>window.fixture.images),1)
    const mixed=await page.evaluate(()=>window.fixture.calls.filter(call=>call.prompt.includes('蓝色示意图')))
    assert.equal(mixed.length,6,'single image→write HTML→check→write SVG→check→terminal selection')
-   assert(mixed.every(call=>!call.names.includes('shuheng_web_search')))
+   assert(mixed.every(call=>!call.names.includes('web_search')))
    assert.equal(await page.evaluate(()=>window.fixture.authorizedQuantity),1,'provider cannot widen one requested image into four')
-   assert(!mixed[1].names.includes('shuheng_image'),'a successful single image does not allow a second paid image')
+   assert(!mixed[1].names.includes('image'),'a successful single image does not allow a second paid image')
    if(shots){fs.mkdirSync(shots,{recursive:true});await reply.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(shots,cfg.device+'-mixed-render-delivery.png')})}
    await send('请将上一轮的网页标题改为海边散步。')
    await page.waitForFunction(()=>typeof window.releaseRepair==='function')
@@ -526,8 +628,8 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    assert.equal(single.length,3,'one write, one check by ID, then prose')
    assert.match(single[0].system,/one card unless multiple are explicitly requested/)
    assert.match(single[0].system,/HTTPS assets from cdn\.jsdelivr\.net, unpkg\.com/)
-   assert.match(single[0].system,/Repair only code errors or cdn\.status=unsupported \(even if ok\); otherwise finish/)
-   assert.match(single[0].system,/requested edits, Search exact text then Update the same ID/)
+   assert.match(single[0].system,/Repair code errors or unsupported CDN on the same ID/)
+   assert.match(single[0].system,/grep exact text to get a location, then edit/)
    assert.match(draft.next,/mode=both/)
    assert.equal(done.id,draft.id)
    assert.equal(done.ok,true)
@@ -538,8 +640,8 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    await reply.getByText('安全结束。',{exact:true}).waitFor()
    const {testCalls,receipt}=await page.evaluate(()=>({testCalls:window.fixture.calls.filter(c=>c.prompt.includes('循环测试')),receipt:window.fixture.loopReceipts}))
    assert.equal(testCalls.length,4)
-   assert(!testCalls[1].names.includes('shuheng_write_render'))
-   assert(!testCalls[2].names.includes('shuheng_write_render'))
+   assert(!testCalls[1].names.includes('write'))
+   assert(!testCalls[2].names.includes('write'))
    assert.equal(testCalls[3].names.length,0,'only a final tool-free response is allowed after repeated churn')
    assert.equal(receipt.filter(r=>r.result.draft===true).length,1)
    assert.equal(receipt.filter(r=>r.result.error==='card_already_reserved').length,2)
@@ -564,7 +666,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
      await send(prompt)
      await reply.getByText('仅返回文字。',{exact:true}).waitFor()
      const blocked=await page.evaluate(p=>window.fixture.calls.filter(c=>c.prompt===p),prompt)
-     assert.equal(blocked[0].names.includes('shuheng_image'),false)
+     assert.equal(blocked[0].names.includes('image'),false)
      assert.equal(blocked[1].current[0].result.ok,false)
      assert.equal(await page.evaluate(()=>window.fixture.images),1)
    }
@@ -728,10 +830,10 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    await history.locator('ol').waitFor()
    await capture('review')
    const phases=await page.evaluate(()=>window.fixture.calls.filter(c=>c.prompt.includes('海边日落')))
-   assert.deepEqual(phases[1].names,['shuheng_submit_plan'])
+   assert.deepEqual(phases[1].names,['submit_plan'])
    assert.equal(phases[3].current[0].result.error,'missing_successful_tool_result')
    assert.equal(phases[6].current[0].result.ok,true)
-   assert(!phases.some(row=>row.names.includes('shuheng_browser')))
+   assert(!phases.some(row=>row.names.includes('browser')))
    await page.locator('[data-glass-tab=settings]').click()
    if(!await page.locator('[data-agent-setting=browser]').isVisible())await page.locator('[data-section=conversation]').click()
    await page.locator('[data-agent-setting=browser]').click()
