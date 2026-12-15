@@ -12,14 +12,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1/ShuHengChat-0.2.1.ipa"><img alt="下载 iOS / iPadOS IPA" src="https://img.shields.io/badge/iOS_%2F_iPadOS-Download_IPA-4666D9?style=for-the-badge"></a>
-  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1/ShuHengChat-0.2.1.apk"><img alt="下载 Android APK" src="https://img.shields.io/badge/Android-Download_APK-20845D?style=for-the-badge"></a>
+  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1-build59-35/ShuHengChat-0.2.1-build59.ipa"><img alt="下载 iOS / iPadOS IPA" src="https://img.shields.io/badge/iOS_%2F_iPadOS-Download_IPA-4666D9?style=for-the-badge"></a>
+  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1-build59-35/ShuHengChat-0.2.1-build35.apk"><img alt="下载 Android APK" src="https://img.shields.io/badge/Android-Download_APK-20845D?style=for-the-badge"></a>
 </p>
 
 <p align="center">
   <a href="#用-join-连接自己的-magpie">Magpie 快速开始</a> ·
   <a href="#界面预览">界面预览</a> ·
-  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/tag/v0.2.1">v0.2.1 发布说明与校验值</a> ·
+  <a href="https://github.com/SuShuheng/ShuHeng-Chat/releases/tag/v0.2.1-build59-35">v0.2.1 发布说明与校验值</a> ·
   <a href="https://blogs-world.sushuheng.top/2026/12/11/shuheng-chat/">产品介绍</a>
 </p>
 
@@ -79,8 +79,8 @@
 
 | 平台 | 安装包 | 说明 |
 | --- | --- | --- |
-| iPhone / iPad | [下载 IPA](https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1/ShuHengChat-0.2.1.ipa) | 未签名；使用兼容的 [LiveContainer](https://github.com/LiveContainer/LiveContainer) 或其他你信任的侧载方式安装，不是 App Store 安装包。 |
-| Android | [下载 APK](https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1/ShuHengChat-0.2.1.apk) | 已签名，ARM64，Android 8.0+。不同签名的旧安装无法直接覆盖。 |
+| iPhone / iPad | [下载 IPA](https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1-build59-35/ShuHengChat-0.2.1-build59.ipa) | 未签名；使用兼容的 [LiveContainer](https://github.com/LiveContainer/LiveContainer) 或其他你信任的侧载方式安装，不是 App Store 安装包。 |
+| Android | [下载 APK](https://github.com/SuShuheng/ShuHeng-Chat/releases/download/v0.2.1-build59-35/ShuHengChat-0.2.1-build35.apk) | 已签名，ARM64，Android 8.0+。不同签名的旧安装无法直接覆盖。 |
 
 [查看全部发布](https://github.com/SuShuheng/ShuHeng-Chat/releases) · [SH Market（IPA 更新源）](https://sushuheng.github.io/ipa-apps/) · [Android 更新源](https://cnb.cool/sushuheng.top/pan/-/releases/download/APK/source.json)
 

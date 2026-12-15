@@ -60,7 +60,13 @@ export function DraftModePicker({disabled,onChoose}:{disabled:boolean;onChoose:(
       choices[document.activeElement===choices[0]?1:0]?.focus()
     }
   }
-  return <div className="draft-mode" ref={shell}>
+  // WebKit sends focus to the focusable <main> on mouse-down (including
+  // compatibility mouse events after a tap). That outside focus used to
+  // unmount the menu before click. Keep activation on click, not pointer-down:
+  // scrolling, cancelling a tap, and keyboard activation must stay distinct.
+  return <div className="draft-mode" ref={shell} onMouseDown={event=>{
+    if(event.button===0&&event.target instanceof Element&&event.target.closest('button'))event.preventDefault()
+  }}>
     <button type="button" ref={trigger} className="draft-mode-trigger glass-surface" data-mode-trigger
       aria-label={label} aria-description={description} title={label+' · '+description} disabled={disabled}
       aria-haspopup="menu" aria-expanded={displayed} aria-controls={displayed?list:undefined}

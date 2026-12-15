@@ -1,6 +1,6 @@
 const { installTurnTitleFixture }=require('./mock-turn-title.cjs')
 const {setZoom,measure,expectScale}=require('./measure-agent-zoom.cjs')
-const { chromium }=require('playwright-core')
+const { chromium,webkit }=require('playwright-core')
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
 const path=require('node:path')
@@ -9,10 +9,12 @@ const root=path.resolve(assets)
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.woff2':'font/woff2','.ttf':'font/ttf'}
 ;(async()=>{
  const origin='http://127.0.0.1:35000'
- const browser=await chromium.launch({executablePath:chrome,headless:true})
+ const engine=process.env.TEST_WEBKIT?webkit:chromium
+ const browser=await engine.launch({executablePath:chrome,headless:true})
  try{
   for(const cfg of [{device:'iPhone',format:'messages',width:390,height:844},
     {device:'iPad',format:'responses',width:1024,height:768},{device:'Android',format:'completions',width:412,height:915}]){
+   if(engine===webkit&&cfg.device==='Android')continue
    cfg.missingKey=!!process.env.TEST_MODE_MISSING_KEY
    if(process.env.TODO_EDGE&&cfg.device!=='iPhone'){continue}
    if(process.env.TODO_EDGE){cfg.width=320;cfg.height=568}
@@ -297,7 +299,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    await text.waitFor()
    assert.equal(await page.locator('[data-agent-capsule]').count(),0)
    assert.equal(await page.locator('[data-chat-mode]').count(),0)
-   await page.locator('[data-glass-tab=settings]').click()
+   await page.locator('[data-glass-tab=settings]').tap()
    await page.locator('[data-section=conversation]').click()
    const switcher=page.locator('[data-agent-setting=enabled]')
    assert.equal(await switcher.isChecked(),false)
@@ -309,15 +311,15 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    }
    await switcher.scrollIntoViewIfNeeded()
    await capture('disabled')
-   await switcher.click()
+   await switcher.tap()
    assert.equal(await page.locator('[data-agent-setting=browser]').isChecked(),false)
    await page.waitForTimeout(375)
    if(shots){fs.mkdirSync(shots,{recursive:true});await page.screenshot({path:path.join(shots,cfg.device+'-agent-settings.png')})}
    const trigger=page.locator('[data-mode-trigger]')
    const mode=page.getByRole('menu',{name:'对话模式'})
    const chooseMode=async name=>{
-    await trigger.click()
-    await mode.getByRole('menuitemradio',{name,exact:true}).click()
+    await trigger.tap()
+    await mode.getByRole('menuitemradio',{name,exact:true}).tap()
     await mode.waitFor({state:'hidden'})
     assert(await trigger.isVisible())
     assert.equal(await trigger.getAttribute('aria-description'),name)
@@ -335,7 +337,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
      if(shots)await page.screenshot({path:path.join(shots,cfg.device+'-zoom-'+percent+'-settings.png')})
      await page.locator('[data-glass-tab=chat]').click()
      const selector=await measure(page,'[data-mode-trigger]')
-     await trigger.click()
+     await trigger.tap()
      await mode.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)))
      const picker=await measure(page,'.draft-mode-menu')
      const item=await measure(page,'.draft-mode-menu button')
@@ -351,23 +353,47 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    assert(await trigger.isVisible())
    assert.match(await trigger.getAttribute('aria-description'),/默认：聊天/)
    await capture('mode-untouched')
-   await trigger.click()
+   await trigger.tap()
    assert.deepEqual(await mode.getByRole('menuitemradio').allTextContents(),['聊天','智能代理'])
    const glyphs=await mode.locator('svg').evaluateAll(es=>es.map(e=>e.innerHTML))
    assert.notEqual(glyphs[0],glyphs[1])
    await capture('mode-expanded')
    await page.keyboard.press('Escape')
    assert(await trigger.isVisible())
-   await trigger.click()
+   await trigger.tap()
    await page.evaluate(()=>document.dispatchEvent(new Event('seekdeck:android-back',{cancelable:true})))
    assert(await trigger.isVisible())
+   // A WebKit tap dispatches a compatibility mousedown before click. If the
+   // focusable main receives focus in between, the outside listener removes
+   // the menu and no selection reaches the handler. Test real hit targets,
+   // not HTMLElement.click(), and keep cancel/keyboard paths independent.
+   await trigger.tap()
+   await page.touchscreen.tap(4,4)
+   await mode.waitFor({state:'hidden'})
+   assert.match(await trigger.getAttribute('aria-description'),/默认：聊天/)
+   await trigger.tap()
+   const item=mode.locator('[data-chat-mode=agent]')
+   await item.evaluate(el=>el.parentElement.getAnimations().map(a=>a.finish()))
+   const box=await item.boundingBox()
+   await page.mouse.move(box.x+box.width/2,box.y+box.height/2)
+   await page.mouse.down()
+   await page.mouse.move(1,1)
+   await page.mouse.up()
+   assert.match(await trigger.getAttribute('aria-description'),/默认：聊天/)
+   await page.keyboard.press('Escape')
+   await trigger.press('Enter')
+   await page.keyboard.press('ArrowDown')
+   await page.keyboard.press('Enter')
+   assert.equal(await trigger.getAttribute('aria-description'),'智能代理')
+   assert(await text.evaluate(el=>el===document.activeElement))
+   await chooseMode('聊天')
    await chooseMode('智能代理')
    await text.press('Enter')
    assert(await trigger.isVisible())
    assert.equal(await trigger.getAttribute('aria-description'),'智能代理')
    assert.equal(await page.evaluate(()=>window.fixture.calls.length),0)
-   await trigger.click()
-   assert.equal(await mode.getByRole('menuitemradio',{checked:true}).innerText(),'智能代理')
+   await trigger.tap()
+   assert.equal(await mode.getByRole('menuitemradio',{checked:true}).textContent(),'智能代理')
    await page.keyboard.press('Escape')
    await text.fill('只给我代码，不要渲染。')
    await chooseMode('聊天')
@@ -388,8 +414,14 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
     await page.close()
     continue
    }
+   await trigger.tap()
+   assert.equal(await mode.getByRole('menuitemradio',{checked:true}).textContent(),'智能代理')
+   assert(await mode.locator('[aria-checked="true"]').evaluate(el=>getComputedStyle(el,'::after').content!=='none'))
+   await capture('mode-agent-checked')
+   await trigger.tap()
+   await mode.waitFor({state:'hidden'})
    await capture('mode-agent-selected')
-   await text.press('Enter')
+   await page.locator('[data-glass-actions] > button:last-child').tap()
    await page.waitForFunction(()=>typeof window.firstReply==='function')
    await trigger.waitFor({state:'hidden'})
    await capture('mode-agent-sent')
@@ -769,9 +801,31 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png'
    await trigger.waitFor({state:'hidden'})
    await reply.getByTestId('code-artifact').waitFor()
    assert(!(await page.evaluate(()=>window.fixture.calls.at(-1).names)).some(n=>/_render$|_plan$|_todo$|_browser$/.test(n)))
+   // The mode belongs to the session, not the picker or last mode used.
+   // Reopen one session in each section, fork, then verify both persisted rows.
+   if(!process.env.TODO_EDGE)for(const section of ['agent','simple']){
+    await page.locator('[data-glass-tab=history]').tap()
+    const row=page.locator('[data-history-mode='+section+'] [data-session-id]').first()
+    await row.waitFor()
+    const id=await row.getAttribute('data-session-id')
+    await row.tap()
+    const pane=page.locator('[data-layout-pane=chat]')
+    const fork=pane.getByRole('button',{name:'新建分支',exact:true})
+    if(!await fork.isVisible()&&await pane.locator('[data-chat-action-overflow]').isVisible())await pane.locator('[data-chat-action-overflow]').tap()
+    await fork.tap()
+    await page.waitForFunction(async ({id,section})=>{
+     const db=await new Promise((ok,fail)=>{const req=indexedDB.open('chat-demo');req.onsuccess=()=>ok(req.result);req.onerror=()=>fail(req.error)})
+     try{
+      const all=await new Promise((ok,fail)=>{const req=db.transaction('sessions').objectStore('sessions').getAll();req.onsuccess=()=>ok(req.result);req.onerror=()=>fail(req.error)})
+      const parent=all.find(s=>s.id===id),child=all.find(s=>s.branch?.parentSessionId===id)
+      return parent&&child&&parent.agentMode===child.agentMode&&(child.agentMode===true)===(section==='agent')
+     }finally{db.close()}
+    },{id,section})
+    assert.equal(await trigger.count(),0)
+   }
    assert.deepEqual(errors,[])
    assert.deepEqual(unexpected,[])
-   console.log('PASS',cfg.device,cfg.format,'Agent settings, validated ordered plan, paired feedback, simple chat fences, single card + check, source-only, explicit mixed delivery, stable ID edits, checked errors, local reload, stalled writes, parallel cards, mixed image and interruption recovery')
+   console.log('PASS',engine.name(),cfg.device,cfg.format,'Agent settings, validated ordered plan, paired feedback, simple chat fences, single card + check, source-only, explicit mixed delivery, stable ID edits, checked errors, local reload, stalled writes, parallel cards, mixed image and interruption recovery')
    await page.close()
   }
  }finally{await browser.close()}
