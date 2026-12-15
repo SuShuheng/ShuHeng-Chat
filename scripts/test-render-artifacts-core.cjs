@@ -577,6 +577,66 @@ const {pathToFileURL}=require('node:url')
   wirePrivacy.begin({name:'shuheng_browser',wireName:'browser',id:'b'},{action:'list'})
   wirePrivacy.record({ok:true,items:'private data'})
   assert.deepEqual(wirePrivacy.take(false)[0].result,{ok:false,error:'browser_access_changed'})
+  const historicalID='render_'+'a'.repeat(32)
+  let historicalVisible=visibleRenders([{role:'assistant',renderRevisions:[
+    {id:historicalID,revision:1,kind:'html',source:'<p>v0</p>'}]}])
+  const historicalSession=createRenderToolSession(check,()=>({status:'none_detected'}))
+  assert(!historicalSession.endTools())
+  assert(!historicalSession.draftIDs().length&&!historicalSession.full())
+  const historicalEdits=[
+    {name:UPDATE_RENDER_TOOL,query:'v0',source:'<p>v1</p>',
+      input:location=>({id:historicalID,changes:[{location,replacement:'v1'}]})},
+    {name:WRITE_RENDER_TOOL,query:'v1',source:'<p>v2</p>',
+      input:location=>({id:historicalID,location,source:'<p>v2</p>'})},
+    {name:CREATE_RENDER_TOOL,query:'v2',source:'<p>v3</p>',
+      input:location=>({id:historicalID,location,source:'<p>v3</p>'})},
+    {name:UPDATE_RENDER_TOOL,query:'v3',source:'<p>v4</p>',
+      input:location=>({id:historicalID,changes:[{location,replacement:'v4'}]})},
+  ]
+  let historicalSource='<p>v0</p>'
+  for(const [index,edit] of historicalEdits.entries()){
+    const found=await historicalSession.run(SEARCH_RENDER_TOOL,{id:historicalID,query:edit.query},historicalVisible)
+    assert(found.result.ok&&found.result.matches.length)
+    const input=edit.input(found.result.matches[0].location)
+    const outcome=await historicalSession.run(edit.name,input,historicalVisible)
+    assert(outcome.result.ok&&outcome.write)
+    assert.equal(outcome.write.next.id,historicalID)
+    assert.equal(outcome.write.next.source,edit.source)
+    historicalSession.commitWrite(outcome.write)
+    historicalSource=outcome.write.next.source
+    historicalVisible=visibleRenders([{role:'assistant',renderRevisions:[outcome.write.next]}])
+    historicalSession.observe(edit.name,input,outcome.result,historicalVisible)
+    assert.equal(historicalVisible.get(historicalID).source,historicalSource)
+    assert.equal(historicalSession.endTools(),index===3)
+  }
+  assert.equal(historicalSource,'<p>v4</p>')
+  assert.equal(historicalVisible.get(historicalID).id,historicalID)
+  assert.equal(historicalVisible.get(historicalID).source,historicalSource)
+  assert(!historicalSession.draftIDs().length&&!historicalSession.full())
+  const fifthSearch=await historicalSession.run(SEARCH_RENDER_TOOL,{id:historicalID,query:'v4'},historicalVisible)
+  assert(fifthSearch.result.ok&&fifthSearch.result.matches.length)
+  const fifthInput={id:historicalID,changes:[{location:fifthSearch.result.matches[0].location,replacement:'v5'}]}
+  const fifth=await historicalSession.run(UPDATE_RENDER_TOOL,fifthInput,historicalVisible)
+  assert.equal(fifth.result.error,'repair_limit')
+  assert.equal(fifth.write,undefined)
+  historicalSession.observe(UPDATE_RENDER_TOOL,fifthInput,fifth.result,historicalVisible)
+  assert.equal(historicalVisible.get(historicalID).id,historicalID)
+  assert.equal(historicalVisible.get(historicalID).source,historicalSource)
+  assert(historicalSession.endTools())
+  const resetSession=createRenderToolSession(check,()=>({status:'none_detected'}))
+  assert(!resetSession.endTools())
+  const resetVisible=new Map(historicalVisible)
+  const resetSearch=await resetSession.run(SEARCH_RENDER_TOOL,{id:historicalID,query:'v4'},resetVisible)
+  assert(resetSearch.result.ok&&resetSearch.result.matches.length)
+  const resetInput={id:historicalID,changes:[{location:resetSearch.result.matches[0].location,replacement:'v5'}]}
+  const resetOutcome=await resetSession.run(UPDATE_RENDER_TOOL,resetInput,resetVisible)
+  assert(resetOutcome.result.ok&&resetOutcome.write)
+  assert.equal(resetOutcome.write.next.id,historicalID)
+  assert.equal(resetOutcome.write.next.source,'<p>v5</p>')
+  resetSession.commitWrite(resetOutcome.write)
+  resetVisible.set(historicalID,resetOutcome.write.next)
+  resetSession.observe(UPDATE_RENDER_TOOL,resetInput,resetOutcome.result,resetVisible)
+  assert(!resetSession.endTools())
   console.log('PASS render model: one current ID, drafts, checked patch and stale/overlap, legacy sync, paginated search/read, ordered delivery and all three streaming tool shapes')
  }finally{await rm(temp,{recursive:true,force:true})}
 })().catch(error=>{console.error(error);process.exitCode=1})

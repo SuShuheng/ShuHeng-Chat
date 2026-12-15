@@ -321,11 +321,11 @@ export function createRenderToolSession(
   const endTools=()=>stalls>=2 || blockedCreates>=3 || [...repairCounts.values()].some(n=>n>=4)
   // Count semantic attempts, not transport slots/IDs. Search positions are
   // transient; normalize a read near a location to its actual source offset.
-  const observe=(name:string,input:unknown,result:RenderExecution['result'])=>{
+  const observe=(name:string,input:unknown,result:RenderExecution['result'],visible?:ReadonlyMap<string,RenderRevision>)=>{
     const obj=toRecord(input)
     const id=result.id??(isRenderId(obj?.id)?obj.id:'')
     const edit=name===UPDATE_RENDER_TOOL||((name===CREATE_RENDER_TOOL||name===WRITE_RENDER_TOOL)&&obj?.id!==undefined)
-    if(edit&&id&&(drafts.has(id)||published.has(id))){
+    if(edit&&id&&(drafts.has(id)||published.has(id)||visible?.has(id))){
       const count=1+(repairCounts.get(id)??0)
       repairCounts.set(id,count)
       if(count>=4){stalls=2;return}

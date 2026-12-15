@@ -2378,7 +2378,7 @@ const streamReplyImpl = async (sessionId: string, initial: AssistantMessage, req
               const result=execution.result
               if(call.name===CHECK_RENDER_TOOL&&result.id&&result.check&&result.cdn)attemptedChecks.add(result.id)
               if(result.error==='card_already_reserved'||result.reused)redundantWrite=true
-              renderSession.observe(call.name,input,result)
+              renderSession.observe(call.name,input,result,latestRenders())
               finishTracked(execution.result)
               recordToolResult(call.name,execution.result)
             }else if(hasSelection){
